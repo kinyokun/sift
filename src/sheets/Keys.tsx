@@ -7,12 +7,12 @@ export type Group = "nav" | "mark" | "inspect" | "look" | "compare" | "app";
 
 /** The actions by what they are for: the colours of the keyboard map, the sections of the list in Settings. */
 export const GROUPS: Record<Group, Action[]> = {
-  nav: ["prev", "next", "stackPrev", "stackNext"],
+  nav: ["prev", "next", "stackPrev", "stackNext", "slideshow"],
   mark: ["pick", "reject", "unflag", "delete", "rate0", "rate1", "rate2", "rate3", "rate4", "rate5", "tags", "tag1", "tag2", "tag3", "tag4", "tag5", "tag6", "tag7", "tag8", "tag9"],
-  inspect: ["eye", "zoom", "af", "clipping", "level", "guides", "guidesPrev", "flip", "crop", "rotateLeft", "rotateRight", "info", "immersive"],
+  inspect: ["eye", "zoom", "zoomIn", "zoomOut", "af", "clipping", "level", "guides", "guidesPrev", "flip", "crop", "rotateLeft", "rotateRight", "info", "immersive", "fullscreen"],
   look: ["original", "lookPrev", "lookNext", "wall"],
   compare: ["compare", "panes", "side", "link"],
-  app: ["editor", "refresh", "help"],
+  app: ["openFile", "copy", "reveal", "editor", "refresh", "help"],
 };
 const groupOf = (a: Action) => (Object.keys(GROUPS) as Group[]).find((g) => GROUPS[g].includes(a)) ?? "app";
 
@@ -126,6 +126,8 @@ export function KeysOverlay({ onClose }: { onClose: () => void }) {
     [["↩"], t.keysEnter],
     [["Esc"], t.fixedKeys.esc],
     [["Space"], t.fixedKeys.space],
+    [["Home", "End"], t.fixedKeys.ends],
+    [[...keyCaps("Mod"), "0"], t.fixedKeys.fit],
   ];
   const mouse: [string, string][] = [
     [t.mouseRight, t.fixedKeys.rightHold],

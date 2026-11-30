@@ -306,7 +306,8 @@ button.primary.danger:hover:not(:disabled),
   background: var(--red);
 }
 
-button.primary.large {
+button.primary.large,
+.button.large {
   height: 44px;
   padding: 0 28px;
   border-radius: var(--r-lg);
@@ -769,6 +770,13 @@ kbd {
   display: flex;
   flex-direction: column;
   align-items: center;
+}
+
+.welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
 }
 
 .mark {
@@ -1267,12 +1275,46 @@ kbd {
   background: var(--tint);
 }
 
+.cell-name {
+  position: absolute;
+  left: 5px;
+  right: 5px;
+  bottom: 3px;
+  font-size: 11px;
+  line-height: 15px;
+  text-align: center;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.cell.selected .cell-name {
+  color: var(--text);
+}
+
 .marquee {
   position: absolute;
   z-index: 5;
   border-radius: var(--r-xs);
   background: var(--tint-soft);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 70%, transparent);
+  pointer-events: none;
+}
+
+/* Photos dragged into a new place in an order of their own, and the line where they would go. */
+.cell.lifted {
+  opacity: 0.35;
+}
+
+.drop-mark {
+  position: absolute;
+  z-index: 5;
+  width: 3px;
+  margin-left: -1.5px;
+  border-radius: var(--r-full);
+  background: var(--tint);
   pointer-events: none;
 }
 
@@ -1463,6 +1505,18 @@ kbd {
 
 .tier.full.ready {
   opacity: 1;
+}
+
+/* Zoomed far in, every pixel of the picture shows as a square of its own. */
+.pane.pixels .tier.full,
+.pane.pixels .tier.whole {
+  image-rendering: pixelated;
+}
+
+/* What a picture leaves transparent shows as a checkerboard of the same size on screen at any zoom. */
+.tier.whole {
+  --check: calc(16px / var(--zoom, 1));
+  background: repeating-conic-gradient(#3b3b3d 0 25%, #2c2c2e 0 50%) 0 0 / var(--check) var(--check);
 }
 
 .pane.dimmed .tier {
@@ -1807,6 +1861,13 @@ kbd {
   white-space: nowrap;
 }
 
+/* The folder a photo is in: the whole path, wrapped where it must be, opens in Finder or Explorer. */
+.location {
+  font-weight: 400;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
 .before-crop {
   position: relative;
   margin-top: 5px;
@@ -1990,6 +2051,11 @@ kbd {
 .immersive .dock {
   opacity: 0;
   pointer-events: none;
+}
+
+.viewer.slideshow,
+.viewer.slideshow .pane {
+  cursor: none;
 }
 
 .crop-bar,

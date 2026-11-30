@@ -1,5 +1,5 @@
 //! Handing photos to other programs: opening them in an editor the user
-//! chose, and dragging their files out of the window.
+//! chose, dragging their files out of the window, and copying their pictures.
 
 use crate::state::AppState;
 use std::path::{Path, PathBuf};
@@ -90,4 +90,36 @@ pub async fn drag_out(window: tauri::WebviewWindow, paths: Vec<String>, icon: St
 #[tauri::command]
 pub async fn drag_out() -> Result<(), String> {
     Err("dragging files out is not available here".into())
+}
+
+/// The clipboard, kept for as long as the app runs: on Linux what was copied
+/// is only there while the clipboard that copied it is.
+#[cfg(desktop)]
+static CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
+
+/// Puts the picture of `path` on the clipboard, upright and turned by `turn`
+/// quarter turns, at the size of the largest picture the file has.
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn copy_image(app: AppHandle, path: String, turn: u8) -> Result<(), String> {
+    let path = app.state::<AppState>().check(&path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let img = crate::protocol::pixels(&app.state::<AppState>(), &path, u32::MAX).map_err(|e| e.to_string())?;
+        let rgba = image::DynamicImage::ImageRgb8(sift_core::edit::turn(img, turn)).into_rgba8();
+        let (width, height) = (rgba.width() as usize, rgba.height() as usize);
+        let mut clipboard = CLIPBOARD.lock().unwrap();
+        if clipboard.is_none() {
+            *clipboard = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+        }
+        let data = arboard::ImageData { width, height, bytes: rgba.into_raw().into() };
+        clipboard.as_mut().unwrap().set_image(data).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn copy_image() -> Result<(), String> {
+    Err("copying pictures is not available here".into())
 }

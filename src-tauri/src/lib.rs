@@ -2,8 +2,10 @@ pub mod briefs;
 pub mod commands;
 pub mod handoff;
 pub mod menu;
+pub mod opened;
 pub mod photos;
 pub mod protocol;
+pub mod results;
 pub mod state;
 pub mod transfer;
 pub mod update;
@@ -59,7 +61,14 @@ fn keep_keys_on_webview(window: &tauri::WebviewWindow) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Opening a photo from Explorer or a file manager starts the program again; the copy already
+    // running shows it instead. (macOS hands it to the running app itself: `RunEvent::Opened`.)
+    #[cfg(any(windows, target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+        opened::receive(app, opened::from_args(args.into_iter().skip(1), std::path::Path::new(&cwd)));
+    }));
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init());
@@ -73,6 +82,10 @@ pub fn run() {
             std::fs::create_dir_all(&data)?;
             app.manage(AppState::new(cache, data));
             menu::restore(app.handle());
+            #[cfg(desktop)]
+            if let Ok(cwd) = std::env::current_dir() {
+                opened::receive(app.handle(), opened::from_args(std::env::args().skip(1), &cwd));
+            }
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
                 keep_keys_on_webview(&window);
@@ -113,6 +126,8 @@ pub fn run() {
             commands::cancel_task,
             commands::export_files,
             commands::export_names,
+            commands::rename_photos,
+            commands::undo_rename,
             commands::list_looks,
             commands::save_camera_look,
             commands::import_looks,
@@ -143,6 +158,9 @@ pub fn run() {
             menu::set_menu_language,
             handoff::open_with,
             handoff::drag_out,
+            handoff::copy_image,
+            opened::take_opened,
+            opened::open_target,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Sift")
@@ -150,6 +168,10 @@ pub fn run() {
             #[cfg(desktop)]
             if let tauri::RunEvent::Exit = event {
                 update::on_exit(app);
+            }
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                opened::receive(app, urls.iter().filter_map(|url| url.to_file_path().ok()).collect());
             }
             let _ = (app, event);
         });

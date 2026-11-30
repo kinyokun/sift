@@ -34,7 +34,8 @@ function savedOutput(): Saved {
 
 type Scope = "picked" | "selection" | "shown";
 
-/** Photos an action applies to: picks first, then a multi-selection, then everything shown. */
+/** Photos an action applies to: several photos selected first, then picks, then everything shown. One photo
+ * selected is offered too, but is not taken unasked: clicking a photo selects it. */
 export function useScopes(): { scopes: Record<Scope, Item[]>; initial: Scope } {
   const s = useStore();
   return useMemo(() => {
@@ -42,11 +43,10 @@ export function useScopes(): { scopes: Record<Scope, Item[]>; initial: Scope } {
     const shown = cells.flatMap((e) => e.members);
     const picked = s.items.filter((it) => flagOf(s.flags, it) === 1);
     // A folded stack that is selected stands for all of its frames.
-    const chosen = framesOf(cells, s.selection);
-    const selection = chosen.length > 1 ? chosen : [];
-    const initial: Scope = picked.length ? "picked" : selection.length ? "selection" : "shown";
+    const selection = framesOf(cells, s.selection);
+    const initial: Scope = selection.length > 1 ? "selection" : picked.length ? "picked" : "shown";
     return { scopes: { picked, selection, shown }, initial };
-  }, [s.items, s.flags, s.selection, s.filter, s.minStars, s.hdrOnly, s.hdr, s.ratings, s.stacks, s.expanded, s.settings.stacks, s.settings.sortBy, s.settings.sortDesc, s.tagged, s.tagFilter]);
+  }, [s.items, s.flags, s.selection, s.filter, s.minStars, s.hdrOnly, s.hdr, s.ratings, s.stacks, s.expanded, s.settings.stacks, s.settings.sortBy, s.settings.sortDesc, s.tagged, s.tagFilter, s.order, s.dates]);
 }
 
 function useProgress(): Progress | null {
@@ -611,6 +611,92 @@ export function TransferSheet({ onClose }: { onClose: () => void }) {
             )}
           </>
         )}
+      </div>
+    </Sheet>
+  );
+}
+
+const IN_PLACE_KEY = "sift.renameInPlace";
+
+/** Renames photos where they are, numbered in the order the grid shows them. */
+export function RenameSheet({ onClose }: { onClose: () => void }) {
+  const t = useT();
+  const { scopes, initial } = useScopes();
+  const [scope, setScope] = useState<Scope>(initial);
+  const [template, setTemplate] = useState(() => localStorage.getItem(IN_PLACE_KEY) || DEFAULT_TEMPLATE);
+  const [start, setStart] = useState(1);
+  const [example, setExample] = useState("");
+  const [busy, setBusy] = useState(false);
+  const reading = useStore((s) => s.loading || !!s.reading);
+  const items = scopes[scope];
+  const shots = useMemo(() => items.map((it) => it.paths), [items]);
+  const rule: Rename | null = template.trim() ? { template: template.trim(), start: Math.max(0, start) } : null;
+
+  useEffect(() => {
+    if (!rule || !shots.length) return setExample("");
+    let stale = false;
+    const timer = setTimeout(async () => {
+      const names = await api.exportNames(shots.length > 1 ? [shots[0], shots[shots.length - 1]] : shots, rule).catch(() => []);
+      if (stale || !names.length) return;
+      // Numbers are as wide as the last one needs.
+      const last = shots.length > 1 ? await api.exportNames(shots, rule).then((all) => all[all.length - 1]).catch(() => "") : "";
+      if (!stale) setExample(`${items[0].name} → ${names[0]}${last ? `  …  ${last}` : ""}`);
+    }, 200);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [template, start, shots]);
+
+  const run = async () => {
+    if (!rule) return;
+    setBusy(true);
+    localStorage.setItem(IN_PLACE_KEY, rule.template);
+    const done = await useStore.getState().renamePhotos(items.map((it) => it.id), rule);
+    setBusy(false);
+    if (done) onClose();
+  };
+
+  const scopeOptions = (
+    [
+      ["picked", t.scopePicked(scopes.picked.length)],
+      ["selection", t.scopeSelection(scopes.selection.length)],
+      ["shown", t.scopeShown(scopes.shown.length)],
+    ] as [Scope, string][]
+  )
+    .filter(([id]) => scopes[id].length > 0 || id === "shown")
+    .map(([value, label]) => ({ value, label }));
+
+  return (
+    <Sheet
+      title={t.renameTitle}
+      onClose={onClose}
+      footer={
+        <>
+          <span className="spacer" />
+          <button onClick={onClose}>{t.cancel}</button>
+          <button className="primary" disabled={!rule || !items.length || busy || reading} onClick={run}>
+            {t.renameCount(items.length)}
+          </button>
+        </>
+      }
+    >
+      <div className="form">
+        <p className="note lead">{t.renameIntro}</p>
+        <Segmented value={scope} options={scopeOptions} onChange={setScope} />
+        <div className="group">
+          <div className="row rename">
+            <input className="text" value={template} spellCheck={false} onChange={(e) => setTemplate(e.target.value)} aria-label={t.renameFiles} />
+            <label>
+              {t.renameStart}
+              <input className="text number" type="number" min={0} value={start} onChange={(e) => setStart(Number(e.target.value) || 0)} />
+            </label>
+            <p className="note">{t.renameHint}</p>
+            {example && <p className="note">{`${t.renameExample}: ${example}`}</p>}
+          </div>
+        </div>
+        {reading && <p className="note">{t.renameWaitReading}</p>}
+        {!items.length && <p className="note">{t.nothingToExport}</p>}
       </div>
     </Sheet>
   );

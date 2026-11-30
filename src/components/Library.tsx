@@ -1,3 +1,4 @@
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { NO_LOOK, api, imageUrl, isRawPath, type Item, type StackKind } from "../lib/api";
 import { editIn } from "../lib/editor";
@@ -5,11 +6,11 @@ import { importLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { actionFor, isTyping, keyOf, ratingOf, tagOf } from "../lib/shortcuts";
 import { useShallow } from "zustand/react/shallow";
-import { flagOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries, type Entry, type FlagFilter, type SortBy } from "../lib/store";
+import { flagOf, folderName, framesOf, lookOf, tagsOf, turnOf, UNRATED, useStore, visibleEntries, type Entry, type FlagFilter, type SortBy } from "../lib/store";
 import { IconButton, Menu, Segmented, Stars, tipProps, type MenuItem } from "../ui/controls";
 import { Icon } from "../ui/Icon";
 import { useWheelSize } from "../lib/wheelSize";
-import { chooseFolder, importPhotos } from "./Welcome";
+import { chooseFolder, importPhotos, openFile } from "./Welcome";
 import { MAX_PANES } from "./Compare";
 import { TagDot, TagMenu, tagsOn, type TagMenuHandle } from "./Tags";
 
@@ -37,6 +38,8 @@ const SCROLL_EDGE = 56;
 const TAG_NAMES_FROM = 150;
 const NAMED_TAGS = 2;
 const MAX_TAG_DOTS = 5;
+/** Height kept at the bottom of a cell for the file name, when names are shown. */
+const NAME_ROOM = 18;
 /** Room left under the last row for the selection bar; windows up to `NARROW` wide show it in two rows. */
 const BAR_ROOM = 76;
 const BAR_ROOM_NARROW = 108;
@@ -68,7 +71,11 @@ const Cell = memo(function Cell(props: {
   tags: string;
   /** Quarter turns clockwise the photo was given. */
   turn: number;
+  /** The file name written under the photo; empty, none is. */
+  name: string;
   selected: boolean;
+  /** Being dragged to another place. */
+  lifted: boolean;
   /** The photo the keyboard acts on when nothing is selected. */
   cursor: boolean;
   size: number;
@@ -100,14 +107,17 @@ const Cell = memo(function Cell(props: {
   const tags = props.tags ? props.tags.split("\n").map((line) => line.split("\t")) : [];
   const named = size >= TAG_NAMES_FROM && tags.length <= NAMED_TAGS;
   const inner = size - CELL_INSET * 2;
+  const room = props.name ? NAME_ROOM : 0;
+  const tall = inner - room;
   // `ratio` is the upright thumbnail's; a photo turned a quarter is the other way round.
   const turn = props.turn;
   const shown = ratio && turn % 2 ? 1 / ratio : ratio;
-  const frame = shown ? { width: shown >= 1 ? inner : inner * shown, height: shown >= 1 ? inner / shown : inner } : { width: inner, height: inner };
+  const wide = shown ? Math.min(inner, tall * shown) : inner;
+  const frame: React.CSSProperties = { width: wide, height: shown ? wide / shown : tall, ...(room ? { top: `calc(50% - ${room / 2}px)` } : null) };
   const turned: React.CSSProperties | undefined = !turn
     ? undefined
     : turn % 2
-      ? { position: "absolute", left: "50%", top: "50%", width: frame.height, height: frame.width, transform: `translate(-50%, -50%) rotate(${turn * 90}deg)` }
+      ? { position: "absolute", left: "50%", top: "50%", width: frame.height as number, height: frame.width as number, transform: `translate(-50%, -50%) rotate(${turn * 90}deg)` }
       : { transform: "rotate(180deg)" };
   const { onHold } = props;
   const touch = onHold && {
@@ -127,7 +137,7 @@ const Cell = memo(function Cell(props: {
   return (
     <div
       data-id={id}
-      className={`cell ${selected ? "selected" : ""} ${props.cursor && !selected ? "cursor" : ""} ${flag === -1 ? "rejected" : ""} ${folded ? "stacked" : ""}`}
+      className={`cell ${selected ? "selected" : ""} ${props.cursor && !selected ? "cursor" : ""} ${flag === -1 ? "rejected" : ""} ${folded ? "stacked" : ""} ${props.lifted ? "lifted" : ""}`}
       style={{ width: size, height: size, transform: `translate(${props.left}px, ${props.top}px)` }}
       onClick={(e) => {
         // The click that ends a long press has already been acted on.
@@ -235,6 +245,7 @@ const Cell = memo(function Cell(props: {
       >
         {selected && <Icon name="check" size={13} />}
       </button>
+      {props.name && <span className="cell-name">{props.name}</span>}
     </div>
   );
 });
@@ -260,6 +271,7 @@ export function Library() {
       tags: st.tags,
       tagged: st.tagged,
       tagFilter: st.tagFilter,
+      order: st.order,
       filter: st.filter,
       minStars: st.minStars,
       hdr: st.hdr,
@@ -271,12 +283,14 @@ export function Library() {
       selection: st.selection,
       cursor: st.cursor,
       thumb: st.settings.thumb,
+      fileNames: st.settings.fileNames,
       sortBy: st.settings.sortBy,
       sortDesc: st.settings.sortDesc,
       viewing: !!st.viewer,
       deep: st.deep,
       subfolder: st.subfolder,
       subfolders: st.settings.subfolders,
+      renamed: st.renamed,
     })),
   );
   const act = useStore.getState();
@@ -284,7 +298,7 @@ export function Library() {
   const items: Entry[] = useMemo(
     () => visibleEntries({ ...s, settings: { sortBy: s.sortBy, sortDesc: s.sortDesc, stacks: s.stacking } }),
     // Capture times only matter when sorting by them, tags when narrowing to some.
-    [s.items, s.subfolder, s.filter, s.minStars, s.hdrOnly, s.hdrOnly ? s.hdr : null, s.flags, s.ratings, s.sortBy, s.sortDesc, s.sortBy === "time" ? s.dates : null, s.stacks, s.expanded, s.stacking, s.tagFilter, s.tagFilter.length ? s.tagged : null],
+    [s.items, s.subfolder, s.filter, s.minStars, s.hdrOnly, s.hdrOnly ? s.hdr : null, s.flags, s.ratings, s.sortBy, s.sortDesc, s.sortBy === "time" ? s.dates : null, s.sortBy === "custom" ? s.order : null, s.stacks, s.expanded, s.stacking, s.tagFilter, s.tagFilter.length ? s.tagged : null],
   );
   const photoCount = useMemo(() => items.reduce((n, e) => n + e.members.length, 0), [items]);
   /** The photos an action on these cells reaches: every frame of a folded stack. */
@@ -299,6 +313,9 @@ export function Library() {
   /** Touch screens: taps toggle photos instead of opening them. */
   const [selecting, setSelecting] = useState(false);
   const [marquee, setMarquee] = useState<Box | null>(null);
+  /** While photos are dragged into a new place: the line shown where they would go, and the cells moved. */
+  const [drop, setDrop] = useState<{ left: number; top: number; height: number } | null>(null);
+  const [lifted, setLifted] = useState<Set<string> | null>(null);
   /** Where a range starts, and what was selected before it. */
   const anchor = useRef<{ id: string | null; base: string[] }>({ id: null, base: [] });
   /** Pending "select just this one" after a click inside a selection. */
@@ -508,17 +525,47 @@ export function Library() {
     const base = additive ? useStore.getState().selection : [];
     const cell = target.closest<HTMLElement>(".cell");
     const onCell = !!cell;
-    // Dragging a selected photo hands its files to whatever it is dropped on, as in the Finder.
     const held = cell?.dataset.id;
     const st0 = useStore.getState();
     const platform = st0.info?.platform;
-    const carry = !additive && !!held && st0.selection.includes(held) && (platform === "macos" || platform === "windows");
+    const outward = platform === "macos" || platform === "windows";
+    // In an order of their own, dragging a photo moves it, with the others selected if it is one of them.
+    const reorder = !additive && !!held && st0.settings.sortBy === "custom";
+    // Otherwise dragging a selected photo hands its files to whatever it is dropped on, as in the Finder.
+    const carry = !reorder && !additive && !!held && st0.selection.includes(held) && outward;
     let at = { x: e.clientX, y: e.clientY };
     let active = false;
     let raf = 0;
     let nearest: string | null = null;
+    let moving: string[] = [];
+    let to = -1;
 
-    const update = () => {
+    /** Hands the files of `cells` to the system's drag. It swallows the release, so nothing waits for it. */
+    const handOut = (ev: PointerEvent, cells: string[]) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      const st = useStore.getState();
+      const members = frames(cells);
+      const files = ev.altKey ? members.flatMap((m) => (m.live ? [...m.paths, m.live] : m.paths)) : members.map((m) => m.id);
+      const shown = members.find((m) => m.id === held) ?? members[0];
+      if (shown) api.dragOut(files, shown.id, turnOf(st.turns, shown)).catch((err) => console.warn("drag out:", err));
+    };
+
+    /** Where the photos being moved would go: before or after the cell under the pointer. */
+    const place = () => {
+      const g = geometry.current;
+      const r = grid.getBoundingClientRect();
+      const [x, y] = [at.x - r.left - g.pad, at.y - r.top - g.pad];
+      const col = Math.min(g.cols - 1, Math.max(0, Math.floor(x / g.pitch)));
+      let i = Math.max(0, Math.floor(y / g.pitch)) * g.cols + col;
+      let after = x - col * g.pitch > g.size / 2;
+      if (i >= g.items.length) [i, after] = [g.items.length - 1, true];
+      to = after ? i + 1 : i;
+      setDrop({ left: g.pad + ((i % g.cols) + (after ? 1 : 0)) * g.pitch - GAP / 2, top: g.pad + Math.floor(i / g.cols) * g.pitch, height: g.size });
+    };
+
+    const sweep = () => {
       const g = geometry.current;
       const r = grid.getBoundingClientRect();
       const x = Math.min(r.width, Math.max(0, at.x - r.left));
@@ -544,6 +591,7 @@ export function Library() {
       const ids = [...new Set([...base, ...hits])];
       if (ids.length !== st.selection.length || ids.some((id, i) => st.selection[i] !== id)) st.select(ids, st.cursor);
     };
+    const update = reorder ? place : sweep;
     const step = () => {
       const view = el.getBoundingClientRect();
       const top = view.top + (header.current?.offsetHeight ?? 0);
@@ -559,21 +607,28 @@ export function Library() {
       at = { x: ev.clientX, y: ev.clientY };
       if (!active) {
         if (Math.hypot(at.x - e.clientX, at.y - e.clientY) < DRAG_SLOP) return;
-        if (carry) {
-          // The system's drag swallows the release, so nothing waits for it.
-          window.removeEventListener("pointermove", move);
-          window.removeEventListener("pointerup", up);
-          window.removeEventListener("pointercancel", up);
-          const st = useStore.getState();
-          const members = frames(st.selection);
-          const files = ev.altKey ? members.flatMap((m) => (m.live ? [...m.paths, m.live] : m.paths)) : members.map((m) => m.id);
-          const shown = members.find((m) => m.id === held) ?? members[0];
-          if (shown) api.dragOut(files, shown.id, turnOf(st.turns, shown)).catch((err) => console.warn("drag out:", err));
-          return;
-        }
+        if (carry) return handOut(ev, useStore.getState().selection);
         active = true;
         dragged.current = true;
         raf = requestAnimationFrame(step);
+        if (reorder) {
+          const st = useStore.getState();
+          const id = held!;
+          moving = st.selection.includes(id) ? st.selection : [id];
+          if (moving.length === 1) {
+            anchor.current = { id, base: [] };
+            st.select(moving);
+          }
+          setLifted(new Set(moving));
+        }
+      }
+      // Photos being moved that leave the window are handed over instead, as they would be in another order.
+      if (reorder && outward && (at.x <= 0 || at.y <= 0 || at.x >= innerWidth - 1 || at.y >= innerHeight - 1)) {
+        cancelAnimationFrame(raf);
+        setDrop(null);
+        setLifted(null);
+        setTimeout(() => (dragged.current = false), 0);
+        return handOut(ev, moving);
       }
       update();
     };
@@ -584,7 +639,12 @@ export function Library() {
       cancelAnimationFrame(raf);
       setMarquee(null);
       const st = useStore.getState();
-      if (active) {
+      if (active && reorder) {
+        setTimeout(() => (dragged.current = false), 0);
+        setDrop(null);
+        setLifted(null);
+        if (to >= 0) st.moveCells(moving, to);
+      } else if (active) {
         // The click that follows this release is part of the drag.
         setTimeout(() => (dragged.current = false), 0);
         anchor.current = { id: nearest, base: st.selection };
@@ -643,6 +703,17 @@ export function Library() {
       if (action === "editor") {
         e.preventDefault();
         return void editIn(frames(st.selection.length ? st.selection : st.cursor ? [st.cursor] : []));
+      }
+      // The photo the keys act on, as the viewer would show it.
+      if ((action === "copy" || action === "reveal") && !st.info?.mobile && !getSelection()?.toString()) {
+        const [photo] = frames(st.cursor ? [st.cursor] : st.selection);
+        if (!photo) return;
+        e.preventDefault();
+        if (action === "reveal") return void revealItemInDir(photo.id).catch((why) => st.notify(String(why)));
+        return void api
+          .copyImage(photo.id, turnOf(st.turns, photo))
+          .then(() => st.notify("copied"))
+          .catch((why) => st.notify(`copyFailed:${why}`));
       }
       if (mod || !items.length) return;
       const at = indexOf(st.cursor);
@@ -756,31 +827,48 @@ export function Library() {
 
   const hdrCount = useMemo(() => s.items.filter((it) => (s.subfolder == null || it.dir === s.subfolder) && s.hdr[it.id]).length, [s.items, s.hdr, s.subfolder]);
   const starItems: MenuItem[] = [
-    ...[0, 1, 2, 3, 4, 5].map((n) => ({
-      label: n === 0 ? t.anyStars : t.starsAtLeast(n),
+    ...[0, UNRATED, 1, 2, 3, 4, 5].map((n) => ({
+      label: n === 0 ? t.anyStars : n === UNRATED ? t.unrated : t.starsAtLeast(n),
       checked: s.minStars === n,
       onSelect: () => act.setMinStars(n),
     })),
     // Offered where there is something to narrow to, and always while it narrows.
     ...(hdrCount || s.hdrOnly ? ["divider" as const, { label: `${t.hdrOnly} · ${hdrCount}`, checked: s.hdrOnly, onSelect: () => act.setHdrOnly(!s.hdrOnly) }] : []),
   ];
-  const filtering = s.minStars > 0 || s.hdrOnly;
+  const filtering = s.minStars !== 0 || s.hdrOnly;
 
   const sorts: [SortBy, string][] = [
     ["name", t.sortName],
     ["time", t.sortTime],
     ["rating", t.sortRating],
     ["size", t.sortSize],
+    // Photos are put in order by dragging them, which takes a mouse.
+    ...(mobile ? [] : [["custom", t.sortCustom] as [SortBy, string]]),
   ];
+  const custom = s.sortBy === "custom" && !mobile;
   // How the grid is ordered, and what it takes in.
   const viewItems: MenuItem[] = [
-    ...sorts.map(([by, label]) => ({ label, checked: s.sortBy === by, onSelect: () => act.setSettings({ sortBy: by }) })),
+    ...sorts.map(([by, label]) => ({
+      label,
+      checked: s.sortBy === by,
+      onSelect: () => {
+        act.setSort(by);
+        if (by === "custom") act.notify("orderHint");
+      },
+    })),
+    ...(!custom
+      ? [
+          "divider" as const,
+          { label: t.sortAsc, checked: !s.sortDesc, onSelect: () => act.setSettings({ sortDesc: false }) },
+          { label: t.sortDesc, checked: s.sortDesc, onSelect: () => act.setSettings({ sortDesc: true }) },
+        ]
+      : s.order.length
+        ? ["divider" as const, { label: t.orderReset, onSelect: act.clearOrder }]
+        : []),
     "divider",
-    { label: t.sortAsc, checked: !s.sortDesc, onSelect: () => act.setSettings({ sortDesc: false }) },
-    { label: t.sortDesc, checked: s.sortDesc, onSelect: () => act.setSettings({ sortDesc: true }) },
-    ...(!mobile || s.stacks.length ? ["divider" as const] : []),
     ...(mobile ? [] : [{ label: t.subfolders, checked: s.subfolders, onSelect: () => (act.setSettings({ subfolders: !s.subfolders }), void act.reload()) } as MenuItem]),
     ...(s.stacks.length ? [{ label: t.stackPhotos, checked: s.stacking, onSelect: () => act.setSettings({ stacks: !s.stacking }) } as MenuItem] : []),
+    { label: t.fileNames, checked: s.fileNames, onSelect: () => act.setSettings({ fileNames: !s.fileNames }) },
   ];
 
   /** Sets one look on every selected photo; "original" only where there is a RAW. */
@@ -814,11 +902,14 @@ export function Library() {
   const targetIds = () => frames(s.selection.length ? s.selection : s.cursor ? [s.cursor] : []).map((m) => m.id);
   const moreItems: MenuItem[] = [
     { label: mobile ? t.importPhotos : t.openFolder, icon: mobile ? "plus" : "folder", onSelect: switchFolder },
+    ...(mobile ? [] : [{ label: t.openFile, icon: "photo", onSelect: () => void openFile(t.photoFiles) } as MenuItem]),
     ...(mobile ? [{ label: t.selectPhotos, icon: "check", onSelect: () => setSelecting(true) } as MenuItem] : []),
     { label: t.refresh, icon: "refresh", onSelect: () => void act.refresh(true) },
     "divider",
     { label: t.transferTitle, icon: "transfer", onSelect: () => act.setSheet("transfer") },
     ...(mobile ? [] : [{ label: t.findRaw, icon: "raw", onSelect: () => act.setSheet("findraw") } as MenuItem]),
+    ...(mobile ? [] : [{ label: `${t.renameTitle}…`, icon: "rename", onSelect: () => act.setSheet("rename") } as MenuItem]),
+    ...(s.renamed ? [{ label: t.undoRename(s.renamed.count), icon: "undo", onSelect: () => void act.undoRename() } as MenuItem] : []),
     "divider",
     { label: t.deleteSelected, icon: "trash", danger: true, onSelect: () => act.deletePhotos(targetIds()) },
     ...(counts.rejected ? [{ label: t.deleteRejected(counts.rejected), icon: "trash", danger: true, onSelect: deleteRejected } as MenuItem] : []),
@@ -870,7 +961,7 @@ export function Library() {
             label={t.stars}
             items={starItems}
             className={`${filtering ? "on" : ""} ${s.hdrOnly ? "wide" : ""}`}
-            button={<><Icon name="star" fill={filtering} />{s.minStars > 0 && <b>{s.minStars}</b>}{s.hdrOnly && <b>HDR</b>}</>}
+            button={<><Icon name="star" fill={filtering} />{s.minStars !== 0 && <b>{s.minStars === UNRATED ? 0 : s.minStars}</b>}{s.hdrOnly && <b>HDR</b>}</>}
           />
           <Menu label={t.sort} items={viewItems} button={<Icon name="sort" />} />
           <i className="toolbar-sep" />
@@ -924,7 +1015,9 @@ export function Library() {
                 hdr={!!s.hdr[item.id]}
                 tags={tagLine(item)}
                 turn={turnOf(s.turns, item)}
+                name={s.fileNames ? item.name : ""}
                 selected={selected.has(entry.id)}
+                lifted={!!lifted?.has(entry.id)}
                 cursor={entry.id === s.cursor}
                 size={size}
                 left={pad + (i % cols) * pitch}
@@ -938,6 +1031,7 @@ export function Library() {
               />
             );
           })}
+          {drop && <div className="drop-mark" style={{ left: drop.left, top: drop.top, height: drop.height }} />}
           {marquee && <div className="marquee" style={{ left: marquee.x0, top: marquee.y0, width: marquee.x1 - marquee.x0, height: marquee.y1 - marquee.y0 }} />}
         </div>
         {s.loading && (
@@ -981,6 +1075,7 @@ export function Library() {
           )}
           {!mobile && <IconButton icon="openIn" label={t.actions.editor} onClick={() => void editIn(frames(s.selection))} />}
           {s.info?.save_to_photos && <IconButton icon="save" label={t.saveToPhotos} onClick={() => act.saveToPhotos(frames(s.selection))} />}
+          <IconButton icon="export" label={t.exportSelected} onClick={() => act.setSheet("export")} />
           <IconButton icon="trash" label={t.delete} className="danger" onClick={() => act.deletePhotos(chosen)} />
         </div>
       )}

@@ -1,10 +1,12 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { NO_LOOK, api, fileName, imageUrl, isHeifPath, isRawPath, type Item, type Meta, type Tag } from "../lib/api";
 import { editIn } from "../lib/editor";
 import { importLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { tiltOf } from "../lib/level";
-import { NO_KEYS, RATE_ACTIONS, actionFor, isTyping, ratingOf, tagOf } from "../lib/shortcuts";
+import { APPLE, NO_KEYS, RATE_ACTIONS, actionFor, isTyping, keyOf, ratingOf, tagOf, type Action } from "../lib/shortcuts";
 import { cropOf, flagOf, lookOf, turnOf, useStore, wheelModeOf } from "../lib/store";
 import { fitCrop, turnRect, turnedSize } from "../lib/turn";
 import { IconButton, Menu, NumberSlider, Stars, tipProps, type MenuItem } from "../ui/controls";
@@ -55,10 +57,14 @@ type InfoProps = {
   histogram: { path: string; look: string | null; edge: number } | null;
   /** Keeps the in-camera recipe as a look of its own; absent when the photo has none to keep. */
   onSaveLook?: () => void;
+  /** Shows the file in Finder or Explorer; absent where there is none. */
+  onReveal?: () => void;
 };
 
-function InfoPanel({ item, meta, docked, crop, tags, histogram, onSaveLook }: InfoProps) {
+function InfoPanel({ item, meta, docked, crop, tags, histogram, onSaveLook, onReveal }: InfoProps) {
   const t = useT();
+  const platform = useStore((s) => s.info?.platform);
+  const keys = useStore((s) => s.settings.keys);
   const x = meta?.exif;
   // Ricoh Imaging names its Pentax bodies "PENTAX K-1" and so on.
   const camera = x ? [x.make?.split(" ")[0], x.model].filter((v, i, a) => v && !(i === 0 && (a[1]?.toUpperCase().includes(v.toUpperCase()) || a[1]?.startsWith("PENTAX ")))).join(" ") : "";
@@ -107,8 +113,17 @@ function InfoPanel({ item, meta, docked, crop, tags, histogram, onSaveLook }: In
     [t.taken, x?.datetime],
     [t.artist, x?.artist],
     [t.copyright, x?.copyright],
-    [t.dimensions, x?.width && x.height ? `${x.width} × ${x.height}` : ""],
-    [t.fileSize, `${(item.size / 1048576).toFixed(1)} MB`],
+    // A picture without EXIF (a PNG, a screenshot) is as large as the picture itself.
+    [t.dimensions, x?.width && x.height ? `${x.width} × ${x.height}` : meta && !meta.raw && meta.preview_width ? `${meta.preview_width} × ${meta.preview_height}` : ""],
+    [t.fileSize, item.size < 1048576 ? `${Math.max(1, Math.round(item.size / 1024))} KB` : `${(item.size / 1048576).toFixed(1)} MB`],
+    [
+      t.location,
+      onReveal && (
+        <button className="link location" {...tipProps(t.revealIn(platform), [keys.reveal])} onClick={onReveal}>
+          {item.id.replace(/[\\/][^\\/]*$/, "")}
+        </button>
+      ),
+    ],
     [
       t.cropBefore,
       crop && (
@@ -199,6 +214,9 @@ const TURN_PATIENCE_MS = 2000;
  * next one is then only decoded once a photo is rested on for as long. */
 const HURRY_MS = 250;
 
+/** What can be done during a slideshow without stopping it. */
+const SLIDESHOW_KEEPS: Action[] = ["next", "prev", "stackNext", "stackPrev", "pick", "reject", "unflag", "copy", "reveal", "fullscreen"];
+
 /** A photo's picture and metadata, fetched before the page is turned to it. */
 type Ahead = { url: string; picture: HTMLImageElement; since: number; done: boolean };
 
@@ -222,7 +240,6 @@ export function Viewer() {
   const mobile = !!info?.mobile;
   const byId = useMemo(() => new Map(items.map((it) => [it.id, it])), [items]);
 
-  const [showAf, setShowAf] = useState(true);
   const [guides, setGuides] = useState(0);
   const [flip, setFlip] = useState(0);
   const [cropRatio, setCropRatio] = useState<string | null>(null);
@@ -758,9 +775,73 @@ export function Viewer() {
   };
 
   const toggleAf = () => {
-    if (!showAf && !currentMeta?.af) useStore.getState().notify("noFocusData");
-    setShowAf(!showAf);
+    if (!settings.focusPoints && !currentMeta?.af) useStore.getState().notify("noFocusData");
+    useStore.getState().setSettings({ focusPoints: !settings.focusPoints });
   };
+
+  /** Puts the picture on screen on the clipboard, turned as it is shown. */
+  const copyImage = () => {
+    if (!current || mobile) return;
+    api
+      .copyImage(current.id, turnOf(quarters, current))
+      .then(() => useStore.getState().notify("copied"))
+      .catch((e) => useStore.getState().notify(`copyFailed:${e}`));
+  };
+
+  const reveal = () => {
+    if (current && !mobile) revealItemInDir(current.id).catch((e) => useStore.getState().notify(String(e)));
+  };
+
+  // The slideshow takes the whole screen, and gives the window and the controls back as they were.
+  const [slideshow, setSlideshow] = useState(false);
+  const beforeSlideshow = useRef<{ immersive: boolean; fullscreen: boolean }>({ immersive: false, fullscreen: true });
+  const startSlideshow = () => {
+    if (mobile || crop || live || slideshow) return;
+    if (compare) endCompare();
+    setEye(false);
+    // Each photo is shown whole, and a zoom held from photo to photo ends.
+    panes.forEach((p) => p.current?.fit());
+    const before = { immersive, fullscreen: true };
+    beforeSlideshow.current = before;
+    setImmersive(true);
+    setSlideshow(true);
+    const win = getCurrentWindow();
+    win
+      .isFullscreen()
+      .then((full) => {
+        // Stopped before the window answered.
+        if (full || beforeSlideshow.current !== before) return;
+        before.fullscreen = false;
+        return win.setFullscreen(true);
+      })
+      .catch(() => {});
+    useStore.getState().notify("slideshow");
+  };
+  const stopSlideshow = () => {
+    const before = beforeSlideshow.current;
+    beforeSlideshow.current = { immersive: false, fullscreen: true };
+    setSlideshow(false);
+    setImmersive(before.immersive);
+    if (!before.fullscreen) getCurrentWindow().setFullscreen(false).catch(() => {});
+  };
+  // Leaving the viewer in the middle of one leaves full screen too.
+  useEffect(
+    () => () => {
+      if (!beforeSlideshow.current.fullscreen) getCurrentWindow().setFullscreen(false).catch(() => {});
+    },
+    [],
+  );
+  // Each photo stays for its time once it is on screen; after the last, the first comes round again.
+  useEffect(() => {
+    if (!slideshow) return;
+    const timer = setTimeout(() => {
+      const now = useStore.getState().viewer;
+      if (!now) return;
+      if (now.index < now.ids.length - 1) step(1);
+      else setSlot(0, 0);
+    }, settings.slideshowSeconds * 1000);
+    return () => clearTimeout(timer);
+  }, [slideshow, viewer.index, settings.slideshowSeconds]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -781,7 +862,8 @@ export function Viewer() {
       if (e.key === "Escape") {
         // An Escape the page leaves alone goes back to macOS, which takes a full-screen window out of full screen.
         e.preventDefault();
-        if (crop) chooseCrop(null);
+        if (slideshow) stopSlideshow();
+        else if (crop) chooseCrop(null);
         else if (live) endLive();
         else if (immersive) setImmersive(false);
         else if (picking !== null) setPicking(null);
@@ -791,16 +873,34 @@ export function Viewer() {
       }
       const action = actionFor(st.settings.keys, e);
       if (!action) {
+        const mod = APPLE ? e.metaKey : e.ctrlKey;
+        if (mod && !e.altKey && keyOf(e) === "0") {
+          e.preventDefault();
+          return panes[active].current?.fit();
+        }
         // Arrow keys always step (up and down through a burst), unless they were assigned to something.
         if (e.metaKey || e.ctrlKey || e.altKey) return;
         if (e.key === "ArrowRight") return step(1, e.repeat);
         if (e.key === "ArrowLeft") return step(-1, e.repeat);
         if (e.key === "ArrowDown") return step(1, e.repeat, true);
         if (e.key === "ArrowUp") return step(-1, e.repeat, true);
+        if (e.key === "Home" || e.key === "End") {
+          e.preventDefault();
+          return setSlot(active, e.key === "Home" ? 0 : viewer.ids.length - 1);
+        }
+        // + is = with Shift on most keyboards, and a key of its own on the number pad.
+        if (e.key === "+") return panes[active].current?.zoomStep(1);
         if (e.key === "?") return st.setSheet("keys");
         return;
       }
+      // Text chosen in the info panel is what the key copies.
+      if (action === "copy" && getSelection()?.toString()) return;
       e.preventDefault();
+      // The slideshow goes on while photos are marked and turned past; anything else is looked at by hand.
+      if (slideshow && !SLIDESHOW_KEEPS.includes(action) && ratingOf(action) === null && tagOf(action) === null) {
+        stopSlideshow();
+        if (action === "slideshow" || action === "immersive") return;
+      }
       const stars = ratingOf(action);
       if (stars !== null) return setRating(stars);
       const tagAt = tagOf(action);
@@ -871,6 +971,16 @@ export function Viewer() {
           return toggleInfo();
         case "immersive":
           return setImmersive((v) => !v);
+        case "zoomIn":
+          return panes[active].current?.zoomStep(1);
+        case "zoomOut":
+          return panes[active].current?.zoomStep(-1);
+        case "slideshow":
+          return startSlideshow();
+        case "copy":
+          return copyImage();
+        case "reveal":
+          return reveal();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -888,6 +998,7 @@ export function Viewer() {
   const paneProps = {
     insets,
     mobile,
+    upscale: settings.upscale,
     wheel: wheelModeOf(settings, info?.platform),
     notch: wheelNotch(info?.platform),
     onBack: settings.doubleClick === "back" && !crop && !live ? () => useStore.getState().closeViewer() : undefined,
@@ -896,7 +1007,7 @@ export function Viewer() {
     autoDevelop: settings.autoDevelop,
     hdr: settings.showHdr,
     nikon: sdk,
-    showAf,
+    showAf: settings.focusPoints,
     showLevel: settings.level,
     clip: settings.clipping,
     guides,
@@ -982,7 +1093,7 @@ export function Viewer() {
   ];
 
   return (
-    <div className={`viewer ${immersive ? "immersive" : ""} ${compare ? "comparing" : ""} ${docked ? "with-info" : ""}`}>
+    <div className={`viewer ${immersive ? "immersive" : ""} ${slideshow ? "slideshow" : ""} ${compare ? "comparing" : ""} ${docked ? "with-info" : ""}`}>
       <div className="viewer-main">
         <div className={`stage panes-${indices.length}`} ref={stage} style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }}>
           {slotItems.map(
@@ -1153,7 +1264,7 @@ export function Viewer() {
             <TagMenu ref={tagMenu} label={t.tags} targets={[current]} up keys={[keys.tags]} />
           </div>
           <div className="dock-group">
-            <IconButton icon="focus" label={t.focusPoints} active={showAf && !!currentMeta?.af} onClick={toggleAf} keys={[keys.af]} />
+            <IconButton icon="focus" label={t.focusPoints} active={settings.focusPoints && !!currentMeta?.af} onClick={toggleAf} keys={[keys.af]} />
             <IconButton icon="eye" label={t.eyeZoom} active={eye} onClick={toggleEye} keys={[keys.eye]} />
             <IconButton icon="clip" label={t.clipping} active={settings.clipping} onClick={toggleClipping} keys={[keys.clipping]} />
             <IconButton icon="level" label={t.level} active={settings.level && currentTilt !== null} onClick={toggleLevel} keys={[keys.level]} />
@@ -1180,7 +1291,7 @@ export function Viewer() {
         </div>
       </div>
 
-      {docked && <InfoPanel item={current} meta={currentMeta} docked crop={uprightCrop} tags={currentTags} histogram={histogramOf} onSaveLook={saveLook} />}
+      {docked && <InfoPanel item={current} meta={currentMeta} docked crop={uprightCrop} tags={currentTags} histogram={histogramOf} onSaveLook={saveLook} onReveal={mobile ? undefined : reveal} />}
       {showInfo && mobile && !immersive && (
         <InfoPanel item={current} meta={currentMeta} docked={false} crop={uprightCrop} tags={currentTags} histogram={histogramOf} onSaveLook={saveLook} />
       )}
@@ -1225,6 +1336,8 @@ export function Viewer() {
             </button>
           )}
           {info?.save_to_photos && <IconButton icon="save" label={t.saveToPhotos} onClick={() => useStore.getState().saveToPhotos([current])} />}
+          {!mobile && <IconButton icon="play" label={t.slideshow} disabled={!!crop || !!live} onClick={startSlideshow} keys={[keys.slideshow]} />}
+          {!mobile && <IconButton icon="copy" label={t.copyImage} onClick={copyImage} keys={[keys.copy]} />}
           {!mobile && <IconButton icon="openIn" label={t.actions.editor} onClick={() => void editIn([current])} keys={[keys.editor]} />}
           <IconButton icon="trash" label={t.delete} disabled={!!crop || !!live} onClick={() => useStore.getState().deletePhotos([current.id])} keys={[keys.delete]} />
           <IconButton icon="info" label={t.info} active={showInfo} onClick={toggleInfo} keys={[keys.info]} />

@@ -6,11 +6,14 @@ import {
   type AppInfo,
   type CropBox,
   type Brief,
+  fileName,
   type Hdr,
   type Item,
   type LookInfo,
   type Meta,
+  type Rename,
   type Session,
+  type SessionChanges,
   type Stack,
   type StackKind,
   type Tag,
@@ -21,8 +24,11 @@ import { DEFAULT_KEYS, OLD_DEFAULT_KEYS, resolveKeys, type Action } from "./shor
 import { quarter, turnRect } from "./turn";
 
 export type FlagFilter = "all" | "picked" | "unflagged" | "rejected";
-export type SortBy = "name" | "time" | "rating" | "size";
-export type SheetName = "export" | "findraw" | "transfer" | "settings" | "help" | "keys" | "update" | "changelog" | "delete";
+/** The star filter that shows only the photos no star was given. */
+export const UNRATED = -1;
+/** "custom": the order the photos were dragged into in the grid (`State.order`). */
+export type SortBy = "name" | "time" | "rating" | "size" | "custom";
+export type SheetName = "export" | "rename" | "findraw" | "transfer" | "settings" | "help" | "keys" | "update" | "changelog" | "delete";
 
 /** What the delete sheet asks about: photos by id. `forGood`: they would not go into a trash. `why`: the
  * trash did not take them, and this is what the system said. `busy` while they are being deleted. */
@@ -71,13 +77,21 @@ export type Settings = {
   showHdr: boolean;
   /** Show the camera's level over the photo in the viewer. */
   level: boolean;
+  /** Show the camera's focus points over the photo in the viewer. */
+  focusPoints: boolean;
   /** Crop ratios typed in lately, as "W:H", newest first. */
   cropRatios: string[];
   /** What the scroll wheel does in the viewer; unset, what suits the platform (`wheelModeOf`). */
   wheel: WheelMode | null;
   /** What a double click on the photo does in the viewer. */
   doubleClick: "zoom" | "back";
+  /** Pictures smaller than the window are enlarged to fill it; off, they are shown at their own size. */
+  upscale: boolean;
+  /** How long the slideshow stays on each photo. */
+  slideshowSeconds: number;
   thumb: number;
+  /** Write each photo's file name under it in the grid. */
+  fileNames: boolean;
   /** Width of a tile on the look wall. */
   wallTile: number;
   /** Order of the grid and of the viewer opened from it. */
@@ -88,6 +102,9 @@ export type Settings = {
   keysVersion: number;
   onboarded: boolean;
   recents: string[];
+  /** Keep flags, tags, looks, crops and turns in a `.sift.json` beside the photos too, so another computer
+   * opening the same folder finds them (`results.rs`). */
+  folderResults: boolean;
   /** Look for a newer release at launch and every few hours, and download it in the background
    * (builds that update themselves). */
   checkUpdates: boolean;
@@ -141,10 +158,14 @@ const defaults: Settings = {
   clipping: false,
   showHdr: true,
   level: false,
+  focusPoints: true,
   cropRatios: [],
   wheel: null,
   doubleClick: "zoom",
+  upscale: false,
+  slideshowSeconds: 3,
   thumb: 184,
+  fileNames: false,
   wallTile: 230,
   sortBy: "name",
   sortDesc: false,
@@ -152,6 +173,7 @@ const defaults: Settings = {
   keysVersion: KEYS_VERSION,
   onboarded: false,
   recents: [],
+  folderResults: true,
   checkUpdates: true,
   skippedUpdate: null,
   tagNames: [],
@@ -216,9 +238,13 @@ type State = {
   tags: Tag[];
   /** File name -> ids of the tags the photo carries. Every file of a shot carries them. */
   tagged: Record<string, string[]>;
+  /** The order the photos were arranged in by hand, by the name of one of their files ([shotKey]); saved with
+   * the folder's progress. Photos not in it come after the rest, by name. */
+  order: string[];
   /** Only photos with one of these tags are shown; empty shows all. */
   tagFilter: string[];
   filter: FlagFilter;
+  /** Only photos with at least this many stars are shown; [UNRATED]: only those without any. */
   minStars: number;
   /** Only HDR photos are shown. */
   hdrOnly: boolean;
@@ -239,10 +265,15 @@ type State = {
   doomed: DeleteRequest | null;
   toast: Toast | null;
   update: UpdateState;
+  /** The last photos renamed in this folder, and the files that moved for them, for taking it back. */
+  renamed: { count: number; moves: [string, string][] } | null;
 
   init: () => Promise<void>;
   setSettings: (patch: Partial<Settings>) => void;
-  openFolder: (path: string) => Promise<void>;
+  /** Opens a folder; with `file` (a path in it) straight into the viewer on that photo. */
+  openFolder: (path: string, file?: string) => Promise<void>;
+  /** Opens what the system or the user handed over: a folder, or a photo in the viewer among the rest of its folder. */
+  openPath: (path: string) => Promise<void>;
   closeFolder: () => void;
   reload: () => Promise<void>;
   /** Lists the folder again: photos that appeared are added, ones that are gone leave the grid and the
@@ -252,6 +283,17 @@ type State = {
   setFilter: (filter: FlagFilter) => void;
   setMinStars: (n: number) => void;
   setHdrOnly: (on: boolean) => void;
+  /** Sorts the grid. The first time a folder is put in an order of its own, it starts from the order shown. */
+  setSort: (by: SortBy) => void;
+  /** Moves grid cells (with every frame of a folded stack) in the order of their own to before the cell at
+   * `to` of the grid as it is shown; `to` past the last cell moves them to the end. */
+  moveCells: (cells: string[], to: number) => void;
+  /** Forgets the order of their own the photos were given. */
+  clearOrder: () => void;
+  /** Renames photos where they are, by id in the order they are numbered in; says whether it was done. */
+  renamePhotos: (ids: string[], rule: Rename) => Promise<boolean>;
+  /** Gives the photos renamed last their names back. */
+  undoRename: () => Promise<void>;
   select: (ids: string[], cursor?: string | null) => void;
   /** Opens a stack in the grid, or folds it up again. */
   toggleStack: (key: string) => void;
@@ -381,7 +423,7 @@ export type Entry = {
   stack: { key: string; kind: StackKind; index: number; total: number; open: boolean } | null;
 };
 
-type Shown = Pick<State, "items" | "filter" | "minStars" | "hdr" | "hdrOnly" | "flags" | "ratings" | "dates" | "stacks" | "stackOf" | "expanded" | "tagged" | "tagFilter"> & {
+type Shown = Pick<State, "items" | "filter" | "minStars" | "hdr" | "hdrOnly" | "flags" | "ratings" | "dates" | "stacks" | "stackOf" | "expanded" | "tagged" | "tagFilter" | "order"> & {
   subfolder?: string | null;
   settings: Pick<Settings, "sortBy" | "sortDesc" | "stacks">;
 };
@@ -405,7 +447,8 @@ export function visibleEntries(s: Shown): Entry[] {
     if (s.filter === "unflagged" && flag !== 0) return false;
     if (s.tagFilter.length && !tagsOf(s.tagged, it).some((id) => s.tagFilter.includes(id))) return false;
     if (s.hdrOnly && !s.hdr[it.id]) return false;
-    return (s.ratings[it.id] || 0) >= s.minStars;
+    const stars = s.ratings[it.id] || 0;
+    return s.minStars === UNRATED ? stars === 0 : stars >= s.minStars;
   });
   const single = (it: Item): Entry => ({ id: it.id, item: it, members: [it], stack: null });
   let entries: Entry[];
@@ -442,6 +485,14 @@ export function visibleEntries(s: Shown): Entry[] {
   }
   const { sortBy, sortDesc } = s.settings;
   if (sortBy === "name") return sortDesc ? entries.reverse() : entries;
+  if (sortBy === "custom") {
+    // A stack goes where the first of its frames was put; dragging is always into the order shown, so it has no reverse.
+    const rank = rankOf(s.order);
+    return entries
+      .map((e) => ({ e, k: Math.min(...e.members.map(rank)) }))
+      .sort((a, b) => (a.k < b.k ? -1 : a.k > b.k ? 1 : 0))
+      .map((x) => x.e);
+  }
   const key: (it: Item) => string | number =
     sortBy === "time" ? (it) => takenAt(s.dates, it) : sortBy === "rating" ? (it) => s.ratings[it.id] || 0 : (it) => it.size;
   const sign = sortDesc ? -1 : 1;
@@ -450,6 +501,17 @@ export function visibleEntries(s: Shown): Entry[] {
     .map((e) => ({ e, k: key(e.item) }))
     .sort((a, b) => (a.k < b.k ? -sign : a.k > b.k ? sign : 0))
     .map((x) => x.e);
+}
+
+/** A photo's place in an order of its own, by any of its files; one that is not in it comes last. */
+function rankOf(order: string[]): (it: Item) => number {
+  const at = new Map(order.map((key, i) => [key, i]));
+  return (it) => it.paths.reduce((best, p) => Math.min(best, at.get(shotKey(it.dir, p)) ?? Infinity), Infinity);
+}
+
+/** Every photo of the folder in the order shown, whatever the filters hide and with stacks open. */
+function allInOrder(s: State): Item[] {
+  return visibleItems({ ...s, filter: "all", minStars: 0, hdrOnly: false, tagFilter: [], subfolder: null, settings: { ...s.settings, stacks: false } });
 }
 
 /** Every photo that passes the filters, in grid order; the frames of a stack stay together. Scans arrive sorted by name. */
@@ -461,6 +523,25 @@ export function visibleItems(s: Shown): Item[] {
 export function framesOf(entries: Entry[], ids: string[]): Item[] {
   const by = new Map(entries.map((e) => [e.id, e]));
   return ids.flatMap((id) => by.get(id)?.members ?? []);
+}
+
+/** `now` with `patch` put in (`null` takes a key out), where a key is still as it was in `was`. */
+function patched<T>(now: Record<string, T>, patch: Record<string, T | null> | undefined, was: Record<string, T> = now): Record<string, T> {
+  if (!patch) return now;
+  const next = { ...now };
+  for (const [key, value] of Object.entries(patch)) {
+    if (JSON.stringify(now[key] ?? null) !== JSON.stringify(was[key] ?? null)) continue;
+    if (value == null) delete next[key];
+    else next[key] = value;
+  }
+  return next;
+}
+
+/** `tags` with those added or recoloured elsewhere. */
+function withTags(tags: Tag[], changed: Tag[] | undefined): Tag[] {
+  let out = tags;
+  for (const tag of changed ?? []) out = out.some((t) => t.id === tag.id) ? out.map((t) => (t.id === tag.id ? tag : t)) : [...out, tag];
+  return out;
 }
 
 let toastSeq = 0;
@@ -502,6 +583,26 @@ export const useStore = create<State>((set, get) => {
     return item ? shotKey(item.dir, item.id) : null;
   };
 
+  /** The folders the photos are in, when results are kept beside them; on phones the library is the app's own. */
+  const resultDirs = (items: Item[]): string[] | null =>
+    get().settings.folderResults && !get().info?.mobile ? [...new Set(items.map((it) => it.dir ?? ""))] : null;
+
+  /** Takes in what the results files beside the photos had, for what was not changed here since `sent` was saved. */
+  const takeResults = (folder: string, sent: Session, changes: SessionChanges) => {
+    const s = get();
+    if (s.folder !== folder) return;
+    set({
+      flags: patched(s.flags, changes.flags, sent.flags),
+      looks: patched(s.looks, changes.looks, sent.looks),
+      crops: patched(s.crops, changes.crops, sent.crops),
+      turns: patched(s.turns, changes.turns, sent.turns),
+      tagged: patched(s.tagged, changes.tagged, sent.tagged),
+      tags: withTags(s.tags, changes.tags),
+      // The order comes whole: take it only while ours has not changed since it was sent.
+      ...(changes.order && s.order.join("\u0001") === (sent.order ?? []).join("\u0001") ? { order: changes.order } : {}),
+    });
+  };
+
   /** Lists `folder` the way the settings say. A folder with no photos of its own shows the ones in the folders inside it. */
   const scanFolder = async (folder: string): Promise<{ items: Item[]; deep: boolean; found: boolean }> => {
     const { pair, preferRaw, subfolders } = get().settings;
@@ -512,7 +613,7 @@ export const useStore = create<State>((set, get) => {
       items = await api.scanFolder(folder, pair, preferRaw, deep);
       // A folder can only be asked about once it has been listed. What changes in between is a file
       // that is new this moment, which `unsettled` has the folder read again for.
-      const stamp = await api.folderChanges(folder, deep).catch(() => "");
+      const stamp = await api.folderChanges(folder, deep).then((c) => c.stamp, () => "");
       seen = { folder, deep, stamp, unsettled: unsettled(items) };
       if (items.length) return { items, deep, found: deep && !subfolders };
     }
@@ -527,8 +628,9 @@ export const useStore = create<State>((set, get) => {
     watching = true;
     try {
       const began = Date.now();
-      const stamp = await api.folderChanges(folder, deep);
+      const { stamp, results } = await api.folderChanges(folder, deep);
       nextWatch = Date.now() + Math.max(WATCH_MS, (Date.now() - began) * 20);
+      if (results) saveNow();
       const known = seen && seen.folder === folder && seen.deep === deep ? seen.stamp : null;
       if (get().folder === folder && (stamp !== known || seen?.unsettled)) await get().refresh();
     } catch {
@@ -540,10 +642,13 @@ export const useStore = create<State>((set, get) => {
 
   const saveNow = () => {
     clearTimeout(saveTimer);
-    const { folder, flags, looks, crops, turns, viewer, filter, minStars, hdrOnly, loading, subfolder, tags, tagged, tagFilter } = get();
+    const { folder, flags, looks, crops, turns, viewer, filter, minStars, hdrOnly, loading, subfolder, tags, tagged, tagFilter, order } = get();
     if (!folder || loading) return;
-    const session: Session = { flags, looks, crops, turns, cursor: position(), viewer: !!viewer, filter, minStars, hdrOnly, subfolder, tags, tagged, tagFilter };
-    api.saveSession(folder, session).catch(() => {});
+    const session: Session = { flags, looks, crops, turns, cursor: position(), viewer: !!viewer, filter, minStars, hdrOnly, subfolder, tags, tagged, tagFilter, order };
+    api
+      .saveSession(folder, session, resultDirs(get().items))
+      .then((changes) => changes && takeResults(folder, session, changes))
+      .catch(() => {});
   };
 
   /** Saves progress shortly after a change; a crash loses at most this window. */
@@ -656,7 +761,13 @@ export const useStore = create<State>((set, get) => {
    * once. What was read from them before is taken as it is, and their stars are read again once they are shown.
    * A folder that takes longer than `LAYOUT_PATIENCE_MS` is shown without it then, and laid out once more at the
    * end. `onBatch` hears how many of how many photos have been read until the folder is shown. */
-  const present = (path: string, items: Item[], show: (layout?: Partial<State>) => void, onBatch?: (done: number, total: number) => void) => {
+  const present = (
+    path: string,
+    items: Item[],
+    show: (layout?: Partial<State>) => void,
+    onBatch?: (done: number, total: number) => void,
+    patience = LAYOUT_PATIENCE_MS,
+  ) => {
     let shown = false;
     const early = () => {
       if (shown || get().folder !== path) return;
@@ -664,13 +775,13 @@ export const useStore = create<State>((set, get) => {
       show();
     };
     const start = Date.now();
-    const patience = setTimeout(early, LAYOUT_PATIENCE_MS);
+    const waited = setTimeout(early, patience);
     const run = (async () => {
       const known = await api.keptBriefs(items.map((it) => it.id)).catch((): (Brief | null)[] => []);
       if (get().folder !== path) return;
       const layout = await layoutOf(path, items, known, (done, total) => {
         if (shown) return;
-        if (done < total && ((Date.now() - start) / done) * total > LAYOUT_PATIENCE_MS) return early();
+        if (done < total && ((Date.now() - start) / done) * total > patience) return early();
         onBatch?.(done, total);
       });
       if (!layout) return;
@@ -685,7 +796,7 @@ export const useStore = create<State>((set, get) => {
       const kept = items.filter((_, k) => known[k]);
       if (kept.length) void readBriefs(path, kept).catch(() => {});
     })().finally(() => {
-      clearTimeout(patience);
+      clearTimeout(waited);
       if (reading === run) reading = null;
     });
     reading = run;
@@ -742,7 +853,9 @@ export const useStore = create<State>((set, get) => {
     let items: Item[];
     let stamp: string;
     try {
-      stamp = await api.folderChanges(folder, deep);
+      const changes = await api.folderChanges(folder, deep);
+      stamp = changes.stamp;
+      if (changes.results) saveNow();
       items = await api.scanFolder(folder, settings.pair, settings.preferRaw, deep);
       if (get().folder !== folder) return;
     } catch (e) {
@@ -795,8 +908,59 @@ export const useStore = create<State>((set, get) => {
     }
   };
 
+  /** Takes in files that were renamed (`moves`: from, to): every photo, and what is known and kept about it, under its new name. */
+  const takeMoves = (moves: [string, string][]) => {
+    const to = new Map(moves);
+    const p = (path: string) => to.get(path) ?? path;
+    const s = get();
+    // The names flags, looks, crops, turns, tags and the order are kept under.
+    const keys = new Map<string, string>();
+    const items = s.items.map((it) => {
+      if (!it.paths.some((x) => to.has(x))) return it;
+      for (const x of it.paths) keys.set(shotKey(it.dir, x), shotKey(it.dir, p(x)));
+      const id = p(it.id);
+      return { ...it, id, name: fileName(id), paths: it.paths.map(p), live: it.live && p(it.live) };
+    });
+    const rekey = <T,>(rec: Record<string, T>, names: Map<string, string>) => Object.fromEntries(Object.entries(rec).map(([k, v]) => [names.get(k) ?? k, v]));
+    set({
+      items,
+      flags: rekey(s.flags, keys),
+      looks: rekey(s.looks, keys),
+      crops: rekey(s.crops, keys),
+      turns: rekey(s.turns, keys),
+      tagged: rekey(s.tagged, keys),
+      order: s.order.map((k) => keys.get(k) ?? k),
+      ratings: rekey(s.ratings, to),
+      dates: rekey(s.dates, to),
+      hdr: rekey(s.hdr, to),
+      metas: rekey(s.metas, to),
+      stacks: s.stacks.map((st) => ({ ...st, ids: st.ids.map(p), ...(st.copies ? { copies: Object.fromEntries(Object.entries(st.copies).map(([a, b]) => [p(a), p(b)])) } : {}) })),
+      stackOf: rekey(s.stackOf, to),
+      expanded: s.expanded.map(p),
+      selection: s.selection.map(p),
+      cursor: s.cursor && p(s.cursor),
+      viewer: s.viewer && { ...s.viewer, ids: s.viewer.ids.map(p), ...(s.viewer.compare ? { compare: s.viewer.compare.map(p) } : {}) },
+    });
+    save();
+    // The listing puts them in name order, and finds whatever else changed.
+    void get().refresh();
+  };
   /** The grid cell a photo is in. */
   const cellOf = (id: string): string => visibleEntries(get()).find((e) => e.members.some((m) => m.id === id))?.id ?? id;
+
+  /** Opens the viewer on the photo at `file`, letting go of the filters that hide it; false when the folder has no such photo. */
+  const showFile = (file: string): boolean => {
+    const { items } = get();
+    const lower = file.toLowerCase();
+    // A RAW opened from outside is shown as the pair it belongs to; Windows and macOS do not mind the case of a name.
+    const item = items.find((it) => it.paths.includes(file)) ?? items.find((it) => it.paths.some((p) => p.toLowerCase() === lower));
+    if (!item) return false;
+    if (!visibleItems(get()).some((it) => it.id === item.id)) set({ filter: "all", minStars: 0, hdrOnly: false, tagFilter: [], subfolder: null });
+    const cell = cellOf(item.id);
+    set({ selection: [cell], cursor: cell });
+    get().openViewer(item.id);
+    return true;
+  };
 
   /** After stacks fold or open, selection and cursor move to the cells their photos are in now. */
   const settle = () => {
@@ -827,6 +991,7 @@ export const useStore = create<State>((set, get) => {
     library: [],
     tags: [],
     tagged: {},
+    order: [],
     tagFilter: [],
     filter: "all",
     minStars: 0,
@@ -841,6 +1006,7 @@ export const useStore = create<State>((set, get) => {
     doomed: null,
     toast: null,
     update: NO_UPDATE,
+    renamed: null,
 
     init: async () => {
       const info = await api.appInfo();
@@ -860,12 +1026,20 @@ export const useStore = create<State>((set, get) => {
       window.addEventListener("focus", look);
       document.addEventListener("visibilitychange", () => !document.hidden && look());
       setInterval(watch, 1000);
+      // Photos opened from Finder or Explorer while Sift is running.
+      listen("opened", async () => {
+        const [path] = await api.takeOpened().catch((): string[] => []);
+        if (path) await get().openPath(path);
+      }).catch(() => {});
       if (info.dev_open) {
         await get().openFolder(info.dev_open);
         const item = get().items[info.dev_view ?? -1];
         if (item) get().openViewer(item.id);
         return;
       }
+      // The photo that Sift was opened with comes before the last folder.
+      const [opened] = await api.takeOpened().catch((): string[] => []);
+      if (opened) return get().openPath(opened);
       // Pick up where the last run stopped (also after a crash or power cut).
       const last = await api.lastSession().catch(() => null);
       if (last) {
@@ -881,12 +1055,36 @@ export const useStore = create<State>((set, get) => {
       if ("stacks" in patch) settle();
     },
 
-    openFolder: async (path) => {
+    openFolder: async (path, file) => {
+      // Another photo of the folder that is open: no need to read the folder again, unless the photo is new.
+      if (file && get().folder === path && !get().loading) {
+        if (showFile(file)) return;
+        await get().refresh();
+        if (get().folder === path && !showFile(file)) get().notify(`notFound:${file}`);
+        return;
+      }
       saveNow();
-      set({ loading: true, reading: null, folder: path, deep: false, subfolder: null, items: [], ratings: {}, dates: {}, hdr: {}, flags: {}, looks: {}, crops: {}, turns: {}, tags: [], tagged: {}, tagFilter: [], metas: {}, stacks: [], stackOf: {}, expanded: [], selection: [], cursor: null, viewer: null });
+      set({ loading: true, reading: null, folder: path, deep: false, subfolder: null, items: [], ratings: {}, dates: {}, hdr: {}, flags: {}, looks: {}, crops: {}, turns: {}, tags: [], tagged: {}, order: [], renamed: null, tagFilter: [], metas: {}, stacks: [], stackOf: {}, expanded: [], selection: [], cursor: null, viewer: null });
       try {
-        const [{ items, deep, found }, saved] = await Promise.all([scanFolder(path), api.loadSession(path)]);
+        const [{ items, deep, found }, stored] = await Promise.all([scanFolder(path), api.loadSession(path)]);
         if (get().folder !== path) return;
+        let saved = stored;
+        // What another computer did in this folder comes in before it is shown.
+        const dirs = resultDirs(items);
+        const changes = dirs && (await api.saveSession(path, saved ?? {}, dirs).catch(() => null));
+        if (get().folder !== path) return;
+        if (changes) {
+          saved = {
+            ...saved,
+            flags: patched(saved?.flags ?? {}, changes.flags),
+            looks: patched(saved?.looks ?? {}, changes.looks),
+            crops: patched(saved?.crops ?? {}, changes.crops),
+            turns: patched(saved?.turns ?? {}, changes.turns),
+            tagged: patched(saved?.tagged ?? {}, changes.tagged),
+            tags: withTags(saved?.tags ?? [], changes.tags),
+            order: changes.order ?? saved?.order,
+          };
+        }
         const at = items.find((it) => it.paths.some((p) => shotKey(it.dir, p) === saved?.cursor));
         const subfolder = saved?.subfolder != null && items.some((it) => it.dir === saved.subfolder) ? saved.subfolder : null;
         const tags = saved?.tags ?? [];
@@ -902,6 +1100,7 @@ export const useStore = create<State>((set, get) => {
             turns: saved?.turns ?? {},
             tags,
             tagged: saved?.tagged ?? {},
+            order: saved?.order ?? [],
             tagFilter: (saved?.tagFilter ?? []).filter((id) => tags.some((tag) => tag.id === id)),
             loading: false,
             reading: null,
@@ -912,9 +1111,10 @@ export const useStore = create<State>((set, get) => {
             cursor: at?.id ?? null,
             ...layout,
           });
-          if (at && saved?.viewer) get().openViewer(at.id);
+          const opened = !!file && showFile(file);
+          if (!opened && at && saved?.viewer) get().openViewer(at.id);
           // A fresh folder starts on its first photo, so keys work straight away.
-          const first = at ? null : visibleEntries(get())[0];
+          const first = at || opened ? null : visibleEntries(get())[0];
           if (first) set({ selection: [first.id], cursor: first.id });
           if (layout) settle();
           const recents = [path, ...get().settings.recents.filter((r) => r !== path)].slice(0, MAX_RECENTS);
@@ -923,7 +1123,9 @@ export const useStore = create<State>((set, get) => {
           if (found) get().notify(`subfoldersShown:${items.length}`);
         };
         set({ reading: { done: 0, total: items.length } });
-        await present(path, items, show, (done, total) => get().folder === path && set({ reading: { done, total } }));
+        // A photo opened on its own is shown at once; the folder around it is sorted and stacked once it has been read.
+        const onBatch = (done: number, total: number) => get().folder === path && set({ reading: { done, total } });
+        await present(path, items, show, onBatch, file ? 0 : LAYOUT_PATIENCE_MS);
       } catch (e) {
         if (get().folder !== path) return;
         if (get().loading) set({ loading: false, reading: null, folder: null });
@@ -931,10 +1133,22 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
+    openPath: async (path) => {
+      const { sheet } = get();
+      // A photo opened from outside comes to the front of what is only being read.
+      if (sheet === "help" || sheet === "keys" || sheet === "settings" || sheet === "changelog") set({ sheet: null });
+      try {
+        const { folder, file } = await api.openTarget(path);
+        await get().openFolder(folder, file ?? undefined);
+      } catch (e) {
+        get().notify(String(e));
+      }
+    },
+
     closeFolder: () => {
       saveNow();
       api.clearLastSession().catch(() => {});
-      set({ folder: null, loading: false, reading: null, deep: false, subfolder: null, items: [], stacks: [], stackOf: {}, expanded: [], viewer: null, selection: [], cursor: null });
+      set({ folder: null, loading: false, reading: null, deep: false, subfolder: null, items: [], stacks: [], stackOf: {}, expanded: [], viewer: null, selection: [], cursor: null, renamed: null });
     },
 
     reload: async () => {
@@ -976,6 +1190,63 @@ export const useStore = create<State>((set, get) => {
     setHdrOnly: (hdrOnly) => {
       set({ hdrOnly, selection: [], cursor: null });
       save();
+    },
+    setSort: (sortBy) => {
+      if (sortBy === "custom" && !get().order.length) {
+        set({ order: allInOrder(get()).map((it) => shotKey(it.dir, it.id)) });
+        save();
+      }
+      get().setSettings({ sortBy });
+    },
+    moveCells: (cells, to) => {
+      const entries = visibleEntries(get());
+      const moving = new Set(framesOf(entries, cells).map((it) => it.id));
+      if (!moving.size) return;
+      const shown = entries.flatMap((e) => e.members);
+      const rest = allInOrder(get()).filter((it) => !moving.has(it.id));
+      // Before the first photo from `to` on that stays where it is; with none, after the last one before it.
+      const next = entries.slice(to).flatMap((e) => e.members).find((it) => !moving.has(it.id));
+      const prev = entries.slice(0, to).flatMap((e) => e.members).reverse().find((it) => !moving.has(it.id));
+      const at = next ? rest.indexOf(next) : prev ? rest.indexOf(prev) + 1 : 0;
+      rest.splice(at, 0, ...shown.filter((it) => moving.has(it.id)));
+      set({ order: rest.map((it) => shotKey(it.dir, it.id)) });
+      save();
+    },
+    clearOrder: () => {
+      set({ order: [] });
+      save();
+    },
+    renamePhotos: async (ids, rule) => {
+      const { folder, items } = get();
+      const byId = new Map(items.map((it) => [it.id, it]));
+      const shots = ids.flatMap((id) => byId.get(id) ?? []);
+      if (!folder || !shots.length) return false;
+      let moves: [string, string][];
+      try {
+        // A Live Photo's movie is named with its still.
+        moves = await api.renamePhotos(shots.map((it) => (it.live ? [...it.paths, it.live] : it.paths)), rule);
+      } catch (e) {
+        get().notify(`renameFailed:${e}`);
+        return false;
+      }
+      if (get().folder !== folder) return true;
+      takeMoves(moves);
+      set({ renamed: moves.length ? { count: shots.length, moves } : null });
+      get().notify(`renamed:${shots.length}`);
+      return true;
+    },
+    undoRename: async () => {
+      const { renamed, folder } = get();
+      if (!renamed || !folder) return;
+      try {
+        await api.undoRename(renamed.moves);
+      } catch (e) {
+        return get().notify(`renameFailed:${e}`);
+      }
+      if (get().folder !== folder) return;
+      set({ renamed: null });
+      takeMoves(renamed.moves.map(([from, to]) => [to, from]));
+      get().notify(`renameUndone:${renamed.count}`);
     },
     select: (ids, cursor) => {
       set({ selection: ids, cursor: cursor === undefined ? ids[ids.length - 1] ?? null : cursor });

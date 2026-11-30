@@ -1,14 +1,15 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { Library } from "./components/Library";
 import { Viewer } from "./components/Viewer";
-import { Welcome } from "./components/Welcome";
+import { Welcome, openFile } from "./components/Welcome";
 import { api } from "./lib/api";
-import { resolveLang, useT } from "./lib/i18n";
+import { resolveLang, stringsFor, useT } from "./lib/i18n";
 import { actionFor, isTyping } from "./lib/shortcuts";
-import { useStore } from "./lib/store";
+import { folderName, useStore } from "./lib/store";
 import { DeleteSheet } from "./sheets/Delete";
-import { ExportSheet, FindRawSheet, TransferSheet } from "./sheets/Export";
+import { ExportSheet, FindRawSheet, RenameSheet, TransferSheet } from "./sheets/Export";
 import { KeysOverlay } from "./sheets/Keys";
 import { HelpSheet, SettingsSheet } from "./sheets/Settings";
 import { ChangelogSheet, UpdateSheet } from "./sheets/Update";
@@ -70,6 +71,15 @@ function Toast() {
     deleted: (([n, forGood]) => (forGood === "1" ? t.deletedForGood(Number(n) || 0) : t.deleted(Number(n) || 0, bin)))((detail ?? "").split(",")),
     deleteFailed: (([n, why]) => `${t.deleteFailed(Number(n) || 0)}${why ? ` · ${why}` : ""}`)((detail ?? "").split(/,(.*)/s)),
     subfoldersShown: t.subfoldersShown(Number(detail) || 0),
+    notImage: t.notImage(detail ?? ""),
+    notFound: t.notFound(detail ?? ""),
+    copied: t.imageCopied,
+    copyFailed: `${t.copyFailed}${detail ? ` · ${detail}` : ""}`,
+    slideshow: t.slideshowStarted,
+    orderHint: t.orderHint,
+    renamed: t.renamed(Number(detail) || 0),
+    renameUndone: t.renameUndone(Number(detail) || 0),
+    renameFailed: `${t.renameFailed}${detail ? ` · ${detail}` : ""}`,
   };
   return (
     <div ref={ref} className="toast solid" role="status" key={toast.id}>
@@ -92,17 +102,25 @@ export function App() {
 
   useEffect(() => {
     useStore.getState().init();
-    // A dropped folder opens directly; a dropped photo opens its folder.
+    // A dropped folder opens directly; a dropped photo opens in the viewer, among the rest of its folder.
     const off = getCurrentWebview()
       .onDragDropEvent((e) => {
         if (e.payload.type !== "drop" || !e.payload.paths.length) return;
-        const path = e.payload.paths[0];
-        const isFile = /\.[a-z0-9]{2,5}$/i.test(path);
-        useStore.getState().openFolder(isFile ? path.replace(/[\\/][^\\/]*$/, "") : path);
+        useStore.getState().openPath(e.payload.paths[0]);
       })
       .catch(() => null);
     return () => void off.then((f) => f?.());
   }, []);
+
+  // What the window is called in the taskbar, the Dock's menu and Mission Control: the photo, else the folder.
+  const title = useStore((s) => {
+    const id = s.viewer?.ids[s.viewer.index];
+    const name = id ? id.split(/[\\/]/).pop() : s.folder ? folderName(s.folder) : null;
+    return name ? `${name} — Sift` : "Sift";
+  });
+  useEffect(() => {
+    getCurrentWindow().setTitle(title).catch(() => {});
+  }, [title]);
 
   // The help key brings up the keyboard map on every screen and closes it again; so does refreshing, wherever a folder is open.
   useEffect(() => {
@@ -114,6 +132,20 @@ export function App() {
         // Also keeps the webview from reloading the whole page on Ctrl+R.
         e.preventDefault();
         if (st.folder) st.refresh(true);
+        return;
+      }
+      if (action === "openFile" && !st.sheet && !st.info?.mobile) {
+        e.preventDefault();
+        void openFile(stringsFor(st.settings.lang).photoFiles);
+        return;
+      }
+      if (action === "fullscreen" && !st.info?.mobile) {
+        e.preventDefault();
+        const win = getCurrentWindow();
+        void win
+          .isFullscreen()
+          .then((full) => win.setFullscreen(!full))
+          .catch(() => {});
         return;
       }
       if (action !== "help") return;
@@ -132,6 +164,7 @@ export function App() {
       {folder && viewer && <Viewer />}
       {sheet === "export" && folder && <ExportSheet onClose={close} />}
       {sheet === "findraw" && <FindRawSheet onClose={close} />}
+      {sheet === "rename" && folder && <RenameSheet onClose={close} />}
       {sheet === "transfer" && folder && <TransferSheet onClose={close} />}
       {sheet === "settings" && <SettingsSheet onClose={close} />}
       {sheet === "help" && <HelpSheet onClose={close} />}

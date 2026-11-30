@@ -1,4 +1,5 @@
 use crate::protocol;
+use crate::results;
 use crate::state::{path_hash, AppState};
 use serde::{Deserialize, Serialize};
 use sift_core::af::AfBox;
@@ -116,6 +117,8 @@ struct Listing {
     movies: HashMap<String, PathBuf>,
     /// Live Photo bundles.
     bundles: Vec<PathBuf>,
+    /// When asked for: the results files found ([`results::FILE`]), by the folder they are in.
+    results: Option<HashMap<PathBuf, results::Stamp>>,
 }
 
 impl Listing {
@@ -123,6 +126,12 @@ impl Listing {
     /// folder asked for has to be readable.
     fn read(&mut self, dir: &Path, depth: usize) -> std::io::Result<()> {
         for e in fs::read_dir(dir)?.flatten() {
+            if let Some(found) = self.results.as_mut().filter(|_| e.file_name() == results::FILE) {
+                if let Ok(m) = e.metadata() {
+                    found.insert(dir.to_path_buf(), results::stamp(&m));
+                }
+                continue;
+            }
             let p = e.path();
             if p.file_name().and_then(|n| n.to_str()).is_none_or(|n| n.starts_with('.')) {
                 continue;
@@ -156,10 +165,30 @@ impl Listing {
 pub fn folder_stamp(dir: &Path, deep: bool) -> CmdResult<String> {
     let mut found = Listing::default();
     found.read(dir, if deep { MAX_DEPTH } else { 0 }).map_err(err)?;
+    Ok(stamp_of(&found))
+}
+
+fn stamp_of(found: &Listing) -> String {
     let mut names: Vec<String> = found.photos.iter().chain(found.movies.values()).chain(&found.bundles).map(|p| p.to_string_lossy().into_owned()).collect();
     names.sort_unstable();
     let parts: Vec<&[u8]> = names.iter().map(|n| n.as_bytes()).collect();
-    Ok(format!("{:016x}", crate::state::fnv1a(&parts)))
+    format!("{:016x}", crate::state::fnv1a(&parts))
+}
+
+#[derive(Serialize)]
+pub struct FolderChanges {
+    /// [`folder_stamp`].
+    stamp: String,
+    /// A results file beside the photos was written by someone else since this app last read or wrote it.
+    results: bool,
+}
+
+/// [`folder_stamp`], and whether results files changed, from the same listing.
+pub fn changes_of(state: &AppState, dir: &Path, deep: bool) -> CmdResult<FolderChanges> {
+    let mut found = Listing { results: Some(HashMap::new()), ..Listing::default() };
+    found.read(dir, if deep { MAX_DEPTH } else { 0 }).map_err(err)?;
+    let results = results::note_listing(state, dir, deep, found.results.as_ref().unwrap_or(&HashMap::new()));
+    Ok(FolderChanges { stamp: stamp_of(&found), results })
 }
 
 /// The folders between `root` and a file in it, outermost first.
@@ -175,7 +204,7 @@ fn folders_of<'a>(root: &Path, file: &'a Path) -> Vec<std::borrow::Cow<'a, str>>
 pub fn scan(dir: &Path, pair: bool, prefer_raw: bool, deep: bool) -> CmdResult<Vec<Item>> {
     let mut found = Listing::default();
     found.read(dir, if deep { MAX_DEPTH } else { 0 }).map_err(err)?;
-    let Listing { photos: mut files, mut movies, bundles } = found;
+    let Listing { photos: mut files, mut movies, bundles, .. } = found;
     // A Live Photo bundle is listed as its still, with its movie attached like a loose one's.
     for (still, movie) in bundles.iter().filter_map(|b| sift_core::live::bundle_members(b)) {
         movies.insert(shot_key(&movie), movie);
@@ -240,8 +269,12 @@ pub async fn scan_folder(app: AppHandle, path: String, pair: bool, prefer_raw: b
 }
 
 #[tauri::command]
-pub async fn folder_changes(app: AppHandle, path: String, deep: bool) -> CmdResult<String> {
-    blocking(move || folder_stamp(&app.state::<AppState>().check(&path)?, deep)).await
+pub async fn folder_changes(app: AppHandle, path: String, deep: bool) -> CmdResult<FolderChanges> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        changes_of(&state, &state.check(&path)?, deep)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1013,6 +1046,36 @@ pub async fn export_names(app: AppHandle, shots: Vec<Vec<String>>, rename: expor
     blocking(move || names_preview(&app.state::<AppState>(), &shots, &rename)).await
 }
 
+/// Renames shots where they are, in the order given, by a rename rule; says which files went where, for undoing it.
+pub fn rename_shots(state: &AppState, shots: &[Vec<String>], rename: &export::Rename) -> CmdResult<Vec<(String, String)>> {
+    let shots = checked_shots(state, shots)?;
+    // Windows does not rename a file that is open, and Nikon's helper keeps the photo it developed last.
+    if cfg!(windows) {
+        if let Some(engine) = state.nikon() {
+            engine.release(&shots.concat());
+        }
+    }
+    let moves = sift_core::rename::plan(&shots, &export::stems(&shots, Some(rename))).map_err(err)?;
+    sift_core::rename::apply(&moves).map_err(err)?;
+    Ok(moves.into_iter().map(|(from, to)| (from.to_string_lossy().into_owned(), to.to_string_lossy().into_owned())).collect())
+}
+
+#[tauri::command]
+pub async fn rename_photos(app: AppHandle, shots: Vec<Vec<String>>, rename: export::Rename) -> CmdResult<Vec<(String, String)>> {
+    blocking(move || rename_shots(&app.state::<AppState>(), &shots, &rename)).await
+}
+
+/// Gives the files of a rename ([`rename_shots`]) their names back.
+pub fn unrename(state: &AppState, moves: &[(String, String)]) -> CmdResult<()> {
+    let moves = moves.iter().map(|(from, to)| Ok((state.check(from)?, state.check(to)?))).collect::<CmdResult<Vec<_>>>()?;
+    sift_core::rename::undo(&moves).map_err(err)
+}
+
+#[tauri::command]
+pub async fn undo_rename(app: AppHandle, moves: Vec<(String, String)>) -> CmdResult<()> {
+    blocking(move || unrename(&app.state::<AppState>(), &moves)).await
+}
+
 #[tauri::command]
 pub async fn find_raws(app: AppHandle, picked: String, raws: String, dest: String, loose: bool) -> CmdResult<CopyReport> {
     blocking(move || {
@@ -1266,10 +1329,21 @@ pub fn session_of(state: &AppState, folder: &str) -> serde_json::Value {
     fs::read(session_file(state, folder)).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
 }
 
-/// Stores a folder's progress and remembers it as the folder being worked on.
-pub fn store_session(state: &AppState, folder: &str, session: &serde_json::Value) -> CmdResult<()> {
-    write_atomic(&session_file(state, folder), &serde_json::to_vec(session).map_err(err)?).map_err(err)?;
-    write_atomic(&last_file(state), &serde_json::to_vec(folder).map_err(err)?).map_err(err)
+/// Stores a folder's progress and remembers it as the folder being worked on. With `dirs`
+/// (the folders its photos are in), the results files beside them are synced too
+/// ([`results::sync`]); what they had that the session had not comes back, and is stored with it.
+pub fn store_session(state: &AppState, folder: &str, mut session: serde_json::Value, dirs: Option<&[String]>) -> CmdResult<Option<serde_json::Value>> {
+    let changes = dirs.and_then(|dirs| results::sync(state, Path::new(folder), &session, dirs, || session_of(state, folder)["saved"].as_u64().unwrap_or(0)));
+    if let Some(changes) = &changes {
+        results::apply(&mut session, changes);
+    }
+    if let Some(fields) = session.as_object_mut() {
+        let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        fields.insert("saved".into(), now.into());
+    }
+    write_atomic(&session_file(state, folder), &serde_json::to_vec(&session).map_err(err)?).map_err(err)?;
+    write_atomic(&last_file(state), &serde_json::to_vec(folder).map_err(err)?).map_err(err)?;
+    Ok(changes)
 }
 
 /// The folder that was open when the app last stopped, if it still exists.
@@ -1288,8 +1362,8 @@ pub fn load_session(state: State<AppState>, folder: String) -> serde_json::Value
 }
 
 #[tauri::command]
-pub fn save_session(state: State<AppState>, folder: String, session: serde_json::Value) -> CmdResult<()> {
-    store_session(&state, &folder, &session)
+pub async fn save_session(app: AppHandle, folder: String, session: serde_json::Value, dirs: Option<Vec<String>>) -> CmdResult<Option<serde_json::Value>> {
+    blocking(move || store_session(&app.state::<AppState>(), &folder, session, dirs.as_deref())).await
 }
 
 #[tauri::command]

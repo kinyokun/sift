@@ -11,6 +11,7 @@ import { chromium } from "playwright-core";
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { crc32, deflateSync } from "node:zlib";
 
 const folder = process.argv[2];
 const out = process.argv[3] ?? "/tmp/sift-shots";
@@ -1889,5 +1890,461 @@ for (const [name, view, query] of [
     await shot("empty");
   });
   rmSync(root, { recursive: true, force: true });
-}await browser.close();
+}
+// Sift as the system's image viewer: a photo handed over by the system opens straight in the viewer
+// among the rest of its folder; Open Photo; a small picture at its own size, transparency kept; the
+// keys of an image viewer; the slideshow; copying; the file's place. Builds its own folder from the
+// first JPEGs of the one given.
+if (!only || only.includes("viewer-mode")) {
+  const jpegs = readdirSync(folder).filter((f) => /\.jpe?g$/i.test(f)).sort();
+  if (jpegs.length < 6) console.log("[viewer-mode] skipped: needs a folder with 6 JPEGs");
+  else {
+    const root = join(tmpdir(), `sift-viewer-${process.pid}`);
+    const other = `${root}-other`;
+    for (const dir of [root, other]) {
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir, { recursive: true });
+    }
+    "abcdef".split("").forEach((name, n) => copyFileSync(join(folder, jpegs[n]), join(root, `${name}.jpg`)));
+    copyFileSync(join(folder, jpegs[0]), join(other, "x.jpg"));
+    // 40 × 30, the left half transparent.
+    writeFileSync(join(root, "tiny.png"), png(40, 30, (x) => (x < 20 ? [0, 0, 0, 0] : [230, 60, 40, 255])));
+    writeFileSync(join(root, "notes.txt"), "not a photo");
+    const handOver = (path) => fetch(`${bridge}/invoke/dev_open`, { method: "POST", body: JSON.stringify({ path }) });
+    await session("viewer-mode", { ...desktop, pick: root, query: `&file=${encodeURIComponent(join(root, "e.jpg"))}`, settings: { slideshowSeconds: 2, infoPinned: true } }, async (page, shot) => {
+      const title = () => page.locator(".viewer-title strong").textContent();
+      const place = async () => (await page.locator(".viewer-title span").first().textContent()).trim().split(" · ")[0];
+      const zoom = async () => ((await page.locator(".zoom-pill").count()) ? await page.locator(".zoom-pill").textContent() : "-");
+      // The zoom shows once the frame after a key is painted.
+      const press = async (key) => {
+        await page.keyboard.press(key);
+        await page.waitForTimeout(150);
+      };
+      const toast = async () => ((await page.locator(".toast").count()) ? await page.locator(".toast").textContent() : "(none)");
+      // Handed over before the window is up, as a double click in Finder does (once the first load has asked).
+      await page.waitForLoadState("networkidle");
+      await handOver(join(root, "c.jpg"));
+      await page.reload();
+      await page.locator(".viewer").waitFor({ timeout: 10000 });
+      await page.locator(".pane .tier").first().waitFor();
+      console.log(`[viewer-mode] opened with c.jpg: viewer on "${await title()}" ${await place()} (want c.jpg 3 / 7)`);
+      await shot("opened");
+      await page.keyboard.press("End");
+      await page.locator(".tier.whole").waitFor({ timeout: 10000 });
+      await page.waitForTimeout(300);
+      const tiny = await page.locator(".tier.whole").boundingBox();
+      console.log(`[viewer-mode] End: "${await title()}" ${await place()}, shown ${Math.round(tiny.width)}×${Math.round(tiny.height)} px (want tiny.png 7 / 7, 40×30), zoom ${await zoom()}, info ${JSON.stringify(await page.locator(".info-side > div").allInnerTexts().then((rows) => rows.filter((r) => /尺寸|大小|位置/.test(r)).map((r) => r.replace(/\n/, ": "))))}`);
+      await shot("tiny-own-size");
+      await press("=");
+      await press("=");
+      const zoomedIn = await zoom();
+      const pixels = await page.locator(".pane.pixels").count();
+      await press("-");
+      const zoomedOut = await zoom();
+      await press("Shift+Equal");
+      const plus = await zoom();
+      console.log(`[viewer-mode] = twice: ${zoomedIn} (pixels drawn square: ${pixels === 1}), - once: ${zoomedOut}, + once: ${plus}`);
+      await shot("tiny-zoomed");
+      await press("Meta+0");
+      console.log(`[viewer-mode] ⌘0: ${await zoom()}`);
+      await page.keyboard.press("Home");
+      await page.locator(".tier.full.ready").waitFor({ timeout: 20000 });
+      console.log(`[viewer-mode] Home: "${await title()}" ${await place()} (want a.jpg 1 / 7)`);
+      const before = await zoom();
+      await press("=");
+      const after = await zoom();
+      await press("Meta+0");
+      console.log(`[viewer-mode] a photo: fits at ${before}, = gives ${after}, ⌘0 back to ${await zoom()}`);
+
+      // Copying: Mod+C puts the picture on the clipboard (the bridge prints what it was asked).
+      const copied = page.waitForRequest((r) => r.url().endsWith("/invoke/copy_image"), { timeout: 3000 }).catch(() => null);
+      await page.keyboard.press("Meta+C");
+      const asked = await copied;
+      await page.locator(".toast").waitFor({ timeout: 2000 }).catch(() => {});
+      console.log(`[viewer-mode] ⌘C: asked to copy ${asked ? JSON.parse(asked.postData()).path.split("/").pop() : "(nothing)"}, toast "${await toast()}"`);
+      console.log(`[viewer-mode] location row: "${await page.locator(".info-side .location").textContent()}" (want ${root})`);
+
+      // The slideshow: whole screen, no controls, a page every two seconds, Escape stops it.
+      const fullscreen = [];
+      page.on("request", (r) => r.url().includes("set_fullscreen") && fullscreen.push(r.postData()));
+      await page.keyboard.press("P");
+      await page.waitForTimeout(100);
+      const on = await page.locator(".viewer.slideshow.immersive").count();
+      const first = await title();
+      await page.waitForTimeout(2600);
+      const second = await title();
+      await shot("slideshow");
+      await page.waitForTimeout(2200);
+      const third = await title();
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(200);
+      console.log(`[viewer-mode] slideshow: on ${on === 1}, ${first} → ${second} → ${third}, Escape: off ${(await page.locator(".viewer.slideshow").count()) === 0}, controls back ${(await page.locator(".viewer.immersive").count()) === 0}, still in the viewer ${(await page.locator(".viewer").count()) === 1}`);
+      await page.waitForTimeout(2300);
+      console.log(`[viewer-mode] stopped stays on "${await title()}" (want ${third})`);
+
+      // Enlarging small pictures, from Settings.
+      await page.keyboard.press("End");
+      await page.locator(".tier.whole").waitFor();
+      await page.keyboard.press("Escape");
+      await page.locator('[aria-label="更多"]').click();
+      await page.getByRole("menuitem", { name: "设置" }).click();
+      await page.getByText("放大小图片").scrollIntoViewIfNeeded();
+      await shot("settings");
+      await page.getByText("放大小图片").locator("xpath=ancestor::div[contains(concat(' ', @class, ' '), ' row ')][1]").locator('[role="switch"]').click();
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Enter");
+      await page.locator(".tier.whole").waitFor();
+      await page.waitForTimeout(300);
+      const big = await page.locator(".tier.whole").boundingBox();
+      console.log(`[viewer-mode] enlarged: "${await title()}" shown ${Math.round(big.width)}×${Math.round(big.height)} px`);
+      await shot("tiny-enlarged");
+
+      // Open Photo (⌘O) in the folder that is open, and in another.
+      await page.keyboard.press("Meta+O");
+      await page.waitForTimeout(800);
+      console.log(`[viewer-mode] ⌘O on e.jpg of the same folder: "${await title()}" ${await place()}`);
+      await page.keyboard.press("Escape");
+      console.log(`[viewer-mode] Escape: the grid with e.jpg selected: ${await page.locator(".cell.selected img").getAttribute("src").then((s) => decodeURIComponent(s).includes("/e.jpg"))}`);
+    });
+    await session("viewer-mode-welcome", { ...desktop, pick: other, query: `&file=${encodeURIComponent(join(other, "x.jpg"))}` }, async (page, shot) => {
+      await shot("welcome");
+      await page.getByRole("button", { name: "打开照片…" }).click();
+      await page.locator(".viewer").waitFor({ timeout: 10000 });
+      console.log(`[viewer-mode-welcome] Open Photo…: viewer on "${await page.locator(".viewer-title strong").textContent()}"`);
+      await page.keyboard.press("Escape");
+      await page.locator(".cell img").first().waitFor();
+      console.log(`[viewer-mode-welcome] Escape: the grid of its folder, ${await page.locator(".cell").count()} photo(s)`);
+      await fetch(`${bridge}/invoke/dev_open`, { method: "POST", body: JSON.stringify({ path: join(root, "notes.txt") }) });
+      await page.reload();
+      await page.locator(".toast").waitFor({ timeout: 5000 }).catch(() => {});
+      console.log(`[viewer-mode-welcome] opened with notes.txt: toast "${(await page.locator(".toast").count()) ? await page.locator(".toast").textContent() : "(none)"}"`);
+      await shot("not-a-photo");
+    });
+    rmSync(root, { recursive: true, force: true });
+    rmSync(other, { recursive: true, force: true });
+  }
+}
+
+// Results kept beside the photos (`.sift.json`): what one computer does in a folder, another opening it
+// finds, also while both have it open; and the star filter that shows the photos without stars. Two
+// computers are played by one bridge, forgetting everything (`dev_reset`) in between. Builds its own
+// folder, with a folder inside it, from the first JPEGs of the one given.
+if (!only || only.includes("folder-results")) {
+  const jpegs = readdirSync(folder).filter((f) => /\.jpe?g$/i.test(f)).sort();
+  if (jpegs.length < 6) console.log("[folder-results] skipped: needs a folder with 6 JPEGs");
+  else {
+    const root = join(tmpdir(), `sift-results-${process.pid}`);
+    rmSync(root, { recursive: true, force: true });
+    mkdirSync(join(root, "day 2"), { recursive: true });
+    "abcd".split("").forEach((name, n) => copyFileSync(join(folder, jpegs[n]), join(root, `${name}.jpg`)));
+    "ef".split("").forEach((name, n) => copyFileSync(join(folder, jpegs[n + 4]), join(root, "day 2", `${name}.jpg`)));
+    const kept = (dir) => {
+      try {
+        const { saved, ...rest } = JSON.parse(readFileSync(join(dir, ".sift.json"), "utf8"));
+        return JSON.stringify(rest);
+      } catch {
+        return "(none)";
+      }
+    };
+    const options = { ...desktop, pick: root, settings: { subfolders: true } };
+    const cell = (page, i) => page.locator(".cell").nth(i);
+    const counts = (page) => page.locator(".toolbar-filter i").allTextContents();
+    await session("folder-results", options, async (page, shot) => {
+      await openLibrary(page);
+      await cell(page, 0).click();
+      await page.keyboard.press("F");
+      await cell(page, 1).click();
+      await page.keyboard.press("X");
+      await cell(page, 2).click();
+      await page.keyboard.press("T");
+      await page.locator(".tag-new input").fill("家人");
+      await page.locator(".tag-new input").press("Enter");
+      await page.keyboard.press("Escape");
+      await cell(page, 3).click();
+      await page.keyboard.press("Alt+D");
+      await cell(page, 4).click();
+      await page.keyboard.press("F");
+      await cell(page, 5).click();
+      await page.keyboard.press("2");
+      await page.waitForTimeout(800);
+      console.log(`[folder-results] computer A wrote: ${kept(root)}`);
+      console.log(`[folder-results] and in day 2: ${kept(join(root, "day 2"))}`);
+    });
+    await session("folder-results", options, async (page, shot) => {
+      await openLibrary(page);
+      await page.waitForTimeout(300);
+      const turned = await cell(page, 3).locator("img").getAttribute("style");
+      console.log(`[folder-results] computer B opens it: counts ${JSON.stringify(await counts(page))} (want 2 picked, 1 rejected), tags ${JSON.stringify(await cell(page, 2).locator(".cell-tags").allTextContents())} (want 家人), d turned ${/rotate\(90deg\)/.test(turned ?? "")}`);
+      await shot("computer-b");
+
+      // Computer A goes on while B has the folder open: B takes it in without being asked.
+      const file = JSON.parse(readFileSync(join(root, ".sift.json"), "utf8"));
+      file.flags["c.jpg"] = -1;
+      file.saved = Date.now();
+      writeFileSync(join(root, ".sift.json"), JSON.stringify(file));
+      const began = Date.now();
+      while (Date.now() - began < 12000 && JSON.stringify(await counts(page)) !== JSON.stringify(["2", "2"])) await page.waitForTimeout(250);
+      console.log(`[folder-results] A rejects c.jpg meanwhile: B shows ${JSON.stringify(await counts(page))} after ${((Date.now() - began) / 1000).toFixed(1)} s (want 2 picked, 2 rejected)`);
+
+      // B's own change goes over, and keeps A's.
+      await cell(page, 0).click();
+      await page.keyboard.press("X");
+      await page.waitForTimeout(800);
+      console.log(`[folder-results] B rejects a.jpg: file ${kept(root)}`);
+
+      // The stars of f.jpg were written into it by A, and the samples may come with stars of their own:
+      // the filter for photos without stars shows those the grid shows none on.
+      const unstarred = await page.locator(".cell").evaluateAll((cells) => cells.filter((c) => !c.querySelector(".cell-stars")).length);
+      await page.getByRole("button", { name: "星级" }).click();
+      await shot("stars-menu");
+      await page.getByRole("menuitemradio", { name: "未打星" }).or(page.getByRole("menuitem", { name: "未打星" })).first().click();
+      await page.waitForTimeout(300);
+      console.log(`[folder-results] 未打星: ${await page.locator(".cell").count()} photos (want ${unstarred}), button "${(await page.getByRole("button", { name: "星级" }).textContent()).trim()}"`);
+      await shot("unrated");
+    });
+    await session("folder-results-off", { ...options, settings: { subfolders: true, folderResults: false } }, async (page, shot) => {
+      rmSync(join(root, ".sift.json"), { force: true });
+      await openLibrary(page);
+      await cell(page, 1).click();
+      await page.keyboard.press("F");
+      await page.waitForTimeout(800);
+      console.log(`[folder-results-off] switched off: root file ${kept(root)} (want none), counts ${JSON.stringify(await counts(page))} (want 1 picked: the files are not read either)`);
+    });
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+// The grid's own order by dragging, file names under the photos, exporting what is selected, renaming in
+// place and undoing it, and the zoom that stays from photo to photo. Builds its own folder from the first
+// JPEGs of the one given.
+if (!only || only.includes("feedback")) {
+  const jpegs = readdirSync(folder).filter((f) => /\.jpe?g$/i.test(f)).sort();
+  if (jpegs.length < 6) console.log("[feedback] skipped: needs a folder with 6 JPEGs");
+  else {
+    const root = join(tmpdir(), `sift-feedback-${process.pid}`);
+    rmSync(root, { recursive: true, force: true });
+    mkdirSync(root, { recursive: true });
+    "abcdef".split("").forEach((name, n) => copyFileSync(join(folder, jpegs[n]), join(root, `${name}.jpg`)));
+    writeFileSync(join(root, "b.xmp"), "<x:xmpmeta/>");
+    const files = () => readdirSync(root).filter((f) => !f.startsWith(".")).sort().join(" ");
+    await session("feedback", { ...desktop, pick: root }, async (page, shot) => {
+      const names = async () => (await page.locator(".cell-name").allTextContents()).join(" ");
+      const toast = async () => ((await page.locator(".toast").count()) ? await page.locator(".toast").first().textContent() : "(none)");
+      const menu = async (button, item) => {
+        await page.locator(`[aria-label="${button}"]`).first().click();
+        await page.getByRole("menuitem", { name: item }).first().click();
+        await page.waitForTimeout(200);
+      };
+      const tabs = async () => (await page.locator(".sheet .segmented").first().locator("button").evaluateAll((bs) => bs.map((b) => (b.getAttribute("aria-selected") === "true" ? `[${b.textContent}]` : b.textContent)))).join(" ");
+      await openLibrary(page);
+      await menu("排序", "显示文件名");
+      console.log(`[feedback] file names: ${await names()}`);
+      await shot("names");
+
+      await menu("排序", "自定义顺序");
+      console.log(`[feedback] custom order chosen: toast "${await toast()}"`);
+      const from = await page.locator(".cell").nth(0).boundingBox();
+      const onto = await page.locator(".cell").nth(3).boundingBox();
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(onto.x + onto.width * 0.9, onto.y + onto.height / 2, { steps: 15 });
+      const marks = await page.locator(".drop-mark").count();
+      const lifted = await page.locator(".cell.lifted").count();
+      await shot("dragging");
+      await page.mouse.up();
+      await page.waitForTimeout(300);
+      console.log(`[feedback] drag a after d: mark ${marks}, lifted ${lifted}, now ${await names()} (want b c d a e f)`);
+      // Two at once, to the front.
+      await page.locator(".cell").nth(4).click();
+      await page.locator(".cell").nth(5).click({ modifiers: ["Shift"] });
+      const e = await page.locator(".cell").nth(4).boundingBox();
+      const first = await page.locator(".cell").nth(0).boundingBox();
+      await page.mouse.move(e.x + e.width / 2, e.y + e.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(first.x + first.width * 0.1, first.y + first.height / 2, { steps: 15 });
+      await page.mouse.up();
+      await page.waitForTimeout(300);
+      console.log(`[feedback] drag e f to the front: ${await names()} (want e f b c d a)`);
+      await page.keyboard.press("Escape");
+
+      // A reload finds the order again (and keeps the settings it had rather than the ones the page began with).
+      await page.waitForTimeout(800);
+      const settings = await page.evaluate(() => localStorage.getItem("sift.settings"));
+      await page.context().addInitScript((s) => localStorage.setItem("sift.settings", s), settings);
+      await page.reload();
+      await page.locator(".welcome button.primary, .cell img").first().waitFor();
+      if (await page.locator(".welcome button.primary").count()) await openLibrary(page);
+      await page.locator(".cell-name").first().waitFor();
+      console.log(`[feedback] after a reload: ${await names()} (want e f b c d a)`);
+
+      // Exporting the selection: the bar's button, and a single selected photo.
+      await page.locator(".cell").nth(1).click();
+      await page.keyboard.press("F");
+      await page.locator(".cell").nth(2).click();
+      await page.locator(".cell").nth(4).click({ modifiers: ["Meta"] });
+      await shot("selection-bar");
+      await page.getByRole("button", { name: "导出所选" }).click();
+      await page.locator(".sheet").waitFor();
+      console.log(`[feedback] export from the bar with 2 selected: ${await tabs()}`);
+      await shot("export-selection");
+      await page.keyboard.press("Escape");
+      await page.locator(".cell").nth(3).click();
+      await page.locator('[aria-label="导出"]').first().click();
+      await page.locator(".sheet").waitFor();
+      console.log(`[feedback] export with 1 selected and 1 picked: ${await tabs()}`);
+      await page.keyboard.press("Escape");
+
+      // Renaming in place in the order shown, then undoing it.
+      console.log(`[feedback] files before: ${files()}`);
+      await menu("更多", "重命名照片…");
+      await page.getByRole("tab", { name: /当前显示/ }).click();
+      await page.locator(".sheet input.text").first().fill("trip_{seq}");
+      await page.waitForTimeout(600);
+      await shot("rename-sheet");
+      console.log(`[feedback] rename sheet: ${await tabs()}, "${await page.locator(".sheet .note").allTextContents().then((n) => n.filter((x) => x.includes("→")).join(""))}"`);
+      await page.locator(".sheet footer button.primary").click();
+      await page.locator(".sheet").waitFor({ state: "detached", timeout: 10000 });
+      await page.waitForTimeout(500);
+      console.log(`[feedback] renamed: toast "${await toast()}", files ${files()}`);
+      console.log(`[feedback] grid: ${await names()} (want trip_1 … trip_6), picked ${await page.locator(".cell .cell-flag.pick, .cell.picked").count()}, counts ${JSON.stringify(await page.locator(".toolbar-filter i").allTextContents())}`);
+      await shot("renamed");
+      await menu("更多", /撤销重命名/);
+      await page.waitForTimeout(500);
+      console.log(`[feedback] undone: toast "${await toast()}", files ${files()}`);
+      console.log(`[feedback] grid: ${await names()} (want e f b c d a), counts ${JSON.stringify(await page.locator(".toolbar-filter i").allTextContents())}`);
+      await page.keyboard.press("Escape");
+
+      // The zoom stays from photo to photo until the photo is fitted again; - and + step through 75, 50, 25 %.
+      const zoom = async () => ((await page.locator(".zoom-pill").count()) ? (await page.locator(".zoom-pill").textContent()).trim() : "-");
+      const press = async (key) => {
+        await page.keyboard.press(key);
+        await page.waitForTimeout(200);
+      };
+      await page.locator(".cell").nth(0).dblclick();
+      await page.locator(".viewer .pane .tier").first().waitFor();
+      await page.waitForTimeout(500);
+      await press("Z");
+      const steps = [await zoom()];
+      for (const key of ["-", "-", "-", "-", "=", "="]) {
+        await press(key);
+        steps.push(await zoom());
+      }
+      console.log(`[feedback] Z then - - - - = =: ${steps.join(" → ")}`);
+      const canvas = async () => page.locator(".pane .canvas").first().evaluate((c) => c.style.transform);
+      const before = await canvas();
+      await press("ArrowRight");
+      await page.waitForTimeout(600);
+      console.log(`[feedback] next photo: "${await page.locator(".viewer-title strong").textContent()}" zoom ${await zoom()} (want ${steps.at(-1)}), ${before} → ${await canvas()}`);
+      await shot("zoom-kept");
+      await press("ArrowRight");
+      await page.waitForTimeout(600);
+      console.log(`[feedback] and the next: zoom ${await zoom()}`);
+      await press("Meta+0");
+      const fitted = await canvas();
+      await press("ArrowRight");
+      await page.waitForTimeout(600);
+      console.log(`[feedback] fitted, then next: zoom ${await zoom()}, ${fitted} → ${await canvas()}`);
+      await shot("fitted-next");
+
+      // The custom order is kept beside the photos too: it is in the folder's .sift.json, and one
+      // written there meanwhile comes in without being asked for.
+      await page.keyboard.press("Escape");
+      await page.locator(".cell").first().waitFor();
+      await page.waitForTimeout(800);
+      const kept = JSON.parse(readFileSync(join(root, ".sift.json"), "utf8"));
+      console.log(`[feedback] .sift.json: order ${JSON.stringify(kept.order)} (want e f b c d a)`);
+      kept.order = ["c.jpg", "a.jpg", "f.jpg", "b.jpg", "e.jpg", "d.jpg"];
+      kept.saved = Date.now();
+      writeFileSync(join(root, ".sift.json"), JSON.stringify(kept));
+      const began = Date.now();
+      while (Date.now() - began < 15000 && (await names()) !== "c.jpg a.jpg f.jpg b.jpg e.jpg d.jpg") await page.waitForTimeout(300);
+      console.log(`[feedback] the order changed meanwhile: ${await names()} after ${((Date.now() - began) / 1000).toFixed(1)} s (want c a f b e d)`);
+      await shot("order-from-elsewhere");
+
+      // In a custom order, only a drag that leaves the window hands the files out.
+      const handed = page.waitForRequest((r) => r.url().endsWith("/invoke/drag_out"), { timeout: 4000 }).catch(() => null);
+      const held = await page.locator(".cell").nth(0).boundingBox();
+      await page.mouse.move(held.x + held.width / 2, held.y + held.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(held.x + held.width / 2, held.y + held.height + 30, { steps: 6 });
+      const marked = await page.locator(".drop-mark").count();
+      await page.mouse.move(0, held.y + held.height / 2, { steps: 4 });
+      const out = await handed;
+      await page.mouse.up();
+      await page.waitForTimeout(300);
+      console.log(`[feedback] a drag that leaves the window: mark inside ${marked}, handed ${out ? JSON.stringify(JSON.parse(out.postData()).paths.map((p) => p.split("/").pop())) : "(nothing)"}, marks now ${await page.locator(".drop-mark").count()}, order still ${await names()}`);
+    });
+    await session("feedback-share", { ...desktop, pick: root, settings: { sortBy: "custom", fileNames: true } }, async (page, shot) => {
+      const names = async () => (await page.locator(".cell-name").allTextContents()).join(" ");
+      await openLibrary(page);
+      await page.locator(".cell-name").first().waitFor();
+      console.log(`[feedback-share] another computer, the order from the file: ${await names()} (want c a f b e d)`);
+      await shot("order");
+    });
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+// Focus points switched off stay off: on the next photo, back in the viewer, after a reload. Runs on the
+// folder RAWS names, of photos that record their focus points.
+if (process.env.RAWS && (!only || only.includes("af-persist"))) {
+  await session("af-persist", { ...desktop, pick: process.env.RAWS }, async (page, shot) => {
+    const on = () => page.getByRole("button", { name: "对焦点" }).getAttribute("aria-pressed");
+    const kept = () => page.evaluate(() => JSON.parse(localStorage.getItem("sift.settings")).focusPoints);
+    await openLibrary(page);
+    await page.locator(".cell").nth(0).dblclick();
+    await page.locator(".tier.full.ready").waitFor({ timeout: 30000 });
+    console.log(`[af-persist] at first: button ${await on()}`);
+    await shot("on");
+    await page.keyboard.press("Q");
+    await page.waitForTimeout(200);
+    console.log(`[af-persist] Q: button ${await on()}, setting ${await kept()}`);
+    await page.keyboard.press("ArrowRight");
+    await page.locator(".tier.full.ready").waitFor({ timeout: 30000 });
+    console.log(`[af-persist] next photo: button ${await on()}`);
+    await shot("off-next");
+    await page.keyboard.press("Escape");
+    await page.locator(".cell").nth(2).dblclick();
+    await page.locator(".tier.full.ready").waitFor({ timeout: 30000 });
+    console.log(`[af-persist] viewer again: button ${await on()}`);
+    const settings = await page.evaluate(() => localStorage.getItem("sift.settings"));
+    await page.context().addInitScript((s) => localStorage.setItem("sift.settings", s), settings);
+    await page.reload();
+    // The viewer that was open comes back by itself.
+    await page.locator(".tier.full.ready").waitFor({ timeout: 30000 });
+    console.log(`[af-persist] after a reload: button ${await on()}`);
+    await page.keyboard.press("Q");
+    await page.waitForTimeout(200);
+    console.log(`[af-persist] Q again: button ${await on()}, setting ${await kept()}`);
+    await shot("on-again");
+
+    // Zoom steps on a photo larger than the screen.
+    const zoom = async () => (await page.locator(".zoom-pill").textContent()).trim();
+    const steps = [await zoom()];
+    for (const key of ["Z", "-", "-", "-", "-", "=", "=", "="]) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(200);
+      steps.push(`${key} ${await zoom()}`);
+    }
+    console.log(`[af-persist] zoom: ${steps.join(" → ")}`);
+  });
+}
+/** A PNG of `w` × `h` pixels, each `[r, g, b, a]` from `at(x, y)`. */
+function png(w, h, at) {
+  const rows = Buffer.alloc((w * 4 + 1) * h);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) Buffer.from(at(x, y)).copy(rows, y * (w * 4 + 1) + 1 + x * 4);
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), body.length + 4);
+    return out;
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(w, 0);
+  head.writeUInt32BE(h, 4);
+  head.set([8, 6, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", head), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+}
+await browser.close();
 console.log(`screenshots in ${out}`);

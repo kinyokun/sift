@@ -16,6 +16,7 @@ const NIKON_SDK_TERMS = `${REPO}/blob/main/NIKON_SDK_TERMS.md`;
 
 const WHEEL_MODES: WheelMode[] = ["zoom", "turn", "pan"];
 const DOUBLE_CLICKS: Settings["doubleClick"][] = ["zoom", "back"];
+const SLIDESHOW_SECONDS = [2, 3, 5, 10];
 
 function openLink(url: string) {
   openUrl(url).catch((e) => useStore.getState().notify(String(e)));
@@ -120,6 +121,11 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
             <Row label={t.autoDevelop} hint={t.autoDevelopHint}>
               <Toggle checked={settings.autoDevelop} onChange={(autoDevelop) => setSettings({ autoDevelop })} />
             </Row>
+            {!mobile && (
+              <Row label={t.folderResults} hint={t.folderResultsHint}>
+                <Toggle checked={settings.folderResults} onChange={(folderResults) => setSettings({ folderResults })} />
+              </Row>
+            )}
           </div>
 
           <h4>{t.viewing}</h4>
@@ -130,8 +136,18 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
             <Row label={t.showHdr} hint={t.showHdrHint}>
               <Toggle checked={settings.showHdr} onChange={(showHdr) => setSettings({ showHdr })} />
             </Row>
+            <Row label={t.upscale} hint={t.upscaleHint}>
+              <Toggle checked={settings.upscale} onChange={(upscale) => setSettings({ upscale })} />
+            </Row>
             {!mobile && (
               <>
+                <Row label={t.slideshowSeconds}>
+                  <Segmented
+                    value={String(settings.slideshowSeconds)}
+                    options={SLIDESHOW_SECONDS.map((n) => ({ value: String(n), label: t.seconds(n) }))}
+                    onChange={(n) => setSettings({ slideshowSeconds: Number(n) })}
+                  />
+                </Row>
                 <Row label={t.mouseWheel} hint={t.wheelHints[wheel]}>
                   <Segmented value={wheel} options={WHEEL_MODES.map((value) => ({ value, label: t.wheelModes[value] }))} onChange={(wheel) => setSettings({ wheel })} />
                 </Row>

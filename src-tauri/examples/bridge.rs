@@ -21,6 +21,8 @@ use std::sync::Arc;
 
 type Ctx = State<Arc<AppState>>;
 
+static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 fn arg<T: serde::de::DeserializeOwned>(args: &Value, key: &str) -> Result<T, String> {
     serde_json::from_value(args.get(key).cloned().unwrap_or(Value::Null)).map_err(|e| format!("{key}: {e}"))
 }
@@ -44,7 +46,7 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
             state.allow(&dir);
             json(&commands::scan(&dir, arg(args, "pair")?, arg(args, "preferRaw")?, arg::<Option<bool>>(args, "deep")?.unwrap_or(false))?)
         }
-        "folder_changes" => json(&commands::folder_stamp(&state.check(&arg::<String>(args, "path")?)?, arg(args, "deep")?)?),
+        "folder_changes" => json(&commands::changes_of(state, &state.check(&arg::<String>(args, "path")?)?, arg(args, "deep")?)?),
         "read_meta" => json(&sift_core::meta::read(&state.check(&arg::<String>(args, "path")?)?).map_err(|e| e.to_string())?),
         "warm_thumbs" => {
             let run = state.warming.fetch_add(1, Ordering::Relaxed) + 1;
@@ -60,10 +62,7 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
         "delete_photos" => json(&commands::delete_shots(state, &arg::<Vec<Vec<String>>>(args, "shots")?, arg(args, "forGood")?)?),
         "locate_eyes" => json(&commands::eyes_of(state, arg(args, "path")?, &arg::<Vec<sift_core::af::AfBox>>(args, "af")?)?),
         "load_session" => ok(commands::session_of(state, &arg::<String>(args, "folder")?)),
-        "save_session" => {
-            commands::store_session(state, &arg::<String>(args, "folder")?, &arg(args, "session")?)?;
-            ok(Value::Null)
-        }
+        "save_session" => json(&commands::store_session(state, &arg::<String>(args, "folder")?, arg(args, "session")?, arg::<Option<Vec<String>>>(args, "dirs")?.as_deref())?),
         "last_session" => json(&commands::last_folder(state)),
         "clear_last_session" => {
             commands::forget_last(state);
@@ -105,6 +104,8 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
             json(&commands::looks_of(state))
         }
         "export_names" => json(&commands::names_preview(state, &arg::<Vec<Vec<String>>>(args, "shots")?, &arg(args, "rename")?)?),
+        "rename_photos" => json(&commands::rename_shots(state, &arg::<Vec<Vec<String>>>(args, "shots")?, &arg(args, "rename")?)?),
+        "undo_rename" => json(&commands::unrename(state, &arg::<Vec<(String, String)>>(args, "moves")?)?),
         "find_raws" => {
             state.cancel.store(false, Ordering::Relaxed);
             let (picked, raws, dest) = (arg::<String>(args, "picked")?, arg::<String>(args, "raws")?, arg::<String>(args, "dest")?);
@@ -117,10 +118,18 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
                 let _ = std::fs::remove_dir_all(entry.path()).or_else(|_| std::fs::remove_file(entry.path()));
             }
             state.looks.lock().unwrap().clear();
+            state.shared.forget();
             ok(Value::Null)
         }
-        // Nothing is opened or dragged from here; what would have been is printed.
-        "open_with" | "drag_out" => {
+        // Files the system would have asked Sift to open: `dev_open` hands one over, as a double click in Finder would.
+        "take_opened" => ok(json!(std::mem::take(&mut *OPENED.lock().unwrap()))),
+        "dev_open" => {
+            OPENED.lock().unwrap().push(arg::<String>(args, "path")?);
+            ok(Value::Null)
+        }
+        "open_target" => json(&sift_lib::opened::target_of(Path::new(&arg::<String>(args, "path")?))?),
+        // Nothing is opened, dragged or copied from here; what would have been is printed.
+        "open_with" | "drag_out" | "copy_image" => {
             println!("{cmd} {}", serde_json::to_string(args).unwrap_or_default());
             ok(Value::Null)
         }

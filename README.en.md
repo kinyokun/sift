@@ -96,7 +96,7 @@ Press `C` to compare photos side by side: two, three or four at a time (`Shift+C
 
 Make a tag at any point while culling and put it on photos: press `T` and give it a name, then `Shift+1`–`Shift+9` put on or take off the first nine tags. A photo can carry several, one per person at an event, say, or one per use: "Client", "Instagram", "Print". The row of tags below the toolbar filters the grid: click one to see only its photos, or several at once.
 
-On export, switch on "A folder for each tag": every tag gets its own folder inside the destination, with the files named after the tag (`Client_001.JPG`), and a photo with several tags is in each of their folders; photos without a tag go into an "Untagged" folder, which you can switch off. Tags are saved with the folder's progress and are not written into the files.
+On export, switch on "A folder for each tag": every tag gets its own folder inside the destination, with the files named after the tag (`Client_001.JPG`), and a photo with several tags is in each of their folders; photos without a tag go into an "Untagged" folder, which you can switch off. Tags are saved with the folder's progress (and in the `.sift.json` beside the photos), not in the files.
 
 <table>
 <tr>
@@ -154,18 +154,18 @@ iOS and Android builds currently have to be built yourself; see [AGENTS.md](AGEN
 
 **Culling**
 
-- Grid and full-screen viewer; RAW+JPEG pairs show as one photo. Sort by file name, capture time, rating or file size
+- Grid and full-screen viewer; RAW+JPEG pairs show as one photo. Sort by file name, capture time, rating or file size, or drag photos into an order of your own (desktop); file names can be shown under the photos
 - Subfolders: a folder with no photos of its own (a card's `DCIM`, say) lists the photos in the folders inside it, at every level; a switch in the toolbar's sort menu does the same for any folder, and the grid can be narrowed to one of them
 - Copy photos into the open folder or delete some, and the grid follows within seconds, keeping flags, selection and your place; `⌘R` / `Ctrl+R` refreshes by hand
 - Bursts and pixel-shift series fold into one stack you can step through in the viewer; Live Photos show as one photo and play, and on macOS and Windows a burst can be made into one
 - Selection: click the circle at a photo's top left, drag a box, Shift for a range, ⌘/Ctrl to add; with several selected, a bar at the bottom rates, flags, tags or applies a look to all of them. On phones, a long press starts selecting
-- Pick / reject / 0–5 stars; ratings are written into the XMP inside the file (or a `.xmp` sidecar when that is not possible), and RAW files are never rewritten
+- Pick / reject / 0–5 stars; ratings are written into the XMP inside the file (or a `.xmp` sidecar when that is not possible), and RAW files are never rewritten; the star filter shows the photos with at least so many stars, or those without any
 - Tags: make a tag at any point while culling (one per person at an event, say) and put it on photos; a photo can carry several. Show only the photos with certain tags; on export every tag gets its own folder, with the files named after the tag, and a photo with several tags is in each of their folders
 - 100% view, eye close-up (people, and the eyes of cats, dogs, birds, horses, sheep, cows and other animals), AF points (Nikon, Canon, Sony, Fujifilm, Panasonic, Pentax, Ricoh)
 - Compare 2, 3 or 4 photos side by side; each pane picks and steps its own photo, burst frames included; zoom and pan can be synced; compare a grid selection directly
 - Composition guides, the camera's level (tilt and pitch as recorded) and crop preview (any ratio typed in, straightened by the level in one click; applied on export once confirmed)
 - Histogram and on-screen clipping warning
-- Progress is saved per folder automatically and picked up next time
+- Progress is saved per folder automatically and picked up next time; picks, rejects, tags, looks, crops, turns and a custom order are also kept in a `.sift.json` beside the photos, so another computer opening the same folder (on a NAS, a synced drive, a disk carried over) carries on from there, and two computers with it open keep up with each other (Settings → General can switch this off)
 
 **Looks**
 
@@ -176,12 +176,23 @@ iOS and Android builds currently have to be built yourself; see [AGENTS.md](AGEN
 
 **More**
 
-- Export: copy / rename, a folder for each tag, find RAW files by name, info frames
+- Export: copy / rename, a folder for each tag, find RAW files by name, info frames; with photos selected, export just those
+- Rename photos where they are, numbered in the order of the grid (desktop): a RAW and its JPEG, XMP and other sidecars and a Live Photo's movie are renamed together, flags, tags and looks stay with the photos, and it can be undone
 - Watermarks: text (with the year, artist, copyright, camera settings and more filled in) or a logo (PNG, JPEG, SVG and more, a plain background can be removed); one of nine places or dragged anywhere on the preview, tiled, at an angle, automatic black or white, with a shadow; keep several and switch between them
 - LAN transfer: download originals to a phone by QR code, or send photos back to the computer
 - Shortcuts are laid out for the left hand on the keyboard and the right hand on the mouse, and every one can be changed (Settings → Shortcuts); press `` ` `` to see them on a keyboard
 - In the viewer the scroll wheel zooms, goes to the next photo or pans, and a double-click zooms or goes back to the grid, as you choose (Settings → General)
 - In-app updates: the official macOS / Windows installers check for and download new versions in the background, only what changed, and install them on restart or quit
+
+**Viewing**
+
+- Sift can be the system's image viewer: once installed it is offered under "Open With" for photos (JPEG, PNG, WebP, GIF, BMP, TIFF, HEIF and every RAW format it reads) and can be made the default; a double-clicked photo opens straight in the viewer, the rest of its folder is a key away, and Escape goes to that folder's grid. With Sift already open, the photo comes up in the same window
+- Open Photo… (`⌘O` / `Ctrl+O`) and dropping a photo on the window do the same
+- Pictures smaller than the window are shown at their own size instead of blown up (a setting enlarges them again); PNG, WebP, GIF and BMP are shown from the file itself, transparency on a checkerboard and GIFs moving; zoomed past 200% every pixel is a sharp square
+- `=` / `-` zoom in and out by steps (25%, 50%, 75%, 100%…), `⌘0` / `Ctrl+0` fits the window, `Home` / `End` go to the first / last photo; a zoom stays as you go to the next photo, until you fit the window again
+- Slideshow (`P`): full screen with no controls, 2–10 seconds a photo, starting over after the last; Escape stops it
+- `⌘C` / `Ctrl+C` copies the picture to paste into a chat or a document; the info panel shows where the file is, and a click shows it in Finder or Explorer
+- The window is named after the photo on screen; `F11` is full screen on Windows
 
 <details>
 <summary><b>Common shortcuts</b></summary>
@@ -193,7 +204,7 @@ iOS and Android builds currently have to be built yourself; see [AGENTS.md](AGEN
 - `T`: tags; `Shift+1`–`Shift+9`: put on / take off tags 1–9
 - `Z`: 100% / fit
 - `E`: eye close-up
-- `Q`: AF points
+- `Q`: AF points (they stay off until turned on again)
 - `V`: original (no look); `Shift+V`: look wall
 - `⌘A` / `⌘D`: previous / next look (Ctrl on Windows)
 - `B`: clipping warning
@@ -204,6 +215,9 @@ iOS and Android builds currently have to be built yourself; see [AGENTS.md](AGEN
 - `Tab`: info panel
 - `⌘E`: edit in another app; `⌘R`: refresh the folder (Ctrl on Windows)
 - `Space`: hide the interface
+- `=` / `-`: zoom in / out; `⌘0`: fit; `Home` / `End`: first / last photo
+- `P`: slideshow
+- `⌘C`: copy the picture; `⌘O`: open a photo (Ctrl on Windows)
 - `` ` ``: keyboard map
 
 </details>

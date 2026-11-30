@@ -30,6 +30,8 @@ pub struct AppState {
     pub looks: Mutex<HashMap<String, Arc<sift_core::look::Look>>>,
     /// Nikon's own NEF renderer, when the user has installed the SDK.
     pub nikon: RwLock<Option<Arc<sift_core::nikon::Engine>>>,
+    /// The results files of the folders beside their photos, as last read or written.
+    pub shared: crate::results::Shared,
 }
 
 impl AppState {
@@ -52,6 +54,7 @@ impl AppState {
             transfer: Mutex::new(None),
             looks: Mutex::new(HashMap::new()),
             nikon: RwLock::new(None),
+            shared: Default::default(),
         }
     }
 

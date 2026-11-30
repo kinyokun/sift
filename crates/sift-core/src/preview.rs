@@ -132,16 +132,28 @@ pub fn decode_embedded(data: &[u8], min_edge: u32, adobe_rgb: bool) -> Result<Rg
     Ok(img)
 }
 
-/// sRGB pixels of a picture in a format `image` reads (PNG, TIFF, ...).
+/// sRGB pixels of a picture in a format `image` reads (PNG, TIFF, ...). What
+/// is transparent comes out white, as on paper.
 pub fn open(path: &Path) -> Result<RgbImage> {
     use image::ImageDecoder;
     let mut decoder = image::ImageReader::open(path)?.into_decoder()?;
     let profile = decoder.icc_profile().ok().flatten();
-    let mut img = DynamicImage::from_decoder(decoder)?.to_rgb8();
+    let img = DynamicImage::from_decoder(decoder)?;
+    let mut img = if img.color().has_alpha() { on_white(&img.to_rgba8()) } else { img.to_rgb8() };
     if let Some(space) = profile.as_deref().and_then(Space::from_icc) {
         space.to_srgb(&mut img);
     }
     Ok(img)
+}
+
+/// A picture with transparency laid on white. The colour a fully transparent
+/// pixel keeps is often black or left over from editing, never meant to be seen.
+fn on_white(img: &image::RgbaImage) -> RgbImage {
+    RgbImage::from_fn(img.width(), img.height(), |x, y| {
+        let [r, g, b, a] = img.get_pixel(x, y).0;
+        let over = |c: u8| ((c as u32 * a as u32 + 255 * (255 - a as u32) + 127) / 255) as u8;
+        image::Rgb([over(r), over(g), over(b)])
+    })
 }
 
 /// Decodes a JPEG at full size and applies its own EXIF orientation.
@@ -259,4 +271,21 @@ pub fn screen(path: &Path, edge: u32, quality: u8) -> Result<Vec<u8>> {
 
 pub fn to_dynamic(img: RgbImage) -> DynamicImage {
     DynamicImage::ImageRgb8(img)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transparency_comes_out_white() {
+        let path = std::env::temp_dir().join(format!("sift-alpha-{}.png", std::process::id()));
+        // Clear pixels that kept a colour, and a half-covered red one.
+        let img = image::RgbaImage::from_fn(2, 1, |x, _| image::Rgba(if x == 0 { [0, 0, 0, 0] } else { [255, 0, 0, 128] }));
+        img.save(&path).unwrap();
+        let got = open(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(got.get_pixel(0, 0).0, [255, 255, 255]);
+        assert_eq!(got.get_pixel(1, 0).0, [255, 127, 127]);
+    }
 }

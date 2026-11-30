@@ -207,10 +207,30 @@ export type Session = {
   tagged?: Record<string, string[]>;
   /** Tags the grid was narrowed to. */
   tagFilter?: string[];
+  /** The order the photos were arranged in by hand, by file name ([shotKey]). */
+  order?: string[];
 };
 
-const RAW_EXT = /\.(cr3|cr2|nef|nefx|nrw|arw|sr2|srf|dng|raf|orf|rw2|rwl|pef|3fr|iiq|erf|srw)$/i;
+/** What the results files beside the photos had that a session had not: keys to set, or to take out (`null`),
+ * and tags to add or recolour. */
+export type SessionChanges = {
+  flags?: Record<string, number | null>;
+  looks?: Record<string, string | null>;
+  crops?: Record<string, CropBox | null>;
+  turns?: Record<string, number | null>;
+  tagged?: Record<string, string[] | null>;
+  tags?: Tag[];
+  /** The whole custom order when another computer changed it, in [shotKey]s. */
+  order?: string[];
+};
+
+const RAW_EXTENSIONS = ["cr3", "cr2", "nef", "nefx", "nrw", "arw", "sr2", "srf", "dng", "raf", "orf", "rw2", "rwl", "pef", "3fr", "iiq", "erf", "srw"];
+/** Every kind of file a folder is listed with (`formats.rs`), for the file dialog. */
+export const PHOTO_EXTENSIONS = ["jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff", "heic", "heif", "hif", ...RAW_EXTENSIONS];
+const RAW_EXT = new RegExp(`\\.(${RAW_EXTENSIONS.join("|")})$`, "i");
 export const isRawPath = (path: string) => RAW_EXT.test(path);
+/** Pictures the webview shows from the file as it is, transparency and animation included (`preview::full`). */
+export const isWebPicture = (path: string) => /\.(png|webp|gif|bmp)$/i.test(path);
 export const isHeifPath = (path: string) => /\.(heic|heif|hif)$/i.test(path);
 export const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 /** What a file's flag, look and crop are saved under: its name, and below a subfolder (`dir` of its [Item]) its
@@ -228,8 +248,9 @@ export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
   /** The shots in a folder; with `deep` also those in the folders inside it. */
   scanFolder: (path: string, pair: boolean, preferRaw: boolean, deep: boolean) => invoke<Item[]>("scan_folder", { path, pair, preferRaw, deep }),
-  /** A value that changes when a photo or movie appears in the folder or goes away. */
-  folderChanges: (path: string, deep: boolean) => invoke<string>("folder_changes", { path, deep }),
+  /** `stamp` changes when a photo or movie appears in the folder or goes away; `results`: another computer
+   * wrote a results file beside the photos since this app last read or wrote it. */
+  folderChanges: (path: string, deep: boolean) => invoke<{ stamp: string; results: boolean }>("folder_changes", { path, deep }),
   readMeta: (path: string) => invoke<Meta>("read_meta", { path }),
   /** Makes the thumbnails of `paths` ahead, in the background; stops the run asked for before. */
   warmThumbs: (paths: string[], edge: number) => invoke<void>("warm_thumbs", { paths, edge }),
@@ -270,6 +291,9 @@ export const api = {
   /** `crop` is a rectangle of the upright photo. */
   histogram: (path: string, look: string | null, edge: number, crop: [number, number, number, number] | null) => invoke<Histogram>("histogram", { path, look, edge, crop }),
   exportNames: (shots: string[][], rename: Rename) => invoke<string[]>("export_names", { shots, rename }),
+  /** Renames shots where they are (`rename.rs`); resolves to every file moved, from and to. */
+  renamePhotos: (shots: string[][], rename: Rename) => invoke<[string, string][]>("rename_photos", { shots, rename }),
+  undoRename: (moves: [string, string][]) => invoke<void>("undo_rename", { moves }),
   exportFramed: (
     files: string[],
     dest: string,
@@ -290,6 +314,12 @@ export const api = {
   openWith: (paths: string[], program: string) => invoke<void>("open_with", { paths, program }),
   /** Starts dragging files out of the window while the mouse button is down (macOS, Windows). */
   dragOut: (paths: string[], icon: string, turn: number) => invoke<void>("drag_out", { paths, icon, turn }),
+  /** Puts a photo's picture on the clipboard, turned by `turn` quarter turns (desktop). */
+  copyImage: (path: string, turn: number) => invoke<void>("copy_image", { path, turn }),
+  /** Files the system asked Sift to open (Open With, a double click, the command line) since the last call. */
+  takeOpened: () => invoke<string[]>("take_opened"),
+  /** The folder to open for a path, and the photo in it to show when the path is a photo. Fails with a toast code. */
+  openTarget: (path: string) => invoke<{ folder: string; file: string | null }>("open_target", { path }),
   /** Keeps a picture (a path from the file dialog, or the bytes of a PNG) as a watermark. */
   setWatermark: (source: string | null, data?: number[]) => invoke<KeptMark>("set_watermark", { source, data: data ?? null }),
   /** The text of an SVG from the file dialog. */
@@ -299,7 +329,10 @@ export const api = {
   findRaws: (picked: string, raws: string, dest: string, loose: boolean) =>
     invoke<CopyReport>("find_raws", { picked, raws, dest, loose }),
   loadSession: (folder: string) => invoke<Partial<Session> | null>("load_session", { folder }),
-  saveSession: (folder: string, session: Session) => invoke<void>("save_session", { folder, session }),
+  /** With `dirs` (the folders the photos are in, as `Item.dir`), also syncs the results files beside them;
+   * gives what they had that `session` has not. */
+  saveSession: (folder: string, session: Partial<Session>, dirs: string[] | null = null) =>
+    invoke<SessionChanges | null>("save_session", { folder, session, dirs }),
   lastSession: () => invoke<string | null>("last_session"),
   clearLastSession: () => invoke<void>("clear_last_session"),
   clearCache: () => invoke<void>("clear_cache"),

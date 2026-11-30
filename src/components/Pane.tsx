@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { NO_LOOK, imageUrl, isNefPath, isRawPath, type CropBox, type Item, type Meta } from "../lib/api";
+import { NO_LOOK, imageUrl, isNefPath, isRawPath, isWebPicture, type CropBox, type Item, type Meta } from "../lib/api";
 import { tiltOf } from "../lib/level";
 import type { WheelMode } from "../lib/store";
 import { ZOOM_PAST, ZOOM_REST_MS } from "../lib/wheelSize";
@@ -16,6 +16,8 @@ export type PaneHandle = {
   toggleActual: () => void;
   /** Centres on a normalised image point at one image pixel per CSS pixel. */
   zoomTo: (nx: number, ny: number) => void;
+  /** Zooms in (`steps` > 0) or out by steps of the usual zoom levels, about the middle of the pane. */
+  zoomStep: (steps: number) => void;
   nudge: (n: Nudge) => void;
   isZoomed: () => boolean;
 };
@@ -32,6 +34,8 @@ type Props = {
   notch: number;
   /** A double click leaves the photo instead of zooming into it. */
   onBack?: () => void;
+  /** Pictures smaller than the pane are enlarged to fill it (`Settings.upscale`). */
+  upscale: boolean;
   autoDevelop: boolean;
   /** HDR photos are shown in HDR (`Settings.showHdr`). */
   hdr: boolean;
@@ -84,16 +88,29 @@ export function fullUrlOf(item: Item, meta: Meta | null, opts: { mobile: boolean
   if (opts.look === NO_LOOK && raw) return imageUrl("orig", raw, item.mtime);
   if (opts.look && opts.look !== NO_LOOK) return imageUrl("look", source.path, item.mtime, source.edge, opts.look);
   if (meta?.raw && meta.low_res && opts.autoDevelop) return imageUrl("dev", item.id, item.mtime);
+  if (shownWhole(item)) return wholeUrl(item, opts.hdr);
   return opts.mobile ? imageUrl("screen", item.id, item.mtime, MOBILE_FULL_EDGE, undefined, !opts.hdr) : imageUrl("full", item.id, item.mtime, 0, undefined, !opts.hdr);
 }
 
 const SCREEN_EDGE = 2048;
+/** A PNG, WebP, GIF or BMP up to this size is shown from the file itself from the start, so that what is
+ * transparent stays so and what moves moves; a scaled JPEG of it would have neither. */
+const WHOLE_MAX_BYTES = 32 << 20;
+
+const shownWhole = (item: Item) => isWebPicture(item.id) && item.size <= WHOLE_MAX_BYTES;
+const wholeUrl = (item: Item, hdr: boolean) => imageUrl("full", item.id, item.mtime, 0, undefined, !hdr);
 
 /** The picture a photo is first shown with: quick to get, and what the viewer fetches ahead of a page turn. */
-export const screenUrlOf = (item: Item, hdr: boolean) => imageUrl("screen", item.id, item.mtime, SCREEN_EDGE, undefined, !hdr);
+export const screenUrlOf = (item: Item, hdr: boolean) => (shownWhole(item) ? wholeUrl(item, hdr) : imageUrl("screen", item.id, item.mtime, SCREEN_EDGE, undefined, !hdr));
 const MOBILE_FULL_EDGE = 4096;
 const NIKON_SCREEN_EDGE = 2560;
 const MAX_SCALE = 8;
+/** A picture can always be zoomed to this many times the size that fills the pane, however small it is. */
+const MAX_FILL_ZOOM = 4;
+/** Zoom levels the keys step through, in screen pixels per picture pixel. */
+const ZOOM_STEPS = [0.05, 0.1, 0.125, 1 / 6, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32];
+/** Beyond this many screen pixels per picture pixel each pixel is drawn as a square, not smoothed into the next. */
+const PIXELATED_FROM = 2;
 const SWIPE_DISTANCE = 56;
 const DOUBLE_TAP_MS = 300;
 /** A second tap this far from the first is a new tap, not a double tap. */
@@ -117,6 +134,11 @@ const GLIDE_MIN_SPEED = 0.03;
 const GLIDE_START_SPEED = 0.15;
 /** Wait this long on a photo before fetching full resolution (and the clipping mask), so fast flipping stays light. */
 const FULL_RES_DELAY_MS = 140;
+
+/** The scale at which a picture of size `d` fills the room left in a pane of size `s` between the bars. */
+function fillScale(d: { w: number; h: number }, s: { w: number; h: number }, ins: { top: number; bottom: number }): number {
+  return Math.min(s.w / d.w, Math.max(1, s.h - ins.top - ins.bottom) / d.h);
+}
 
 function orientedSize(meta: Meta): { w: number; h: number } | null {
   let [w, h] = [meta.preview_width, meta.preview_height];
@@ -153,15 +175,24 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   // `view` and `fitMode` in here run ahead of the painted state during a
   // gesture, so a render must not write the older state values back.
-  const live = useRef({ view, dims, upright, fullDims, frame, turn, angle, size, fitMode, insets, id: item.id });
-  Object.assign(live.current, { dims, upright, fullDims, frame, turn, angle, size, insets, id: item.id });
+  const live = useRef({ view, dims, upright, fullDims, frame, turn, angle, size, fitMode, insets, id: item.id, upscale: props.upscale });
+  Object.assign(live.current, { dims, upright, fullDims, frame, turn, angle, size, insets, id: item.id, upscale: props.upscale });
+  /** The zoom the next photo opens at: the scale and the point of the photo in the middle of the pane,
+   * as the user last left them; null while the photo fits. */
+  const held = useRef<{ scale: number; nx: number; ny: number } | null>(null);
+  /** The zoom a new photo is to be given once its size is known. */
+  const pending = useRef<typeof held.current>(null);
+  /** Set while a new photo is given the zoom of the one before, which is not the user zooming. */
+  const restoring = useRef(false);
 
   const original = props.look === NO_LOOK && item.paths.some(isRawPath);
   const styled = !!props.look && props.look !== NO_LOOK;
   const develop = original || styled || (!!meta?.raw && meta.low_res && props.autoDevelop);
   const screenUrl = screenUrlOf(item, props.hdr);
   const fullUrl = fullUrlOf(item, meta, props);
-  const fullReady = readyUrl === fullUrl;
+  // A picture shown from the file itself from the start has nothing larger to come.
+  const fullSame = fullUrl === screenUrl;
+  const fullReady = fullSame || readyUrl === fullUrl;
   // The clipping warning is taken from what is on screen; a look still
   // rendering is not asked for a second time.
   const clipFrom = original || styled ? { ...lookSource(item, props), look: props.look! } : { path: item.id, edge: 0, look: undefined };
@@ -179,16 +210,24 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
 
   const fitView = useCallback((d: { w: number; h: number }, s: { w: number; h: number }, ins: { top: number; bottom: number }): View => {
     const availH = Math.max(1, s.h - ins.top - ins.bottom);
-    const scale = Math.min(s.w / d.w, availH / d.h);
+    // A small picture is shown at its own size, a picture pixel to a point of the screen, unless it is to be enlarged.
+    const fill = fillScale(d, s, ins);
+    const scale = live.current.upscale ? fill : Math.min(1, fill);
     return { scale, tx: (s.w - d.w * scale) / 2, ty: ins.top + (availH - d.h * scale) / 2 };
   }, []);
+
+  /** How far in a picture zooms: eight times its own size, and further for one much smaller than the pane. */
+  const maxScale = () => {
+    const { dims: d, size: s, insets: ins } = live.current;
+    return d ? Math.max(MAX_SCALE, fillScale(d, s, ins) * MAX_FILL_ZOOM) : MAX_SCALE;
+  };
 
   const clamp = useCallback(
     (v: View): View => {
       const { dims: d, size: s, insets: ins } = live.current;
       if (!d) return v;
       const fit = fitView(d, s, ins);
-      const scale = Math.min(MAX_SCALE, Math.max(fit.scale, v.scale));
+      const scale = Math.min(maxScale(), Math.max(fit.scale, v.scale));
       const [iw, ih] = [d.w * scale, d.h * scale];
       const tx = iw <= s.w ? (s.w - iw) / 2 : Math.min(0, Math.max(s.w - iw, v.tx));
       const availH = s.h - ins.top - ins.bottom;
@@ -220,7 +259,10 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
       if (!d) return;
       const v = clamp(next);
       const isFit = v.scale <= fitView(d, s, ins).scale * 1.001;
-      if (!isFit) setFullOf(live.current.id);
+      if (!restoring.current) {
+        if (!isFit) setFullOf(live.current.id);
+        held.current = isFit ? null : { scale: v.scale, nx: (s.w / 2 - v.tx) / v.scale / d.w, ny: (s.h / 2 - v.ty) / v.scale / d.h };
+      }
       live.current.view = v;
       live.current.fitMode = isFit;
       if (!paint.current) paint.current = requestAnimationFrame(() => flush.current());
@@ -236,7 +278,7 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
   const zoomAt = useCallback(
     (cx: number, cy: number, scale: number, fromUser = true) => {
       const { view: v } = live.current;
-      const k = Math.min(MAX_SCALE, scale) / v.scale;
+      const k = Math.min(maxScale(), scale) / v.scale;
       apply({ scale: v.scale * k, tx: cx - (cx - v.tx) * k, ty: cy - (cy - v.ty) * k }, fromUser);
     },
     [apply],
@@ -252,8 +294,13 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
   );
 
   // New photo: reset to fit and take the size from metadata, before it is painted in the
-  // shape and place of the photo before.
+  // shape and place of the photo before. A photo that was zoomed into hands its zoom on.
+  const lastId = useRef(item.id);
   useLayoutEffect(() => {
+    if (lastId.current !== item.id) {
+      lastId.current = item.id;
+      pending.current = held.current;
+    }
     setFitMode(true);
     live.current.fitMode = true;
     setDims(meta ? orientedSize(meta) : null);
@@ -264,6 +311,17 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
   // Keep a fitted image fitted when the pane or the chrome changes size.
   useLayoutEffect(() => {
     if (!dims || !size.w) return;
+    const kept = pending.current;
+    if (kept) {
+      pending.current = null;
+      // The full-size picture still waits for the usual delay, so holding a key down stays light.
+      restoring.current = true;
+      centreOn(kept.nx, kept.ny, kept.scale, false);
+      restoring.current = false;
+      cancelAnimationFrame(paint.current);
+      flush.current();
+      return;
+    }
     if (live.current.fitMode) {
       const v = fitView(dims, size, insets);
       setViewState(v);
@@ -274,7 +332,7 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
       setViewState(v);
       live.current.view = v;
     }
-  }, [dims, size.w, size.h, insets.top, insets.bottom]);
+  }, [dims, size.w, size.h, insets.top, insets.bottom, props.upscale]);
 
   // A look is shown as soon as it is chosen, without waiting for the usual delay; one that
   // comes with the photo waits like any full-size picture.
@@ -326,6 +384,15 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
         const cx = (s.w / 2 - v.tx) / v.scale / d.w + n.dx;
         const cy = (s.h / 2 - v.ty) / v.scale / d.h + n.dy;
         centreOn(cx, cy, scale, false);
+      },
+      zoomStep: (steps) => {
+        const { view: v, size: s, insets: ins } = live.current;
+        const now = v.scale * devicePixelRatio;
+        const to =
+          steps > 0
+            ? (ZOOM_STEPS.find((z) => z > now * 1.01) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1])
+            : ([...ZOOM_STEPS].reverse().find((z) => z < now / 1.01) ?? ZOOM_STEPS[0]);
+        zoomAt(s.w / 2, ins.top + (s.h - ins.top - ins.bottom) / 2, to / devicePixelRatio);
       },
       isZoomed: () => !live.current.fitMode,
     }),
@@ -558,7 +625,7 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
       const { dims: d, size: s, insets: ins } = live.current;
       if (g.pinch > 0 && d) {
         // The point that was between the fingers stays between them: zoom and drag in one step.
-        const scale = Math.min(MAX_SCALE, Math.max(fitView(d, s, ins).scale, v.scale * (dist / g.pinch)));
+        const scale = Math.min(maxScale(), Math.max(fitView(d, s, ins).scale, v.scale * (dist / g.pinch)));
         const k = scale / v.scale;
         apply({ scale, tx: mid[0] - (g.mid[0] - v.tx) * k, ty: mid[1] - (g.mid[1] - v.ty) * k }, true);
       }
@@ -660,7 +727,7 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
   return (
     <div
       ref={box}
-      className={`pane ${props.active ? "active" : ""} ${props.dimmed ? "dimmed" : ""} ${fitMode ? "" : "zoomed"}`}
+      className={`pane ${props.active ? "active" : ""} ${props.dimmed ? "dimmed" : ""} ${fitMode ? "" : "zoomed"} ${view.scale * devicePixelRatio > PIXELATED_FROM ? "pixels" : ""}`}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -672,7 +739,7 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
       {dims && fullDims && upright ? (
         <div
           className="canvas"
-          style={{ width: dims.w, height: dims.h, transform: `translate3d(${view.tx}px, ${view.ty}px, 0) scale(${view.scale})` }}
+          style={{ width: dims.w, height: dims.h, transform: `translate3d(${view.tx}px, ${view.ty}px, 0) scale(${view.scale})`, ["--zoom" as string]: view.scale }}
         >
           <div
             className="canvas-full"
@@ -685,8 +752,8 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
             }}
           >
           <div style={turnStyle(turn, upright)}>
-          <img className="tier" src={screenUrl} alt="" draggable={false} decoding="async" onLoad={onPicture} onError={onPicture} />
-          {wantFull && (
+          <img className={`tier ${fullSame ? "whole" : ""}`} src={screenUrl} alt="" draggable={false} decoding="async" onLoad={onPicture} onError={onPicture} />
+          {wantFull && !fullSame && (
             <img
               key={fullUrl}
               className={`tier full ${fullReady ? "ready" : ""}`}

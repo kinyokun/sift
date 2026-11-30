@@ -48,6 +48,13 @@ export const ACTIONS = [
   "immersive",
   "refresh",
   "help",
+  "zoomIn",
+  "zoomOut",
+  "slideshow",
+  "copy",
+  "reveal",
+  "openFile",
+  "fullscreen",
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 export const RATE_ACTIONS: Action[] = ["rate0", "rate1", "rate2", "rate3", "rate4", "rate5"];
@@ -118,6 +125,15 @@ export const DEFAULT_KEYS: Record<Action, string> = {
   immersive: "Space",
   refresh: "Mod+R",
   help: "`",
+  // The keys a browser zooms with, without Shift: + is Shift+= on most keyboards (and works too).
+  zoomIn: "=",
+  zoomOut: "-",
+  slideshow: "P",
+  copy: "Mod+C",
+  reveal: "",
+  openFile: "Mod+O",
+  // macOS has Control-Command-F in the View menu.
+  fullscreen: APPLE ? "" : "F11",
 };
 
 /** The defaults up to `KEYS_VERSION` 9, so a saved binding still at its old default can be moved to the new one. */

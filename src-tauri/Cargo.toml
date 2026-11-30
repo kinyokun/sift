@@ -35,6 +35,10 @@ image = { version = "0.25", default-features = false }
 tauri-plugin-updater = "=2.14.1"
 semver = "1"
 sift-delta = { path = "../crates/sift-delta", default-features = false }
+arboard = "=3.7.0"
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = "=2.5.5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 dispatch2 = "0.3"

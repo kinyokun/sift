@@ -1,6 +1,6 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
-import { api, imageUrl, type Album } from "../lib/api";
+import { PHOTO_EXTENSIONS, api, imageUrl, type Album } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { folderName, useStore } from "../lib/store";
 import { Icon } from "../ui/Icon";
@@ -8,6 +8,25 @@ import { Icon } from "../ui/Icon";
 export async function chooseFolder(): Promise<string | null> {
   const picked = await open({ directory: true, multiple: false });
   return typeof picked === "string" ? picked : null;
+}
+
+/** Asks for a photo to look at; `name` labels the kinds of file offered. */
+export async function chooseFile(name: string): Promise<string | null> {
+  // File managers on Linux tell .JPG from .jpg.
+  const extensions = [...PHOTO_EXTENSIONS, ...PHOTO_EXTENSIONS.map((e) => e.toUpperCase())];
+  const picked = await open({ multiple: false, directory: false, filters: [{ name, extensions }] });
+  return typeof picked === "string" ? picked : null;
+}
+
+/** Opens a photo picked in the file dialog, in the viewer among the rest of its folder. */
+export async function openFile(name: string) {
+  const st = useStore.getState();
+  try {
+    const file = await chooseFile(name);
+    if (file) await st.openPath(file);
+  } catch (e) {
+    st.notify(String(e));
+  }
 }
 
 /** Mobile: pick files in the system picker and copy them into a new album. */
@@ -73,9 +92,16 @@ export function Welcome() {
         <Mark />
         <h1>Sift</h1>
         <p className="tagline">{t.appTagline}</p>
-        <button className="primary large" onClick={primary} disabled={busy}>
-          {mobile ? t.importPhotos : t.openFolder}
-        </button>
+        <div className="welcome-actions">
+          <button className="primary large" onClick={primary} disabled={busy}>
+            {mobile ? t.importPhotos : t.openFolder}
+          </button>
+          {!mobile && (
+            <button className="button large" onClick={() => openFile(t.photoFiles)}>
+              {t.openFile}
+            </button>
+          )}
+        </div>
         {!mobile && <p className="hint">{t.dropHint}</p>}
       </div>
 

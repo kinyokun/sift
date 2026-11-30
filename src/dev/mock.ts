@@ -90,12 +90,13 @@ w.__TAURI_INTERNALS__ = {
     }
     if (cmd.startsWith("plugin:event|")) return 0;
     if (cmd === "plugin:dialog|open") {
-      // A dialog with file filters is the look picker, the watermark's (`&mark=`) or the editor's (`&editor=`);
-      // anything else picks the photo folder.
+      // A dialog with file filters is the look picker, the watermark's (`&mark=`), the editor's (`&editor=`) or
+      // the one for a photo to open (`&file=`); anything else picks the photo folder.
       const filters = (args as { options?: { filters?: { extensions: string[] }[] } })?.options?.filters ?? [];
       const extensions = filters.flatMap((f) => f.extensions);
       if (extensions.includes("app") || extensions.includes("exe")) return params.get("editor");
       if (extensions.includes("svg")) return params.get("mark");
+      if (extensions.includes("nef")) return params.get("file");
       return filters.length ? params.getAll("look") : params.get("pick");
     }
     if (cmd.startsWith("plugin:")) return null;
