@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.6.8] - 2026-11-30
+
 ### 新增
 
 - Sift 可以当作系统的看图软件：安装后出现在照片的“打开方式”里（JPG、PNG、WebP、GIF、BMP、TIFF、HEIF 和各家 RAW），也可以设成默认程序。双击一张照片直接在大图里打开它，左右翻看同一文件夹里的其他照片，按 Esc 回到这个文件夹的网格。Sift 已经开着时，新打开的照片在原来的窗口里显示，不会再开一个
@@ -325,7 +327,8 @@
 - 导出（复制 / 重命名 / 找回 RAW / 参数相框）、局域网传输、自定义快捷键
 - 中文 / 英文界面
 
-[Unreleased]: https://github.com/kinyokun/sift/compare/v0.6.7...HEAD
+[Unreleased]: https://github.com/kinyokun/sift/compare/v0.6.8...HEAD
+[0.6.8]: https://github.com/kinyokun/sift/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/kinyokun/sift/compare/v0.6.6...v0.6.7
 [0.6.6]: https://github.com/kinyokun/sift/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/kinyokun/sift/compare/v0.6.4...v0.6.5
