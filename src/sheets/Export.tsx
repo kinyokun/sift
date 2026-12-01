@@ -393,6 +393,13 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
                     {t.renameStart}
                     <input className="text number" type="number" min={0} value={start} onChange={(e) => setStart(Number(e.target.value) || 0)} />
                   </label>
+                  <div className="chips rename-presets">
+                    {(byTag ? ["{tag}_{seq}", "{tag}_{date}_{seq}", "{date}_{seq}", "{name}"] : ["{date}_{seq}", "{camera}_{seq}", "{name}_{seq}"]).map((preset) => (
+                      <button key={preset} className={template === preset ? "on" : ""} onClick={() => setTemplate(preset)}>
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
                   <p className="note">
                     {t.renameHint}
                     {byTag && t.renameHintTag}
@@ -691,6 +698,13 @@ export function RenameSheet({ onClose }: { onClose: () => void }) {
               {t.renameStart}
               <input className="text number" type="number" min={0} value={start} onChange={(e) => setStart(Number(e.target.value) || 0)} />
             </label>
+            <div className="chips rename-presets">
+              {["{date}_{seq}", "{camera}_{seq}", "{name}_{seq}"].map((preset) => (
+                <button key={preset} className={template === preset ? "on" : ""} onClick={() => setTemplate(preset)}>
+                  {preset}
+                </button>
+              ))}
+            </div>
             <p className="note">{t.renameHint}</p>
             {example && <p className="note">{`${t.renameExample}: ${example}`}</p>}
           </div>

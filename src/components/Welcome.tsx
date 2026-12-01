@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { PHOTO_EXTENSIONS, api, imageUrl, type Album } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { folderName, useStore } from "../lib/store";
+import { tipProps } from "../ui/controls";
 import { Icon } from "../ui/Icon";
 
 export async function chooseFolder(): Promise<string | null> {
@@ -59,6 +60,7 @@ export function Welcome() {
   const info = useStore((s) => s.info);
   const recents = useStore((s) => s.settings.recents);
   const openFolder = useStore((s) => s.openFolder);
+  const removeRecent = useStore((s) => s.removeRecent);
   const setSheet = useStore((s) => s.setSheet);
   const notify = useStore((s) => s.notify);
   const [albums, setAlbums] = useState<Album[]>([]);
@@ -124,13 +126,25 @@ export function Welcome() {
       {!mobile && recents.length > 0 && (
         <section className="recents">
           <h3>{t.recent}</h3>
-          {recents.map((r) => (
-            <button key={r} onClick={() => openFolder(r)}>
-              <Icon name="folder" size={18} />
-              <span>{folderName(r)}</span>
-              <small>{r}</small>
-            </button>
-          ))}
+          <div className="recent-list">
+            {recents.map((r) => (
+              <div key={r} className="recent-item">
+                <button className="recent-open" onClick={() => openFolder(r)}>
+                  <Icon name="folder" size={18} />
+                  <span>{folderName(r)}</span>
+                  <small>{r}</small>
+                </button>
+                <button
+                  className="recent-remove"
+                  aria-label={t.removeRecent}
+                  {...tipProps(t.removeRecent)}
+                  onClick={() => removeRecent(r)}
+                >
+                  <Icon name="x" size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
         </section>
       )}
 

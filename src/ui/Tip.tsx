@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { keyCaps } from "../lib/shortcuts";
 
 /** Hovering this long over a control shows its tooltip. */
-const TIP_DELAY_MS = 350;
+const TIP_DELAY_MS = 280;
 /** Gap between a control and its tooltip, and the least distance from the window's edge. */
 const TIP_GAP = 8;
 

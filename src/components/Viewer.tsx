@@ -73,8 +73,19 @@ function InfoPanel({ item, meta, docked, crop, tags, histogram, onSaveLook, onRe
   // Only worth a mention when the sensor is not full frame.
   const equivalent = x?.focal35 && x.focal && Math.abs(x.focal35 - x.focal) > 1 ? t.equiv(x.focal35) : "";
   const shooting = [t.programs[x?.program ?? 0], t.meterings[x?.metering ?? 0], x?.flash ? t.flashFired : ""].filter(Boolean).join("  ·  ");
+  const copyText = (text: string) => {
+    if (!text) return;
+    navigator.clipboard?.writeText(text).then(() => useStore.getState().notify("copiedValue")).catch(() => {});
+  };
+  const fileLabel = [...item.paths, ...(item.live ? [item.live] : [])].map((p) => p.split(/[\\/]/).pop()).join("  +  ");
+  const exposureText = meta ? [exposureLine(meta), equivalent].filter(Boolean).join("  ·  ") : "";
   const rows: [string, React.ReactNode][] = [
-    [t.file, [...item.paths, ...(item.live ? [item.live] : [])].map((p) => p.split(/[\\/]/).pop()).join("  +  ")],
+    [
+      t.file,
+      <button className="copyable" {...tipProps(t.copyValue)} onClick={() => copyText(fileLabel)}>
+        {fileLabel}
+      </button>,
+    ],
     [
       t.tags,
       tags.length > 0 && (
@@ -90,7 +101,14 @@ function InfoPanel({ item, meta, docked, crop, tags, histogram, onSaveLook, onRe
     ],
     [t.camera, camera],
     [t.lens, x?.lens],
-    [t.exposure, meta ? [exposureLine(meta), equivalent].filter(Boolean).join("  ·  ") : ""],
+    [
+      t.exposure,
+      exposureText && (
+        <button className="copyable tabular" {...tipProps(t.copyValue)} onClick={() => copyText(exposureText)}>
+          {exposureText}
+        </button>
+      ),
+    ],
     [t.shooting, shooting],
     [t.whiteBalance, x?.manual_wb == null ? "" : x.manual_wb ? t.wbManual : t.wbAuto],
     [t.hdr, meta?.hdr && t.hdrKinds[meta.hdr]],
@@ -1331,7 +1349,11 @@ export function Viewer() {
         </div>
         <div className="viewer-bar-end">
           {zoom.percent > 0 && (
-            <button className="zoom-pill" onClick={() => panes[active].current?.toggleActual()} {...tipProps(t.actions.zoom, [keys.zoom])}>
+            <button
+              className={`zoom-pill ${!zoom.fit ? "zoomed" : ""}`}
+              onClick={() => panes[active].current?.toggleActual()}
+              {...tipProps(`${t.actions.zoom} · ${zoom.fit ? t.zoomToggleActual : t.zoomToggleFit}`, [keys.zoom])}
+            >
               {zoom.percent}%
             </button>
           )}

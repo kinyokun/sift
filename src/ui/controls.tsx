@@ -135,24 +135,32 @@ export function NumberSlider(props: {
 }
 export function Stars(props: { value: number; onChange?: (value: number) => void; size?: number; tips?: { label: string; key: string }[] }) {
   const size = props.size ?? 18;
+  const [hovered, setHovered] = useState(0);
+  const interactive = !!props.onChange;
   return (
-    <div className="stars" role="radiogroup">
-      {[1, 2, 3, 4, 5].map((n) => (
-        <button
-          key={n}
-          className={n <= props.value ? "on" : ""}
-          aria-label={`${n}`}
-          {...(props.tips ? tipProps(props.tips[n - 1].label, [props.tips[n - 1].key]) : {})}
-          aria-checked={n === props.value}
-          role="radio"
-          tabIndex={-1}
-          disabled={!props.onChange}
-          // Tapping the current rating clears it.
-          onClick={() => props.onChange?.(n === props.value ? 0 : n)}
-        >
-          <Icon name="star" size={size} fill={n <= props.value} />
-        </button>
-      ))}
+    <div className="stars" role="radiogroup" onPointerLeave={() => setHovered(0)}>
+      {[1, 2, 3, 4, 5].map((n) => {
+        const on = n <= props.value;
+        const preview = interactive && hovered > 0 && n <= hovered;
+        const clearing = interactive && hovered > 0 && hovered === props.value && n <= props.value;
+        return (
+          <button
+            key={n}
+            className={`${on ? "on" : ""} ${preview && !on ? "preview" : ""} ${clearing ? "clearing" : ""}`}
+            aria-label={`${n}`}
+            {...(props.tips ? tipProps(props.tips[n - 1].label, [props.tips[n - 1].key]) : {})}
+            aria-checked={n === props.value}
+            role="radio"
+            tabIndex={-1}
+            disabled={!interactive}
+            onPointerEnter={(e) => interactive && e.pointerType !== "touch" && setHovered(n)}
+            // Tapping the current rating clears it.
+            onClick={() => props.onChange?.(n === props.value ? 0 : n)}
+          >
+            <Icon name="star" size={size} fill={on || preview} />
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -217,6 +225,22 @@ export function useInsideWindow(menu: RefObject<HTMLElement | null>, open: boole
 
 export type MenuItem = { label: string; onSelect: () => void; checked?: boolean; icon?: string; danger?: boolean } | "divider";
 
+/** Moves keyboard focus among menu items when ArrowUp / ArrowDown / Home / End are pressed. */
+function stepMenuFocus(container: HTMLElement | null, key: string): boolean {
+  if (!container) return false;
+  const buttons = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')];
+  if (!buttons.length) return false;
+  const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
+  let next = -1;
+  if (key === "ArrowDown") next = i < 0 ? 0 : (i + 1) % buttons.length;
+  else if (key === "ArrowUp") next = i <= 0 ? buttons.length - 1 : i - 1;
+  else if (key === "Home") next = 0;
+  else if (key === "End") next = buttons.length - 1;
+  else return false;
+  buttons[next].focus();
+  return true;
+}
+
 /** A button that opens a small popover menu. */
 export function Menu(props: { button: ReactNode; label: string; items: MenuItem[]; align?: "left" | "right"; up?: boolean; className?: string; keys?: string[] }) {
   const [open, setOpen] = useState(false);
@@ -225,20 +249,26 @@ export function Menu(props: { button: ReactNode; label: string; items: MenuItem[
   useInsideWindow(menu, open);
   useEffect(() => {
     if (!open) return;
-    const close = (e: Event) => {
+    const onEvent = (e: Event) => {
       if (e instanceof KeyboardEvent) {
-        if (e.key !== "Escape") return;
-        // Escape closes only the menu, not the screen underneath, nor full screen.
-        e.stopPropagation();
-        e.preventDefault();
-        setOpen(false);
+        if (e.key === "Escape") {
+          // Escape closes only the menu, not the screen underneath, nor full screen.
+          e.stopPropagation();
+          e.preventDefault();
+          setOpen(false);
+          return;
+        }
+        if (stepMenuFocus(menu.current, e.key)) {
+          e.stopPropagation();
+          e.preventDefault();
+        }
       } else if (!ref.current?.contains(e.target as Node)) setOpen(false);
     };
-    window.addEventListener("pointerdown", close, true);
-    window.addEventListener("keydown", close, true);
+    window.addEventListener("pointerdown", onEvent, true);
+    window.addEventListener("keydown", onEvent, true);
     return () => {
-      window.removeEventListener("pointerdown", close, true);
-      window.removeEventListener("keydown", close, true);
+      window.removeEventListener("pointerdown", onEvent, true);
+      window.removeEventListener("keydown", onEvent, true);
     };
   }, [open]);
   return (
@@ -267,6 +297,73 @@ export function Menu(props: { button: ReactNode; label: string; items: MenuItem[
             ),
           )}
         </div>
+      )}
+    </div>
+  );
+}
+
+/** A menu opened at pointer coordinates (right-click), clamped inside the window. */
+export function ContextMenu(props: { x: number; y: number; items: MenuItem[]; onClose: () => void }) {
+  const menu = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = menu.current;
+    if (!el) return;
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    const left = Math.min(window.innerWidth - w - EDGE, Math.max(EDGE, props.x));
+    const top = Math.min(window.innerHeight - h - EDGE, Math.max(EDGE, props.y));
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+  }, [props.x, props.y, props.items.length]);
+
+  useEffect(() => {
+    const onEvent = (e: Event) => {
+      if (e instanceof KeyboardEvent) {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          e.preventDefault();
+          props.onClose();
+          return;
+        }
+        if (stepMenuFocus(menu.current, e.key)) {
+          e.stopPropagation();
+          e.preventDefault();
+        }
+      } else if (!menu.current?.contains(e.target as Node)) {
+        props.onClose();
+      }
+    };
+    window.addEventListener("pointerdown", onEvent, true);
+    window.addEventListener("keydown", onEvent, true);
+    window.addEventListener("wheel", props.onClose, { capture: true, passive: true });
+    window.addEventListener("blur", props.onClose);
+    return () => {
+      window.removeEventListener("pointerdown", onEvent, true);
+      window.removeEventListener("keydown", onEvent, true);
+      window.removeEventListener("wheel", props.onClose, true);
+      window.removeEventListener("blur", props.onClose);
+    };
+  }, [props.onClose]);
+
+  return (
+    <div ref={menu} className="menu solid context-menu" role="menu" style={{ left: props.x, top: props.y }}>
+      {props.items.map((item, i) =>
+        item === "divider" ? (
+          <hr key={i} />
+        ) : (
+          <button
+            key={i}
+            role="menuitem"
+            className={item.danger ? "danger" : undefined}
+            onClick={() => {
+              props.onClose();
+              item.onSelect();
+            }}
+          >
+            <span className="menu-check">{item.checked ? <Icon name="check" size={15} /> : item.icon ? <Icon name={item.icon} size={16} /> : null}</span>
+            <span className="menu-label">{item.label}</span>
+          </button>
+        ),
       )}
     </div>
   );

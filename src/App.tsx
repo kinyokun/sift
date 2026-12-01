@@ -1,6 +1,7 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Icon } from "./ui/Icon";
 import { Library } from "./components/Library";
 import { Viewer } from "./components/Viewer";
 import { Welcome, openFile } from "./components/Welcome";
@@ -74,6 +75,7 @@ function Toast() {
     notImage: t.notImage(detail ?? ""),
     notFound: t.notFound(detail ?? ""),
     copied: t.imageCopied,
+    copiedValue: t.valueCopied,
     copyFailed: `${t.copyFailed}${detail ? ` · ${detail}` : ""}`,
     slideshow: t.slideshowStarted,
     orderHint: t.orderHint,
@@ -89,11 +91,13 @@ function Toast() {
 }
 
 export function App() {
+  const t = useT();
   const folder = useStore((s) => s.folder);
   const viewer = useStore((s) => s.viewer);
   const sheet = useStore((s) => s.sheet);
   const setSheet = useStore((s) => s.setSheet);
   const lang = useStore((s) => s.settings.lang);
+  const [draggingOver, setDraggingOver] = useState(false);
 
   // The menu bar on macOS is made outside the window.
   useEffect(() => {
@@ -105,6 +109,11 @@ export function App() {
     // A dropped folder opens directly; a dropped photo opens in the viewer, among the rest of its folder.
     const off = getCurrentWebview()
       .onDragDropEvent((e) => {
+        if (e.payload.type === "enter" || e.payload.type === "over") {
+          setDraggingOver(true);
+          return;
+        }
+        setDraggingOver(false);
         if (e.payload.type !== "drop" || !e.payload.paths.length) return;
         useStore.getState().openPath(e.payload.paths[0]);
       })
@@ -172,6 +181,14 @@ export function App() {
       {sheet === "update" && <UpdateSheet onClose={close} />}
       {sheet === "changelog" && <ChangelogSheet onClose={() => setSheet("settings")} />}
       {sheet === "delete" && <DeleteSheet />}
+      {draggingOver && (
+        <div className="drop-overlay" aria-hidden="true">
+          <div className="drop-box solid">
+            <Icon name="folder" size={32} />
+            <strong>{t.dropToOpen}</strong>
+          </div>
+        </div>
+      )}
       <Toast />
       <Tips />
     </>

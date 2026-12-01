@@ -283,6 +283,10 @@ type State = {
   setFilter: (filter: FlagFilter) => void;
   setMinStars: (n: number) => void;
   setHdrOnly: (on: boolean) => void;
+  /** Resets every active grid filter at once. */
+  clearFilters: () => void;
+  /** Removes one folder from the recent list. */
+  removeRecent: (path: string) => void;
   /** Sorts the grid. The first time a folder is put in an order of its own, it starts from the order shown. */
   setSort: (by: SortBy) => void;
   /** Moves grid cells (with every frame of a folded stack) in the order of their own to before the cell at
@@ -1190,6 +1194,16 @@ export const useStore = create<State>((set, get) => {
     setHdrOnly: (hdrOnly) => {
       set({ hdrOnly, selection: [], cursor: null });
       save();
+    },
+    clearFilters: () => {
+      set({ filter: "all", minStars: 0, hdrOnly: false, subfolder: null, tagFilter: [], selection: [], cursor: null });
+      const first = visibleEntries(get())[0];
+      if (first) set({ selection: [first.id], cursor: first.id });
+      save();
+    },
+    removeRecent: (path) => {
+      const recents = get().settings.recents.filter((r) => r !== path);
+      get().setSettings({ recents });
     },
     setSort: (sortBy) => {
       if (sortBy === "custom" && !get().order.length) {

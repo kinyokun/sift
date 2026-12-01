@@ -7,7 +7,7 @@ import { useT } from "../lib/i18n";
 import { actionFor, isTyping, keyOf, ratingOf, tagOf } from "../lib/shortcuts";
 import { useShallow } from "zustand/react/shallow";
 import { flagOf, folderName, framesOf, lookOf, tagsOf, turnOf, UNRATED, useStore, visibleEntries, type Entry, type FlagFilter, type SortBy } from "../lib/store";
-import { IconButton, Menu, Segmented, Stars, tipProps, type MenuItem } from "../ui/controls";
+import { ContextMenu, IconButton, Menu, Segmented, Stars, tipProps, type MenuItem } from "../ui/controls";
 import { Icon } from "../ui/Icon";
 import { useWheelSize } from "../lib/wheelSize";
 import { chooseFolder, importPhotos, openFile } from "./Welcome";
@@ -85,6 +85,8 @@ const Cell = memo(function Cell(props: {
   onPress: (id: string, shown: string, e: React.MouseEvent) => void;
   onCheck: (id: string, e: React.MouseEvent) => void;
   onOpen: (id: string, shown: string, e: React.MouseEvent) => void;
+  /** Desktop: right-click context menu. */
+  onContext?: (id: string, shown: string, e: React.MouseEvent) => void;
   /** Opens or folds the stack. */
   onStack: (key: string) => void;
   /** Touch screens: a long press. */
@@ -145,6 +147,7 @@ const Cell = memo(function Cell(props: {
         props.onPress(id, item.id, e);
       }}
       onDoubleClick={(e) => props.onOpen(id, item.id, e)}
+      onContextMenu={props.onContext ? (e) => props.onContext!(id, item.id, e) : undefined}
       {...touch}
     >
       <div className={`cell-frame ${ready ? "" : "pending"}`} style={frame}>
@@ -316,6 +319,8 @@ export function Library() {
   /** While photos are dragged into a new place: the line shown where they would go, and the cells moved. */
   const [drop, setDrop] = useState<{ left: number; top: number; height: number } | null>(null);
   const [lifted, setLifted] = useState<Set<string> | null>(null);
+  /** Desktop right-click menu on a grid cell. */
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; cellId: string; itemId: string } | null>(null);
   /** Where a range starts, and what was selected before it. */
   const anchor = useRef<{ id: string | null; base: string[] }>({ id: null, base: [] });
   /** Pending "select just this one" after a click inside a selection. */
@@ -488,6 +493,15 @@ export function Library() {
     const st = useStore.getState();
     st.select(st.selection, id);
     st.openViewer(shown);
+  }, []);
+  const onContext = useCallback((id: string, shown: string, e: React.MouseEvent) => {
+    e.preventDefault();
+    const st = useStore.getState();
+    if (!st.selection.includes(id)) {
+      anchor.current = { id, base: [] };
+      st.select([id]);
+    }
+    setCtxMenu({ x: e.clientX, y: e.clientY, cellId: id, itemId: shown });
   }, []);
   const onHold = useCallback((id: string) => {
     setSelecting(true);
@@ -930,6 +944,44 @@ export function Library() {
   const flagAll = (value: number) => chosen.length && act.flag(chosen, value);
   // Like a look from the toolbar, a tag goes on what is selected, or on the photo the keys act on.
   const tagTargets = useMemo(() => frames(s.selection.length ? s.selection : s.cursor ? [s.cursor] : []), [frames, s.selection, s.cursor]);
+  const anyFilter = s.filter !== "all" || s.minStars !== 0 || s.hdrOnly || s.subfolder != null || s.tagFilter.length > 0;
+  const customSort = s.sortBy !== "name" || s.sortDesc;
+
+  const ctxItems: MenuItem[] = useMemo(() => {
+    if (!ctxMenu) return [];
+    const cells = s.selection.includes(ctxMenu.cellId) ? s.selection : [ctxMenu.cellId];
+    const members = frames(cells);
+    const ids = members.map((m) => m.id);
+    const first = members.find((m) => m.id === ctxMenu.itemId) ?? members[0];
+    if (!first) return [];
+    const allPicked = members.every((m) => flagOf(s.flags, m) === 1);
+    const allRejected = members.every((m) => flagOf(s.flags, m) === -1);
+    const anyFlagged = members.some((m) => flagOf(s.flags, m) !== 0);
+    return [
+      { label: t.openPhoto, icon: "photo", onSelect: () => act.openViewer(first.id) },
+      ...(ids.length > 1 && ids.length <= MAX_PANES ? [{ label: t.compareSelected, icon: "compare", onSelect: () => act.openViewer(ids[0], ids) } as MenuItem] : []),
+      "divider",
+      { label: t.pick, icon: "check", checked: allPicked, onSelect: () => act.flag(ids, allPicked ? 0 : 1) },
+      { label: t.reject, icon: "x", checked: allRejected, onSelect: () => act.flag(ids, allRejected ? 0 : -1) },
+      ...(anyFlagged ? [{ label: t.actions.unflag, icon: "flagOff", onSelect: () => act.flag(ids, 0) } as MenuItem] : []),
+      "divider",
+      { label: t.actions.rotateRight, icon: "rotate", onSelect: () => act.turn(ids, 1) },
+      {
+        label: t.copyImage,
+        icon: "copy",
+        onSelect: () =>
+          void api
+            .copyImage(first.id, turnOf(s.turns, first))
+            .then(() => act.notify("copied"))
+            .catch((why) => act.notify(`copyFailed:${why}`)),
+      },
+      { label: t.revealIn(s.info?.platform), icon: "folder", onSelect: () => void revealItemInDir(first.id).catch((why) => act.notify(String(why))) },
+      { label: t.actions.editor, icon: "openIn", onSelect: () => void editIn(members) },
+      { label: ids.length > 1 ? t.exportSelected : t.export, icon: "export", onSelect: () => act.setSheet("export") },
+      "divider",
+      { label: t.delete, icon: "trash", danger: true, onSelect: () => act.deletePhotos(ids) },
+    ];
+  }, [ctxMenu, s.selection, s.flags, s.turns, s.info?.platform, frames, t]);
 
   return (
     <div className="library">
@@ -938,7 +990,11 @@ export function Library() {
           <IconButton icon="back" label={t.back} onClick={act.closeFolder} />
           <div className="toolbar-title" data-tauri-drag-region>
             <strong>{here}</strong>
-            <span>{s.loading ? readingNote : `${s.subfolder ? `${s.subfolder} · ` : ""}${t.photos(photoCount)}`}</span>
+            <span>
+              {s.loading
+                ? readingNote
+                : `${s.subfolder ? `${s.subfolder} · ` : ""}${t.photos(photoCount)}${anyFilter && photoCount !== s.items.length ? ` / ${s.items.length}` : ""}`}
+            </span>
           </div>
           {s.deep && folders.length > 1 && <Menu label={t.subfolderPick} align="left" items={folderItems} button={<Icon name="tree" />} className={s.subfolder != null ? "on" : ""} />}
         </div>
@@ -963,7 +1019,7 @@ export function Library() {
             className={`${filtering ? "on" : ""} ${s.hdrOnly ? "wide" : ""}`}
             button={<><Icon name="star" fill={filtering} />{s.minStars !== 0 && <b>{s.minStars === UNRATED ? 0 : s.minStars}</b>}{s.hdrOnly && <b>HDR</b>}</>}
           />
-          <Menu label={t.sort} items={viewItems} button={<Icon name="sort" />} />
+          <Menu label={t.sort} items={viewItems} className={customSort ? "on" : ""} button={<Icon name="sort" />} />
           <i className="toolbar-sep" />
           <Menu label={t.lookApply} items={lookItems} button={<Icon name="look" />} />
           <TagMenu ref={tagMenu} label={t.tagApply} targets={tagTargets} />
@@ -1026,6 +1082,7 @@ export function Library() {
                 onPress={onPress}
                 onCheck={onCheck}
                 onOpen={onOpen}
+                onContext={mobile ? undefined : onContext}
                 onStack={onStack}
                 onHold={mobile ? onHold : undefined}
               />
@@ -1044,9 +1101,16 @@ export function Library() {
           <div className="empty">
             <Icon name="folder" size={44} />
             <p>{s.items.length ? t.emptyFilter : t.emptyFolder}</p>
+            {s.items.length > 0 && anyFilter && (
+              <button className="button" onClick={act.clearFilters}>
+                {t.resetFilters}
+              </button>
+            )}
           </div>
         )}
       </div>
+
+      {ctxMenu && !s.viewing && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxItems} onClose={() => setCtxMenu(null)} />}
 
       {bar && (
         <div className="selection-bar glass" role="toolbar" aria-label={t.selectedCount(chosen.length)}>
