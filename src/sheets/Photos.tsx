@@ -1,5 +1,4 @@
 import { listen } from "@tauri-apps/api/event";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, type AppleAlbum } from "../lib/api";
 import { useT } from "../lib/i18n";
@@ -88,7 +87,7 @@ export function ApplePhotosSheet({ onClose }: { onClose: () => void }) {
   };
 
   const openPrivacy = () => {
-    openUrl("x-apple.systempreferences:com.apple.preference.security?Privacy_Photos").catch(() => {});
+    api.applePhotosOpenSettings().catch((e) => useStore.getState().notify(String(e)));
   };
 
   const limitOptions = LIMITS.map((n) => ({

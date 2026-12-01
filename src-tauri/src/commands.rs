@@ -1575,6 +1575,19 @@ pub async fn apple_photos_open(app: AppHandle, album_id: String, album_title: St
     .await
 }
 
+/// Opens macOS System Settings directly to Privacy & Security -> Photos.
+#[tauri::command]
+pub fn apple_photos_open_settings() -> CmdResult<()> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Photos")
+            .spawn()
+            .map_err(err)?;
+    }
+    Ok(())
+}
+
 /// Copies files chosen in the system picker into a new album of the mobile library.
 #[tauri::command]
 pub async fn import_files(app: AppHandle, sources: Vec<String>, album: String) -> CmdResult<String> {

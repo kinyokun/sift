@@ -345,6 +345,7 @@ export const api = {
   saveToPhotos: (items: Item[]) => invoke<number>("save_to_photos", { items: items.map((it) => ({ still: it.id, movie: it.live ?? null })) }),
   applePhotosAlbums: () => invoke<AppleAlbum[]>("apple_photos_albums"),
   applePhotosOpen: (albumId: string, albumTitle: string, limit: number) => invoke<string>("apple_photos_open", { albumId, albumTitle, limit }),
+  applePhotosOpenSettings: () => invoke<void>("apple_photos_open_settings"),
   transferStart: (folder: string, files: string[]) => invoke<TransferInfo>("transfer_start", { folder, files }),
   transferStop: () => invoke<void>("transfer_stop"),
   /** Looks for a newer release; resolves to `null` when this is the newest. */

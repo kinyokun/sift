@@ -150,6 +150,7 @@ pub fn run() {
             commands::save_to_photos,
             commands::apple_photos_albums,
             commands::apple_photos_open,
+            commands::apple_photos_open_settings,
             update::update_check,
             update::update_download,
             update::update_install,

@@ -5,5 +5,8 @@
 	<!-- The optional Nikon SDK helper loads Nikon's own libraries, which are signed by Nikon, not by us. -->
 	<key>com.apple.security.cs.disable-library-validation</key>
 	<true/>
+	<!-- Required under Hardened Runtime so PhotoKit can prompt for and read Apple Photos. -->
+	<key>com.apple.security.personal-information.photos-library</key>
+	<true/>
 </dict>
 </plist>
