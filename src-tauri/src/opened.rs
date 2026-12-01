@@ -50,8 +50,14 @@ pub struct Target {
     pub file: Option<String>,
 }
 
-/// Errors are toast codes the window words: `notImage:<name>`, `notFound:<path>`.
+/// Errors are toast codes the window words: `notImage:<name>`, `notFound:<path>`, `photosLibrary`.
 pub fn target_of(path: &Path) -> Result<Target, String> {
+    if path
+        .components()
+        .any(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase().ends_with(".photoslibrary"))
+    {
+        return Err("photosLibrary".into());
+    }
     if path.is_dir() {
         return Ok(Target { folder: path.to_string_lossy().into_owned(), file: None });
     }

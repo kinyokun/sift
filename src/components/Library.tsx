@@ -974,6 +974,7 @@ export function Library() {
   const moreItems: MenuItem[] = [
     { label: mobile ? t.importPhotos : t.openFolder, icon: mobile ? "plus" : "folder", onSelect: switchFolder },
     ...(mobile ? [] : [{ label: t.openFile, icon: "photo", onSelect: () => void openFile(t.photoFiles) } as MenuItem]),
+    ...(s.info?.apple_photos ? [{ label: `${t.applePhotosOpen}…`, icon: "allPhotos", onSelect: () => act.setSheet("photos") } as MenuItem] : []),
     ...(mobile ? [{ label: t.selectPhotos, icon: "check", onSelect: () => setSelecting(true) } as MenuItem] : []),
     { label: t.refresh, icon: "refresh", onSelect: () => void act.refresh(true) },
     "divider",

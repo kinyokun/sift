@@ -12,6 +12,7 @@ import { folderName, useStore } from "./lib/store";
 import { DeleteSheet } from "./sheets/Delete";
 import { ExportSheet, FindRawSheet, RenameSheet, TransferSheet } from "./sheets/Export";
 import { KeysOverlay } from "./sheets/Keys";
+import { ApplePhotosSheet } from "./sheets/Photos";
 import { HelpSheet, SettingsSheet } from "./sheets/Settings";
 import { ChangelogSheet, UpdateSheet } from "./sheets/Update";
 import { Tips } from "./ui/Tip";
@@ -55,6 +56,7 @@ function Toast() {
     subfoldersShown: t.subfoldersShown(Number(detail) || 0),
     notImage: t.notImage(detail ?? ""),
     notFound: t.notFound(detail ?? ""),
+    photosLibrary: t.photosLibraryNotice,
     copied: t.imageCopied,
     copiedValue: t.valueCopied,
     copyFailed: `${t.copyFailed}${detail ? ` · ${detail}` : ""}`,
@@ -169,6 +171,7 @@ export function App() {
       {sheet === "update" && <UpdateSheet onClose={close} />}
       {sheet === "changelog" && <ChangelogSheet onClose={() => setSheet("settings")} />}
       {sheet === "delete" && <DeleteSheet />}
+      {sheet === "photos" && <ApplePhotosSheet onClose={close} />}
       {draggingOver && (
         <div className="drop-overlay" aria-hidden="true">
           <div className="drop-box solid">

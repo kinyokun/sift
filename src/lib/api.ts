@@ -86,6 +86,8 @@ export type AppInfo = {
   live_photo?: boolean;
   /** Photos can be saved to the system photo library, Live Photos as Live Photos (iOS). */
   save_to_photos?: boolean;
+  /** Apple Photos albums can be browsed and opened via PhotoKit (macOS). */
+  apple_photos?: boolean;
   /** This build updates itself (official macOS and Windows builds). */
   updater?: boolean;
   /** Deleted photos go into the system's trash (macOS and Windows); elsewhere they are deleted for good. */
@@ -112,6 +114,7 @@ export type Progress = { done: number; total: number; name: string };
 /** `kind` is "face" for a person, otherwise the animal ("cat", "bird", ...). */
 export type EyeTarget = { x: number; y: number; face: [number, number, number, number]; kind: string };
 export type Album = { path: string; name: string; count: number; cover: string | null };
+export type AppleAlbum = { id: string; title: string; count: number; kind: "all" | "smart" | "album" };
 export type TransferInfo = { url: string; pin: string; qr: string; count: number; inbox: string };
 
 export type FrameStyle = "bar" | "border" | "glass";
@@ -340,6 +343,8 @@ export const api = {
   importFiles: (sources: string[], album: string) => invoke<string>("import_files", { sources, album }),
   /** Saves photos to the system photo library, a Live Photo's movie with its still; rejects with "denied" when not allowed. */
   saveToPhotos: (items: Item[]) => invoke<number>("save_to_photos", { items: items.map((it) => ({ still: it.id, movie: it.live ?? null })) }),
+  applePhotosAlbums: () => invoke<AppleAlbum[]>("apple_photos_albums"),
+  applePhotosOpen: (albumId: string, albumTitle: string, limit: number) => invoke<string>("apple_photos_open", { albumId, albumTitle, limit }),
   transferStart: (folder: string, files: string[]) => invoke<TransferInfo>("transfer_start", { folder, files }),
   transferStop: () => invoke<void>("transfer_stop"),
   /** Looks for a newer release; resolves to `null` when this is the newest. */

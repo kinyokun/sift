@@ -28,7 +28,7 @@ export type FlagFilter = "all" | "picked" | "unflagged" | "rejected";
 export const UNRATED = -1;
 /** "custom": the order the photos were dragged into in the grid (`State.order`). */
 export type SortBy = "name" | "time" | "rating" | "size" | "custom";
-export type SheetName = "export" | "rename" | "findraw" | "transfer" | "settings" | "help" | "keys" | "update" | "changelog" | "delete";
+export type SheetName = "export" | "rename" | "findraw" | "transfer" | "settings" | "help" | "keys" | "update" | "changelog" | "delete" | "photos";
 export type SettingsTab = "general" | "keys" | "looks" | "about";
 
 /** What the delete sheet asks about: photos by id. `forGood`: they would not go into a trash. `why`: the
@@ -1168,7 +1168,13 @@ export const useStore = create<State>((set, get) => {
         const { folder, file } = await api.openTarget(path);
         await get().openFolder(folder, file ?? undefined);
       } catch (e) {
-        get().notify(String(e));
+        const msg = String(e);
+        if (msg.includes("photosLibrary") && get().info?.apple_photos) {
+          get().setSheet("photos");
+          get().notify("photosLibrary");
+          return;
+        }
+        get().notify(msg);
       }
     },
 

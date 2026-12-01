@@ -1395,6 +1395,8 @@ pub struct AppInfo {
     live_photo: bool,
     /// Whether photos can be saved to the system photo library (iOS).
     save_to_photos: bool,
+    /// Whether Apple Photos albums can be browsed and opened via PhotoKit (macOS).
+    apple_photos: bool,
     /// Whether this build updates itself (official desktop builds).
     updater: bool,
     /// Whether deleted photos go into the system's trash; without one they are deleted for good.
@@ -1436,6 +1438,7 @@ pub async fn app_info(app: AppHandle) -> CmdResult<AppInfo> {
             nikon_sdk: state.nikon().is_some(),
             live_photo: cfg!(desktop) && sift_core::live::EXPORT,
             save_to_photos: crate::photos::SUPPORTED,
+            apple_photos: crate::photos::BROWSE_SUPPORTED,
             updater: crate::update::ENABLED,
             trash: cfg!(desktop) && remove::TRASH,
         })
@@ -1512,11 +1515,62 @@ pub async fn save_to_photos(app: AppHandle, items: Vec<ToPhotos>) -> CmdResult<u
             emit(Progress { done, total, name: still.file_name().unwrap_or_default().to_string_lossy().into_owned() });
             crate::photos::save(&still, movie.as_deref()).map_err(|e| match e {
                 crate::photos::Failure::Denied => "denied".to_string(),
+                crate::photos::Failure::Cancelled => "cancelled".to_string(),
                 crate::photos::Failure::Other(message) => message,
             })?;
         }
         emit(Progress { done: total, total, name: String::new() });
         Ok(total)
+    })
+    .await
+}
+
+/// Lists albums in the macOS system Photos library via PhotoKit.
+/// Triggers the native macOS permission dialog the first time it is called.
+#[tauri::command]
+pub async fn apple_photos_albums() -> CmdResult<Vec<crate::photos::AppleAlbum>> {
+    blocking(|| {
+        crate::photos::list_albums().map_err(|e| match e {
+            crate::photos::Failure::Denied => "denied".to_string(),
+            crate::photos::Failure::Cancelled => "cancelled".to_string(),
+            crate::photos::Failure::Other(msg) => msg,
+        })
+    })
+    .await
+}
+
+/// Exports original image assets (still + RAW counterpart + Live Photo movie) from a
+/// macOS Photos album into a workspace directory inside Sift's cache and returns its path.
+#[tauri::command]
+pub async fn apple_photos_open(app: AppHandle, album_id: String, album_title: String, limit: usize) -> CmdResult<String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let clean_title: String = album_title
+            .chars()
+            .filter(|c| !matches!(c, '/' | '\\' | ':' | '\0'))
+            .collect();
+        let folder_name = if clean_title.trim().is_empty() {
+            "Apple Photos".to_string()
+        } else {
+            clean_title.trim().to_string()
+        };
+        let dir = state.cache_dir.join("apple-photos").join(&folder_name);
+        fs::create_dir_all(&dir).map_err(err)?;
+
+        state.cancel.store(false, AtomicOrdering::Relaxed);
+        let mut emit = progress(&app);
+        crate::photos::export_album(&album_id, &dir, limit, |done, total| {
+            emit(Progress { done, total, name: folder_name.clone() });
+            !state.cancel.load(AtomicOrdering::Relaxed)
+        })
+        .map_err(|e| match e {
+            crate::photos::Failure::Denied => "denied".to_string(),
+            crate::photos::Failure::Cancelled => "cancelled".to_string(),
+            crate::photos::Failure::Other(msg) => msg,
+        })?;
+
+        state.allow(&dir);
+        Ok(dir.to_string_lossy().into_owned())
     })
     .await
 }

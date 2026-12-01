@@ -8,5 +8,9 @@
 		<string>zh-Hans</string>
 		<string>zh-Hant</string>
 	</array>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Sift needs access to your Photos library to browse albums and open photos for culling.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Sift needs permission to save photos to your Photos library.</string>
 </dict>
 </plist>

@@ -75,6 +75,7 @@ export function Welcome() {
   const [albums, setAlbums] = useState<Album[]>([]);
   const [busy, setBusy] = useState(false);
   const mobile = !!info?.mobile;
+  const applePhotos = !!info?.apple_photos;
   const hasRecents = !mobile && recents.length > 0;
 
   useEffect(() => {
@@ -114,6 +115,12 @@ export function Welcome() {
               <button className="button large" onClick={() => openFile(t.photoFiles)}>
                 <Icon name="photo" size={17} />
                 {t.openFile}
+              </button>
+            )}
+            {applePhotos && (
+              <button className="button large" onClick={() => setSheet("photos")}>
+                <Icon name="allPhotos" size={17} />
+                {t.applePhotosOpen}
               </button>
             )}
           </div>
