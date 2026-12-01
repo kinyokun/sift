@@ -44,6 +44,12 @@ const PATHS: Record<string, string> = {
   rename: "M4 20h4L18.500 9.500a2.100 2.100 0 0 0-3-3L5 17v3zM13.500 8.500l2 2",
   undo: "M9 13.500L4.500 9 9 4.500M4.500 9H15a5 5 0 0 1 0 10h-4",
   star: "M12 3.600l2.600 5.300 5.800.800-4.200 4.100 1 5.800L12 16.900l-5.200 2.700 1-5.800-4.200-4.100 5.800-.800z",
+  sidebar: "M4 5.5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM9.5 3.5v17",
+  search: "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM20.5 20.5l-4.2-4.2",
+  filmstrip: "M3.5 5.5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2zM3.5 14.5h17M8.5 14.5v6M15.5 14.5v6",
+  allPhotos: "M4 4.5h6.5v6.5H4zM13.5 4.5H20v6.5h-6.5zM4 13.5h6.5V20H4zM13.5 13.5H20V20h-6.5z",
+  sliders: "M4 7h9M17 7h3M13 5v4M4 17h4M12 17h8M8 15v4",
+  chevronRight: "M9 6l6 6-6 6",
 };
 
 type Props = { name: keyof typeof PATHS | string; size?: number; fill?: boolean; className?: string };

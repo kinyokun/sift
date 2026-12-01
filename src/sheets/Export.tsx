@@ -313,6 +313,11 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
           </>
         ) : (
           <>
+            {!report && ready && (
+              <span className="export-summary">
+                {t.exportSummary(kept.length, mode === "frame" ? t.modeFrame : kind === "raw" ? t.kindRaw : kind === "jpeg" ? t.kindJpeg : t.modeCopy)}
+              </span>
+            )}
             <span className="spacer" />
             <button onClick={onClose}>{report ? t.done : t.cancel}</button>
             {!report && (

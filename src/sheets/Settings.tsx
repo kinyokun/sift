@@ -7,6 +7,7 @@ import { useT } from "../lib/i18n";
 import { ACTIONS, DEFAULT_KEYS, comboOf, keyCaps, type Action } from "../lib/shortcuts";
 import { useStore, wheelModeOf, type Settings, type WheelMode } from "../lib/store";
 import { Row, Segmented, Sheet, Toggle } from "../ui/controls";
+import { Icon } from "../ui/Icon";
 import { GROUPS, type Group } from "./Keys";
 import { UpdateSettings } from "./Update";
 
@@ -48,6 +49,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
   const setSettings = useStore((s) => s.setSettings);
   const [tab, setTab] = useState<Tab>("general");
   const [capturing, setCapturing] = useState<Action | null>(null);
+  const [keyQuery, setKeyQuery] = useState("");
   const [cacheBytes, setCacheBytes] = useState(info?.cache_bytes ?? 0);
   const mobile = !!info?.mobile;
   const library = useStore((s) => s.library);
@@ -81,18 +83,54 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
 
   const wheel = wheelModeOf(settings, info?.platform);
   const reload = () => useStore.getState().reload();
-  const tabs: { value: Tab; label: string }[] = [
-    { value: "general", label: t.general },
-    ...(mobile ? [] : [{ value: "keys" as const, label: t.shortcuts }]),
-    { value: "looks", label: t.looks },
-    { value: "about", label: t.about },
+  const tabs: { value: Tab; label: string; icon: string }[] = [
+    { value: "general", label: t.general, icon: "gear" },
+    ...(mobile ? [] : [{ value: "keys" as const, label: t.shortcuts, icon: "keyboard" }]),
+    { value: "looks", label: t.looks, icon: "look" },
+    { value: "about", label: t.about, icon: "info" },
   ];
+
+  const q = keyQuery.trim().toLowerCase();
+  const filteredGroups = (Object.keys(GROUPS) as Group[])
+    .map((g) => ({
+      g,
+      actions: GROUPS[g].filter((a) => {
+        if (!q) return true;
+        const label = t.actions[a].toLowerCase();
+        const binding = (settings.keys[a] || "").toLowerCase();
+        return label.includes(q) || binding.includes(q);
+      }),
+    }))
+    .filter((entry) => entry.actions.length > 0);
+
+  const sidebarNav = !mobile ? (
+    <nav className="settings-nav" role="tablist" aria-orientation="vertical">
+      {tabs.map((item) => (
+        <button
+          key={item.value}
+          role="tab"
+          aria-selected={tab === item.value}
+          className={`settings-nav-item ${tab === item.value ? "on" : ""}`}
+          onClick={() => (setCapturing(null), setTab(item.value))}
+        >
+          <span className="settings-nav-icon">
+            <Icon name={item.icon} size={15} />
+          </span>
+          <span>{item.label}</span>
+        </button>
+      ))}
+    </nav>
+  ) : undefined;
+
+  const activeTabLabel = tabs.find((item) => item.value === tab)?.label ?? "";
 
   return (
     <Sheet
       title={t.settings}
+      sectionTitle={activeTabLabel}
       onClose={capturing ? () => setCapturing(null) : onClose}
-      tabs={<Segmented value={tab} options={tabs} onChange={(next) => (setCapturing(null), setTab(next))} />}
+      sidebar={sidebarNav}
+      tabs={mobile ? <Segmented value={tab} options={tabs} onChange={(next) => (setCapturing(null), setTab(next))} /> : undefined}
     >
       {tab === "general" && (
         <div className="form">
@@ -192,21 +230,47 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
 
       {tab === "keys" && (
         <div className="form">
-          <div className="group">
-            <Row label={t.shortcutList} onClick={() => useStore.getState().setSheet("keys")}>
-              <Binding value={settings.keys.help} />
-            </Row>
-            <Row label={<span className="dim">{t.shortcutsHint}</span>}>
-              <button className="link" onClick={() => setSettings({ keys: { ...DEFAULT_KEYS } })}>
-                {t.resetShortcuts}
+          <div className="keys-search-bar">
+            <Icon name="search" size={14} />
+            <input
+              type="text"
+              value={keyQuery}
+              placeholder={t.searchShortcuts}
+              aria-label={t.searchShortcuts}
+              spellCheck={false}
+              data-own-escape={keyQuery ? "" : undefined}
+              onChange={(e) => setKeyQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && keyQuery) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setKeyQuery("");
+                }
+              }}
+            />
+            {keyQuery && (
+              <button className="lib-search-clear" aria-label={t.clearSearch} onClick={() => setKeyQuery("")}>
+                <Icon name="x" size={12} />
               </button>
-            </Row>
+            )}
           </div>
-          {(Object.keys(GROUPS) as Group[]).map((g) => (
+          {!q && (
+            <div className="group">
+              <Row label={t.shortcutList} onClick={() => useStore.getState().setSheet("keys")}>
+                <Binding value={settings.keys.help} />
+              </Row>
+              <Row label={<span className="dim">{t.shortcutsHint}</span>}>
+                <button className="link" onClick={() => setSettings({ keys: { ...DEFAULT_KEYS } })}>
+                  {t.resetShortcuts}
+                </button>
+              </Row>
+            </div>
+          )}
+          {filteredGroups.map(({ g, actions }) => (
             <Fragment key={g}>
               <h4>{t.keyGroups[g]}</h4>
               <div className="group keys">
-                {GROUPS[g].map((a) => (
+                {actions.map((a) => (
                   <Row key={a} label={t.actions[a]} onClick={() => setCapturing(a)}>
                     {capturing === a ? <span className="capturing">{t.pressKey}</span> : <Binding value={settings.keys[a]} />}
                   </Row>
@@ -214,6 +278,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
               </div>
             </Fragment>
           ))}
+          {filteredGroups.length === 0 && <p className="note center">{t.noMatchingShortcuts}</p>}
         </div>
       )}
 

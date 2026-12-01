@@ -223,7 +223,10 @@ export function useInsideWindow(menu: RefObject<HTMLElement | null>, open: boole
   }, [menu, open]);
 }
 
-export type MenuItem = { label: string; onSelect: () => void; checked?: boolean; icon?: string; danger?: boolean } | "divider";
+export type MenuItem =
+  | { label: string; onSelect: () => void; checked?: boolean; icon?: string; danger?: boolean; hint?: string }
+  | { section: string }
+  | "divider";
 
 /** Moves keyboard focus among menu items when ArrowUp / ArrowDown / Home / End are pressed. */
 function stepMenuFocus(container: HTMLElement | null, key: string): boolean {
@@ -281,6 +284,10 @@ export function Menu(props: { button: ReactNode; label: string; items: MenuItem[
           {props.items.map((item, i) =>
             item === "divider" ? (
               <hr key={i} />
+            ) : "section" in item ? (
+              <div key={i} className="menu-section">
+                {item.section}
+              </div>
             ) : (
               <button
                 key={i}
@@ -291,8 +298,9 @@ export function Menu(props: { button: ReactNode; label: string; items: MenuItem[
                   item.onSelect();
                 }}
               >
-                <span className="menu-check">{item.checked ? <Icon name="check" size={15} /> : item.icon ? <Icon name={item.icon} size={16} /> : null}</span>
+                <span className="menu-check">{item.checked ? <Icon name="check" size={14} /> : item.icon ? <Icon name={item.icon} size={15} /> : null}</span>
                 <span className="menu-label">{item.label}</span>
+                {item.hint && <span className="menu-hint">{item.hint}</span>}
               </button>
             ),
           )}
@@ -350,6 +358,10 @@ export function ContextMenu(props: { x: number; y: number; items: MenuItem[]; on
       {props.items.map((item, i) =>
         item === "divider" ? (
           <hr key={i} />
+        ) : "section" in item ? (
+          <div key={i} className="menu-section">
+            {item.section}
+          </div>
         ) : (
           <button
             key={i}
@@ -360,8 +372,9 @@ export function ContextMenu(props: { x: number; y: number; items: MenuItem[]; on
               item.onSelect();
             }}
           >
-            <span className="menu-check">{item.checked ? <Icon name="check" size={15} /> : item.icon ? <Icon name={item.icon} size={16} /> : null}</span>
+            <span className="menu-check">{item.checked ? <Icon name="check" size={14} /> : item.icon ? <Icon name={item.icon} size={15} /> : null}</span>
             <span className="menu-label">{item.label}</span>
+            {item.hint && <span className="menu-hint">{item.hint}</span>}
           </button>
         ),
       )}
@@ -370,7 +383,7 @@ export function ContextMenu(props: { x: number; y: number; items: MenuItem[]; on
 }
 
 /** Without `onClose` the sheet stays until whatever it shows has finished. `tabs` stay put above what scrolls. */
-export function Sheet(props: { title: string; onClose?: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; tabs?: ReactNode }) {
+export function Sheet(props: { title: string; sectionTitle?: string; onClose?: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; tabs?: ReactNode; sidebar?: ReactNode }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // A field that puts back what was typed on Escape gets it first.
@@ -386,18 +399,41 @@ export function Sheet(props: { title: string; onClose?: () => void; children: Re
   }, [props.onClose]);
   return (
     <div className="sheet-backdrop" onPointerDown={(e) => e.target === e.currentTarget && props.onClose?.()}>
-      <section className={`sheet solid ${props.wide ? "wide" : ""} ${props.tabs ? "tabbed" : ""}`} role="dialog" aria-modal="true" aria-label={props.title}>
-        <header>
-          <h2>{props.title}</h2>
-          {props.onClose && (
-            <button className="sheet-close" aria-label="Close" onClick={props.onClose}>
-              <Icon name="x" size={15} />
-            </button>
-          )}
-        </header>
-        {props.tabs && <div className="sheet-tabs">{props.tabs}</div>}
-        <div className="sheet-body">{props.children}</div>
-        {props.footer && <footer>{props.footer}</footer>}
+      <section className={`sheet solid ${props.wide ? "wide" : ""} ${props.tabs ? "tabbed" : ""} ${props.sidebar ? "with-sidebar" : ""}`} role="dialog" aria-modal="true" aria-label={props.title}>
+        {props.sidebar ? (
+          <div className="sheet-split">
+            <aside className="sheet-sidebar">
+              <h2>{props.title}</h2>
+              {props.sidebar}
+            </aside>
+            <div className="sheet-content">
+              <div className="sheet-content-head">
+                <h3>{props.sectionTitle ?? ""}</h3>
+                {props.onClose && (
+                  <button className="sheet-close" aria-label="Close" onClick={props.onClose}>
+                    <Icon name="x" size={14} />
+                  </button>
+                )}
+              </div>
+              <div className="sheet-body">{props.children}</div>
+              {props.footer && <footer>{props.footer}</footer>}
+            </div>
+          </div>
+        ) : (
+          <>
+            <header>
+              <h2>{props.title}</h2>
+              {props.onClose && (
+                <button className="sheet-close" aria-label="Close" onClick={props.onClose}>
+                  <Icon name="x" size={14} />
+                </button>
+              )}
+            </header>
+            {props.tabs && <div className="sheet-tabs">{props.tabs}</div>}
+            <div className="sheet-body">{props.children}</div>
+            {props.footer && <footer>{props.footer}</footer>}
+          </>
+        )}
       </section>
     </div>
   );

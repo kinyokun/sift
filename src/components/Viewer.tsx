@@ -16,6 +16,7 @@ import { Histogram } from "./Histogram";
 import { LookWall } from "./LookWall";
 import { LiveEditor, LiveMovie, LivePreview, MIN_LIVE_FRAMES, type LiveDraft } from "./Live";
 import { StackStrip } from "./StackStrip";
+import { Filmstrip } from "./Filmstrip";
 import { ComparePicker, MAX_PANES, SLOT_BAR, SlotBar, paneGrid } from "./Compare";
 import { Pane, fullUrlOf, lookSource, screenUrlOf, wheelNotch, type Nudge, type PaneHandle, type PaneStatus } from "./Pane";
 import { TagDot, TagMenu, tagsOn, type TagMenuHandle } from "./Tags";
@@ -79,36 +80,14 @@ function InfoPanel({ item, meta, docked, crop, tags, histogram, onSaveLook, onRe
   };
   const fileLabel = [...item.paths, ...(item.live ? [item.live] : [])].map((p) => p.split(/[\\/]/).pop()).join("  +  ");
   const exposureText = meta ? [exposureLine(meta), equivalent].filter(Boolean).join("  ·  ") : "";
-  const rows: [string, React.ReactNode][] = [
-    [
-      t.file,
-      <button className="copyable" {...tipProps(t.copyValue)} onClick={() => copyText(fileLabel)}>
-        {fileLabel}
-      </button>,
-    ],
-    [
-      t.tags,
-      tags.length > 0 && (
-        <span className="info-tags">
-          {tags.map((tag) => (
-            <span key={tag.id}>
-              <TagDot color={tag.color} />
-              {tag.name}
-            </span>
-          ))}
-        </span>
-      ),
-    ],
+  const hasExposureGrid = !!(x?.focal || x?.aperture || x?.shutter || x?.iso);
+  const biasText = x?.bias ? `${x.bias > 0 ? "+" : ""}${Number(x.bias.toFixed(1))} EV` : "";
+  const dimText = x?.width && x.height ? `${x.width} × ${x.height}` : meta && !meta.raw && meta.preview_width ? `${meta.preview_width} × ${meta.preview_height}` : "";
+  const sizeText = item.size < 1048576 ? `${Math.max(1, Math.round(item.size / 1024))} KB` : `${(item.size / 1048576).toFixed(1)} MB`;
+
+  const cameraRows: [string, React.ReactNode][] = [
     [t.camera, camera],
     [t.lens, x?.lens],
-    [
-      t.exposure,
-      exposureText && (
-        <button className="copyable tabular" {...tipProps(t.copyValue)} onClick={() => copyText(exposureText)}>
-          {exposureText}
-        </button>
-      ),
-    ],
     [t.shooting, shooting],
     [t.whiteBalance, x?.manual_wb == null ? "" : x.manual_wb ? t.wbManual : t.wbAuto],
     [t.hdr, meta?.hdr && t.hdrKinds[meta.hdr]],
@@ -128,12 +107,14 @@ function InfoPanel({ item, meta, docked, crop, tags, histogram, onSaveLook, onRe
     ],
     [t.afMode, meta?.af?.mode],
     [t.level, tilt !== null && t.levelLine(tilt, meta?.level?.pitch ?? null)],
+  ].filter(([, v]) => Boolean(v)) as [string, React.ReactNode][];
+
+  const fileRows: [string, React.ReactNode][] = [
     [t.taken, x?.datetime],
+    [t.dimensions, dimText],
+    [t.fileSize, sizeText],
     [t.artist, x?.artist],
     [t.copyright, x?.copyright],
-    // A picture without EXIF (a PNG, a screenshot) is as large as the picture itself.
-    [t.dimensions, x?.width && x.height ? `${x.width} × ${x.height}` : meta && !meta.raw && meta.preview_width ? `${meta.preview_width} × ${meta.preview_height}` : ""],
-    [t.fileSize, item.size < 1048576 ? `${Math.max(1, Math.round(item.size / 1024))} KB` : `${(item.size / 1048576).toFixed(1)} MB`],
     [
       t.location,
       onReveal && (
@@ -142,27 +123,102 @@ function InfoPanel({ item, meta, docked, crop, tags, histogram, onSaveLook, onRe
         </button>
       ),
     ],
-    [
-      t.cropBefore,
-      crop && (
-        <div className="before-crop">
-          <img src={imageUrl("thumb", item.id, item.mtime, 512)} alt="" draggable={false} />
-          <i style={{ left: `${crop[0] * 100}%`, top: `${crop[1] * 100}%`, width: `${crop[2] * 100}%`, height: `${crop[3] * 100}%` }} />
-        </div>
-      ),
-    ],
-  ];
+  ].filter(([, v]) => Boolean(v)) as [string, React.ReactNode][];
+
   return (
     <aside className={docked ? "info-side" : "info-panel solid"}>
-      <Histogram request={histogram} crop={crop} />
-      {rows
-        .filter(([, v]) => v)
-        .map(([k, v]) => (
-          <div key={k}>
-            <small>{k}</small>
-            <span>{v}</span>
+      <div className="info-head">
+        <div className="info-head-main">
+          <button className="copyable info-filename" {...tipProps(t.copyValue)} onClick={() => copyText(fileLabel)}>
+            {fileLabel}
+          </button>
+          <div className="info-badges">
+            {item.raw && <em>{!item.paired ? "RAW" : item.paths.some(isHeifPath) ? "RAW+HEIF" : "RAW+JPG"}</em>}
+            {meta?.hdr && <em className="hdr">HDR</em>}
+            {item.live && <em>LIVE</em>}
+            {biasText && <em className="ev">{biasText}</em>}
           </div>
-        ))}
+        </div>
+        {onReveal && <IconButton icon="folder" size={16} label={t.revealIn(platform)} onClick={onReveal} keys={[keys.reveal]} />}
+      </div>
+
+      <div className="info-hist-card">
+        <Histogram request={histogram} crop={crop} />
+      </div>
+
+      {hasExposureGrid && (
+        <button className="exif-grid" {...tipProps(t.copyValue)} onClick={() => copyText(exposureText)}>
+          <div className="exif-tile">
+            <small>{t.focalLabel}</small>
+            <strong>{x?.focal ? `${Math.round(x.focal)}mm` : "—"}</strong>
+            {equivalent && <em>{equivalent}</em>}
+          </div>
+          <div className="exif-tile">
+            <small>{t.apertureLabel}</small>
+            <strong>{x?.aperture ? `f/${Number(x.aperture.toFixed(1))}` : "—"}</strong>
+          </div>
+          <div className="exif-tile">
+            <small>{t.shutterLabel}</small>
+            <strong>{x?.shutter ? formatShutter(x.shutter) : "—"}</strong>
+          </div>
+          <div className="exif-tile">
+            <small>{t.isoLabel}</small>
+            <strong>{x?.iso ? `${x.iso}` : "—"}</strong>
+          </div>
+        </button>
+      )}
+
+      {tags.length > 0 && (
+        <section className="info-section">
+          <header>{t.tags}</header>
+          <div className="info-tags">
+            {tags.map((tag) => (
+              <span key={tag.id}>
+                <TagDot color={tag.color} />
+                {tag.name}
+              </span>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {cameraRows.length > 0 && (
+        <section className="info-section">
+          <header>{t.inspectorCamera}</header>
+          <div className="info-rows">
+            {cameraRows.map(([k, v]) => (
+              <div className="info-row" key={k}>
+                <small>{k}</small>
+                <span>{v}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {fileRows.length > 0 && (
+        <section className="info-section">
+          <header>{t.inspectorFile}</header>
+          <div className="info-rows">
+            {fileRows.map(([k, v]) => (
+              <div className="info-row" key={k}>
+                <small>{k}</small>
+                <span>{v}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {crop && (
+        <section className="info-section">
+          <header>{t.cropBefore}</header>
+          <div className="before-crop">
+            <img src={imageUrl("thumb", item.id, item.mtime, 512)} alt="" draggable={false} />
+            <i style={{ left: `${crop[0] * 100}%`, top: `${crop[1] * 100}%`, width: `${crop[2] * 100}%`, height: `${crop[3] * 100}%` }} />
+          </div>
+        </section>
+      )}
     </aside>
   );
 }
@@ -395,6 +451,8 @@ export function Viewer() {
     return frames.length > 1 ? frames : [];
   }, [stack, inViewer, byId]);
   const showStrip = stackFrames.length > 0 && !crop && !immersive;
+  const filmstripItems = useMemo(() => viewer.ids.map((id) => byId.get(id)!).filter(Boolean), [viewer.ids, byId]);
+  const showFilmstrip = !mobile && !immersive && !crop && !live && !showStrip && settings.filmstrip && filmstripItems.length > 1;
 
   useLayoutEffect(() => {
     const measure = () => {
@@ -405,8 +463,9 @@ export function Viewer() {
     const ro = new ResizeObserver(measure);
     if (topBar.current) ro.observe(topBar.current);
     if (dock.current) ro.observe(dock.current);
+    if (strip.current) ro.observe(strip.current);
     return () => ro.disconnect();
-  }, [immersive, compare, showInfo, showStrip, !!live]);
+  }, [immersive, compare, showInfo, showStrip, showFilmstrip, !!live]);
 
   useLayoutEffect(() => {
     const el = stage.current;
@@ -1191,7 +1250,7 @@ export function Viewer() {
           </>
         )}
 
-        <div className="dock glass" ref={dock}>
+        <div className="dock" ref={dock}>
           {showStrip && stack && (
             <div className="stack-strip-holder" ref={strip}>
               {live ? (
@@ -1221,6 +1280,16 @@ export function Viewer() {
                   onLivePhoto={stack.kind === "burst" && liveSource.length >= MIN_LIVE_FRAMES && info?.live_photo && !mobile ? startLive : undefined}
                 />
               )}
+            </div>
+          )}
+          {showFilmstrip && (
+            <div className="stack-strip-holder" ref={strip}>
+              <Filmstrip
+                items={filmstripItems}
+                current={current.id}
+                marks={compare ? marks : undefined}
+                onChoose={(idx) => setSlot(active, idx)}
+              />
             </div>
           )}
           {crop && (
@@ -1273,27 +1342,42 @@ export function Viewer() {
               </button>
             </div>
           )}
-          <div className="dock-group">
-            <Stars value={ratings[current.id] || 0} onChange={setRating} size={20} tips={RATE_ACTIONS.slice(1).map((a) => ({ label: t.actions[a], key: keys[a] }))} />
-          </div>
-          <div className="dock-group">
+
+          <div className="dock-capsule glass">
+            <Stars value={ratings[current.id] || 0} onChange={setRating} size={19} tips={RATE_ACTIONS.slice(1).map((a) => ({ label: t.actions[a], key: keys[a] }))} />
+            <i className="dock-sep" />
             <IconButton icon="check" label={t.pick} active={flag === 1} className="pick" onClick={() => setFlag(1)} keys={[keys.pick]} />
             <IconButton icon="x" label={t.reject} active={flag === -1} className="reject" onClick={() => setFlag(-1)} keys={[keys.reject]} />
             <TagMenu ref={tagMenu} label={t.tags} targets={[current]} up keys={[keys.tags]} />
           </div>
-          <div className="dock-group">
+
+          <div className="dock-capsule glass">
             <IconButton icon="focus" label={t.focusPoints} active={settings.focusPoints && !!currentMeta?.af} onClick={toggleAf} keys={[keys.af]} />
             <IconButton icon="eye" label={t.eyeZoom} active={eye} onClick={toggleEye} keys={[keys.eye]} />
             <IconButton icon="clip" label={t.clipping} active={settings.clipping} onClick={toggleClipping} keys={[keys.clipping]} />
             <IconButton icon="level" label={t.level} active={settings.level && currentTilt !== null} onClick={toggleLevel} keys={[keys.level]} />
             <Menu label={t.guides} up className={guides ? "on" : ""} items={guideItems} button={<Icon name="guides" />} keys={[keys.guides]} />
           </div>
-          <div className="dock-group">
-            <Menu label={t.looks} up className={currentLook ? "on" : ""} items={lookItems} button={<Icon name="look" />} keys={[keys.lookPrev, keys.lookNext]} />
+
+          <div className="dock-capsule glass">
+            <Menu
+              label={t.looks}
+              up
+              className={`${currentLook ? "on" : ""} ${lookName ? "dock-look-pill" : ""}`}
+              items={lookItems}
+              button={
+                <>
+                  <Icon name="look" />
+                  {!mobile && lookName && <span className="dock-pill-label">{lookName}</span>}
+                </>
+              }
+              keys={[keys.lookPrev, keys.lookNext]}
+            />
             <Menu label={t.crop} up className={cropRatio || savedCrop ? "on" : ""} items={cropItems} button={<Icon name="crop" />} keys={[keys.crop]} />
             <IconButton icon="rotate" label={t.actions.rotateRight} onClick={() => rotate(1)} keys={[keys.rotateRight]} />
           </div>
-          <div className="dock-group">
+
+          <div className="dock-capsule glass">
             <IconButton icon="compare" label={t.compare} active={compare} onClick={toggleCompare} keys={[keys.compare]} />
             {compare && <IconButton icon="link" label={t.link} active={link} onClick={() => setLink(!link)} keys={[keys.link]} />}
             {compare && (
@@ -1362,6 +1446,14 @@ export function Viewer() {
           {!mobile && <IconButton icon="copy" label={t.copyImage} onClick={copyImage} keys={[keys.copy]} />}
           {!mobile && <IconButton icon="openIn" label={t.actions.editor} onClick={() => void editIn([current])} keys={[keys.editor]} />}
           <IconButton icon="trash" label={t.delete} disabled={!!crop || !!live} onClick={() => useStore.getState().deletePhotos([current.id])} keys={[keys.delete]} />
+          {!mobile && filmstripItems.length > 1 && (
+            <IconButton
+              icon="filmstrip"
+              label={settings.filmstrip ? t.filmstripHide : t.filmstripShow}
+              active={settings.filmstrip}
+              onClick={() => useStore.getState().setSettings({ filmstrip: !settings.filmstrip })}
+            />
+          )}
           <IconButton icon="info" label={t.info} active={showInfo} onClick={toggleInfo} keys={[keys.info]} />
         </div>
       </header>

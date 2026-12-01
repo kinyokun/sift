@@ -41,18 +41,26 @@ export async function importPhotos(): Promise<string | null> {
 
 function Mark() {
   return (
-    <svg className="mark" viewBox="236 236 560 560" aria-hidden="true">
-      <path
-        d="M560 292C544 289 528 288 510 288C430 288 372 330 372 398C372 468 432 492 512 514C596 538 660 566 660 638C660 708 596 744 512 744C450 744 400 722 372 688"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="84"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <circle className="mark-focus" cx="642" cy="352" r="46" />
-    </svg>
+    <div className="mark-badge" aria-hidden="true">
+      <svg className="mark" viewBox="236 236 560 560">
+        <path
+          d="M560 292C544 289 528 288 510 288C430 288 372 330 372 398C372 468 432 492 512 514C596 538 660 566 660 638C660 708 596 744 512 744C450 744 400 722 372 688"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="84"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle className="mark-focus" cx="642" cy="352" r="46" />
+      </svg>
+    </div>
   );
+}
+
+/** Shortens a parent path for the recent list, keeping the informative tail. */
+function parentPath(full: string): string {
+  const parent = full.replace(/[\\/][^\\/]+$/, "");
+  return parent === full ? "" : parent.replace(/^\/Users\/[^/]+/, "~");
 }
 
 export function Welcome() {
@@ -61,11 +69,13 @@ export function Welcome() {
   const recents = useStore((s) => s.settings.recents);
   const openFolder = useStore((s) => s.openFolder);
   const removeRecent = useStore((s) => s.removeRecent);
+  const clearRecents = useStore((s) => s.clearRecents);
   const setSheet = useStore((s) => s.setSheet);
   const notify = useStore((s) => s.notify);
   const [albums, setAlbums] = useState<Album[]>([]);
   const [busy, setBusy] = useState(false);
   const mobile = !!info?.mobile;
+  const hasRecents = !mobile && recents.length > 0;
 
   useEffect(() => {
     if (mobile) api.listAlbums().then(setAlbums).catch(() => {});
@@ -89,22 +99,61 @@ export function Welcome() {
   };
 
   return (
-    <main className="welcome" data-tauri-drag-region>
-      <div className="welcome-card">
-        <Mark />
-        <h1>Sift</h1>
-        <p className="tagline">{t.appTagline}</p>
-        <div className="welcome-actions">
-          <button className="primary large" onClick={primary} disabled={busy}>
-            {mobile ? t.importPhotos : t.openFolder}
-          </button>
-          {!mobile && (
-            <button className="button large" onClick={() => openFile(t.photoFiles)}>
-              {t.openFile}
+    <main className={`welcome ${hasRecents ? "two-col" : ""}`} data-tauri-drag-region>
+      <div className="welcome-shell">
+        <section className="welcome-card">
+          <Mark />
+          <h1>Sift</h1>
+          <p className="tagline">{t.appTagline}</p>
+          <div className="welcome-actions">
+            <button className="primary large" onClick={primary} disabled={busy}>
+              <Icon name={mobile ? "plus" : "folder"} size={17} />
+              {mobile ? t.importPhotos : t.openFolder}
             </button>
-          )}
-        </div>
-        {!mobile && <p className="hint">{t.dropHint}</p>}
+            {!mobile && (
+              <button className="button large" onClick={() => openFile(t.photoFiles)}>
+                <Icon name="photo" size={17} />
+                {t.openFile}
+              </button>
+            )}
+          </div>
+          {!mobile && <div className="welcome-drop-hint">{t.dropHint}</div>}
+        </section>
+
+        {hasRecents && (
+          <section className="recents">
+            <div className="recents-head">
+              <h3>{t.recent}</h3>
+              <button className="link" onClick={clearRecents}>
+                {t.clearRecents}
+              </button>
+            </div>
+            <div className="recent-list">
+              {recents.map((r) => (
+                <div key={r} className="recent-item">
+                  <button className="recent-open" onClick={() => openFolder(r)}>
+                    <span className="recent-icon">
+                      <Icon name="folder" size={17} />
+                    </span>
+                    <span className="recent-meta">
+                      <strong>{folderName(r)}</strong>
+                      <small>{parentPath(r) || r}</small>
+                    </span>
+                    <Icon name="chevronRight" size={14} className="recent-arrow" />
+                  </button>
+                  <button
+                    className="recent-remove"
+                    aria-label={t.removeRecent}
+                    {...tipProps(t.removeRecent)}
+                    onClick={() => removeRecent(r)}
+                  >
+                    <Icon name="x" size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
       </div>
 
       {mobile && albums.length > 0 && (
@@ -123,36 +172,19 @@ export function Welcome() {
       )}
       {mobile && albums.length === 0 && <p className="hint center">{t.emptyLibraryHint}</p>}
 
-      {!mobile && recents.length > 0 && (
-        <section className="recents">
-          <h3>{t.recent}</h3>
-          <div className="recent-list">
-            {recents.map((r) => (
-              <div key={r} className="recent-item">
-                <button className="recent-open" onClick={() => openFolder(r)}>
-                  <Icon name="folder" size={18} />
-                  <span>{folderName(r)}</span>
-                  <small>{r}</small>
-                </button>
-                <button
-                  className="recent-remove"
-                  aria-label={t.removeRecent}
-                  {...tipProps(t.removeRecent)}
-                  onClick={() => removeRecent(r)}
-                >
-                  <Icon name="x" size={13} />
-                </button>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
       <nav className="welcome-links">
-        <button className="link" onClick={() => setSheet("settings")}>
+        <button className="welcome-pill" onClick={() => setSheet("settings")}>
+          <Icon name="gear" size={14} />
           {t.settings}
         </button>
-        <button className="link" onClick={() => setSheet("help")}>
+        {!mobile && (
+          <button className="welcome-pill" onClick={() => setSheet("keys")}>
+            <Icon name="keyboard" size={14} />
+            {t.keysTitle}
+          </button>
+        )}
+        <button className="welcome-pill" onClick={() => setSheet("help")}>
+          <Icon name="help" size={14} />
           {t.help}
         </button>
       </nav>

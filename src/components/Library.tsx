@@ -279,10 +279,12 @@ export function Library() {
       minStars: st.minStars,
       hdr: st.hdr,
       hdrOnly: st.hdrOnly,
+      query: st.query,
       stacks: st.stacks,
       stackOf: st.stackOf,
       expanded: st.expanded,
       stacking: st.settings.stacks,
+      sidebar: st.settings.sidebar,
       selection: st.selection,
       cursor: st.cursor,
       thumb: st.settings.thumb,
@@ -301,7 +303,7 @@ export function Library() {
   const items: Entry[] = useMemo(
     () => visibleEntries({ ...s, settings: { sortBy: s.sortBy, sortDesc: s.sortDesc, stacks: s.stacking } }),
     // Capture times only matter when sorting by them, tags when narrowing to some.
-    [s.items, s.subfolder, s.filter, s.minStars, s.hdrOnly, s.hdrOnly ? s.hdr : null, s.flags, s.ratings, s.sortBy, s.sortDesc, s.sortBy === "time" ? s.dates : null, s.sortBy === "custom" ? s.order : null, s.stacks, s.expanded, s.stacking, s.tagFilter, s.tagFilter.length ? s.tagged : null],
+    [s.items, s.subfolder, s.query, s.filter, s.minStars, s.hdrOnly, s.hdrOnly ? s.hdr : null, s.flags, s.ratings, s.sortBy, s.sortDesc, s.sortBy === "time" ? s.dates : null, s.sortBy === "custom" ? s.order : null, s.stacks, s.expanded, s.stacking, s.tagFilter, s.tagFilter.length ? s.tagged : null],
   );
   const photoCount = useMemo(() => items.reduce((n, e) => n + e.members.length, 0), [items]);
   /** The photos an action on these cells reaches: every frame of a folded stack. */
@@ -310,7 +312,15 @@ export function Library() {
   const scroller = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const header = useRef<HTMLElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const [box, setBox] = useState({ width: 0, height: 0, head: 0 });
+  const [narrowWin, setNarrowWin] = useState(() => window.innerWidth <= 860);
+  useEffect(() => {
+    const onResize = () => setNarrowWin(window.innerWidth <= 860);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const showSidebar = !mobile && !narrowWin && s.sidebar;
   /** First row under the toolbar; the grid re-renders when it changes, not on every scroll event. */
   const [row, setRow] = useState(0);
   /** Touch screens: taps toggle photos instead of opening them. */
@@ -694,6 +704,12 @@ export function Library() {
       const st = useStore.getState();
       if (st.viewer || st.sheet || isTyping(e)) return;
       const mod = e.metaKey || e.ctrlKey;
+      if (mod && keyOf(e) === "F" && !mobile) {
+        e.preventDefault();
+        searchInput.current?.focus();
+        searchInput.current?.select();
+        return;
+      }
       if (mod && keyOf(e) === "A") {
         e.preventDefault();
         return selectAll();
@@ -793,15 +809,17 @@ export function Library() {
   }, [items, cols, indexOf, extendTo, selectAll, selecting, frames]);
 
   const counts = useMemo(() => {
+    let total = 0;
     let picked = 0;
     let rejected = 0;
     for (const it of s.items) {
       if (s.subfolder != null && it.dir !== s.subfolder) continue;
+      total++;
       const f = flagOf(s.flags, it);
       if (f === 1) picked++;
       else if (f === -1) rejected++;
     }
-    return { picked, rejected };
+    return { total, picked, rejected, unflagged: total - picked - rejected };
   }, [s.items, s.flags, s.subfolder]);
   /** Every rejected photo of the folder the grid is narrowed to, whatever else is filtered out. */
   const deleteRejected = () => act.deletePhotos(s.items.filter((it) => (s.subfolder == null || it.dir === s.subfolder) && flagOf(s.flags, it) === -1).map((it) => it.id), true);
@@ -862,6 +880,7 @@ export function Library() {
   const custom = s.sortBy === "custom" && !mobile;
   // How the grid is ordered, and what it takes in.
   const viewItems: MenuItem[] = [
+    { section: t.sort },
     ...sorts.map(([by, label]) => ({
       label,
       checked: s.sortBy === by,
@@ -920,6 +939,7 @@ export function Library() {
     ...(mobile ? [{ label: t.selectPhotos, icon: "check", onSelect: () => setSelecting(true) } as MenuItem] : []),
     { label: t.refresh, icon: "refresh", onSelect: () => void act.refresh(true) },
     "divider",
+    { section: t.sidebarTools },
     { label: t.transferTitle, icon: "transfer", onSelect: () => act.setSheet("transfer") },
     ...(mobile ? [] : [{ label: t.findRaw, icon: "raw", onSelect: () => act.setSheet("findraw") } as MenuItem]),
     ...(mobile ? [] : [{ label: `${t.renameTitle}…`, icon: "rename", onSelect: () => act.setSheet("rename") } as MenuItem]),
@@ -944,7 +964,7 @@ export function Library() {
   const flagAll = (value: number) => chosen.length && act.flag(chosen, value);
   // Like a look from the toolbar, a tag goes on what is selected, or on the photo the keys act on.
   const tagTargets = useMemo(() => frames(s.selection.length ? s.selection : s.cursor ? [s.cursor] : []), [frames, s.selection, s.cursor]);
-  const anyFilter = s.filter !== "all" || s.minStars !== 0 || s.hdrOnly || s.subfolder != null || s.tagFilter.length > 0;
+  const anyFilter = s.filter !== "all" || s.minStars !== 0 || s.hdrOnly || s.subfolder != null || s.tagFilter.length > 0 || s.query.trim().length > 0;
   const customSort = s.sortBy !== "name" || s.sortDesc;
 
   const ctxItems: MenuItem[] = useMemo(() => {
@@ -958,7 +978,7 @@ export function Library() {
     const allRejected = members.every((m) => flagOf(s.flags, m) === -1);
     const anyFlagged = members.some((m) => flagOf(s.flags, m) !== 0);
     return [
-      { label: t.openPhoto, icon: "photo", onSelect: () => act.openViewer(first.id) },
+      { label: t.openPhoto, icon: "photo", hint: "↩", onSelect: () => act.openViewer(first.id) },
       ...(ids.length > 1 && ids.length <= MAX_PANES ? [{ label: t.compareSelected, icon: "compare", onSelect: () => act.openViewer(ids[0], ids) } as MenuItem] : []),
       "divider",
       { label: t.pick, icon: "check", checked: allPicked, onSelect: () => act.flag(ids, allPicked ? 0 : 1) },
@@ -983,166 +1003,391 @@ export function Library() {
     ];
   }, [ctxMenu, s.selection, s.flags, s.turns, s.info?.platform, frames, t]);
 
+  const pickedPct = counts.total ? (counts.picked / counts.total) * 100 : 0;
+  const rejectedPct = counts.total ? (counts.rejected / counts.total) * 100 : 0;
+
   return (
-    <div className="library">
-      <header className="toolbar glass" ref={header} data-tauri-drag-region>
-        <div className="toolbar-side">
-          <IconButton icon="back" label={t.back} onClick={act.closeFolder} />
-          <div className="toolbar-title" data-tauri-drag-region>
-            <strong>{here}</strong>
-            <span>
-              {s.loading
-                ? readingNote
-                : `${s.subfolder ? `${s.subfolder} · ` : ""}${t.photos(photoCount)}${anyFilter && photoCount !== s.items.length ? ` / ${s.items.length}` : ""}`}
-            </span>
+    <div className={`library ${showSidebar ? "with-sidebar" : ""}`}>
+      {showSidebar && (
+        <aside className="lib-sidebar" aria-label={t.sidebar}>
+          <div className="sb-top" data-tauri-drag-region>
+            <IconButton icon="back" size={17} label={t.back} onClick={act.closeFolder} />
+            <div className="sb-folder-title" data-tauri-drag-region>
+              <strong {...(s.folder ? tipProps(s.folder) : {})}>{here}</strong>
+              <span>{s.loading ? readingNote : t.photos(counts.total)}</span>
+            </div>
+            <IconButton icon="folder" size={16} label={t.openFolder} onClick={switchFolder} />
           </div>
-          {s.deep && folders.length > 1 && <Menu label={t.subfolderPick} align="left" items={folderItems} button={<Icon name="tree" />} className={s.subfolder != null ? "on" : ""} />}
-        </div>
-        <Segmented className="toolbar-filter" value={s.filter} options={filters} onChange={act.setFilter} />
-        <div className="toolbar-side end">
-          {!mobile && (
-            <input
-              className="slider size-slider"
-              type="range"
-              min={THUMB_MIN}
-              max={thumbMax}
-              step={2}
-              value={Math.min(s.thumb, thumbMax)}
-              {...tipProps(`${t.size} · ${t.pinchOrCtrl}`)}
-              aria-label={t.size}
-              onChange={(e) => act.setSettings({ thumb: Number(e.target.value) })}
-            />
+
+          {counts.total > 0 && (
+            <div className="sb-progress">
+              <div className="sb-progress-track" aria-hidden="true">
+                {pickedPct > 0 && <i className="picked" style={{ width: `${pickedPct}%` }} />}
+                {rejectedPct > 0 && <i className="rejected" style={{ width: `${rejectedPct}%` }} />}
+              </div>
+              <small>{t.progressSummary(counts.picked, counts.rejected)}</small>
+            </div>
           )}
-          <Menu
-            label={t.stars}
-            items={starItems}
-            className={`${filtering ? "on" : ""} ${s.hdrOnly ? "wide" : ""}`}
-            button={<><Icon name="star" fill={filtering} />{s.minStars !== 0 && <b>{s.minStars === UNRATED ? 0 : s.minStars}</b>}{s.hdrOnly && <b>HDR</b>}</>}
-          />
-          <Menu label={t.sort} items={viewItems} className={customSort ? "on" : ""} button={<Icon name="sort" />} />
-          <i className="toolbar-sep" />
-          <Menu label={t.lookApply} items={lookItems} button={<Icon name="look" />} />
-          <TagMenu ref={tagMenu} label={t.tagApply} targets={tagTargets} />
-          <i className="toolbar-sep" />
-          <IconButton icon="export" label={t.export} onClick={() => act.setSheet("export")} />
-          <Menu label={t.more} items={moreItems} button={<Icon name="more" />} />
-        </div>
-        {s.tags.length > 0 && (
-          <div className="tag-bar" role="group" aria-label={t.tags}>
-            {s.tags.map((tag) => (
-              <button key={tag.id} className={s.tagFilter.includes(tag.id) ? "on" : ""} aria-pressed={s.tagFilter.includes(tag.id)} onClick={() => toggleTagFilter(tag.id)}>
-                <TagDot color={tag.color} />
-                {tag.name}
-                <i>{tagCounts.get(tag.id) ?? 0}</i>
+
+          <div className="sb-scroll">
+            <section className="sb-section">
+              <header>{t.sidebarFilters}</header>
+              <button className={`sb-item ${s.filter === "all" ? "on" : ""}`} onClick={() => act.setFilter("all")}>
+                <Icon name="allPhotos" size={15} />
+                <span>{t.allPhotos}</span>
+                <b>{counts.total}</b>
               </button>
-            ))}
-            {s.tagFilter.length > 0 && (
-              <button className="clear" aria-label={t.tagFilterClear} {...tipProps(t.tagFilterClear)} onClick={() => act.setTagFilter([])}>
-                <Icon name="x" size={13} />
+              <button className={`sb-item ${s.filter === "picked" ? "on" : ""}`} onClick={() => act.setFilter("picked")}>
+                <i className="sb-dot pick" />
+                <span>{t.filterPicked}</span>
+                <b>{counts.picked}</b>
+              </button>
+              <button className={`sb-item ${s.filter === "unflagged" ? "on" : ""}`} onClick={() => act.setFilter("unflagged")}>
+                <i className="sb-dot neutral" />
+                <span>{t.filterUnflagged}</span>
+                <b>{counts.unflagged}</b>
+              </button>
+              <button className={`sb-item ${s.filter === "rejected" ? "on" : ""}`} onClick={() => act.setFilter("rejected")}>
+                <i className="sb-dot reject" />
+                <span>{t.filterRejected}</span>
+                <b>{counts.rejected}</b>
+              </button>
+            </section>
+
+            <section className="sb-section">
+              <header>{t.sidebarRating}</header>
+              <div className="sb-stars-row" role="group" aria-label={t.stars}>
+                <button className={s.minStars === 0 ? "on" : ""} onClick={() => act.setMinStars(0)}>
+                  {t.filterAll}
+                </button>
+                <button className={s.minStars === UNRATED ? "on" : ""} {...tipProps(t.unrated)} onClick={() => act.setMinStars(s.minStars === UNRATED ? 0 : UNRATED)}>
+                  0★
+                </button>
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <button
+                    key={n}
+                    className={s.minStars === n ? "on" : ""}
+                    {...tipProps(t.starsAtLeast(n))}
+                    onClick={() => act.setMinStars(s.minStars === n ? 0 : n)}
+                  >
+                    {n}★
+                  </button>
+                ))}
+              </div>
+              {(hdrCount > 0 || s.hdrOnly) && (
+                <button className={`sb-item ${s.hdrOnly ? "on" : ""}`} onClick={() => act.setHdrOnly(!s.hdrOnly)}>
+                  <span className="sb-badge">HDR</span>
+                  <span>{t.hdrOnly}</span>
+                  <b>{hdrCount}</b>
+                </button>
+              )}
+            </section>
+
+            {s.deep && folders.length > 1 && (
+              <section className="sb-section">
+                <header>{t.sidebarFolders}</header>
+                <button className={`sb-item ${s.subfolder == null ? "on" : ""}`} onClick={() => act.setSubfolder(null)}>
+                  <Icon name="tree" size={15} />
+                  <span>{t.allFolders}</span>
+                  <b>{s.items.length}</b>
+                </button>
+                {folders.map(([dir, n]) => (
+                  <button key={dir} className={`sb-item ${s.subfolder === dir ? "on" : ""}`} onClick={() => act.setSubfolder(dir)}>
+                    <Icon name="folder" size={15} />
+                    <span>{dir || here}</span>
+                    <b>{n}</b>
+                  </button>
+                ))}
+              </section>
+            )}
+
+            <section className="sb-section">
+              <header>
+                <span>{t.tags}</span>
+                {s.tagFilter.length > 0 && (
+                  <button className="sb-clear" onClick={() => act.setTagFilter([])}>
+                    {t.tagFilterClear}
+                  </button>
+                )}
+              </header>
+              {s.tags.length > 0 ? (
+                s.tags.map((tag) => (
+                  <button
+                    key={tag.id}
+                    className={`sb-item ${s.tagFilter.includes(tag.id) ? "on" : ""}`}
+                    aria-pressed={s.tagFilter.includes(tag.id)}
+                    onClick={() => toggleTagFilter(tag.id)}
+                  >
+                    <TagDot color={tag.color} />
+                    <span>{tag.name}</span>
+                    <b>{tagCounts.get(tag.id) ?? 0}</b>
+                  </button>
+                ))
+              ) : (
+                <button className="sb-item dim" onClick={() => tagMenu.current?.open()}>
+                  <Icon name="plus" size={14} />
+                  <span>{t.tagNew}</span>
+                </button>
+              )}
+            </section>
+          </div>
+
+          <div className="sb-footer">
+            <div className="sb-tools">
+              <button className="sb-tool" {...tipProps(t.renameTitle)} onClick={() => act.setSheet("rename")}>
+                <Icon name="rename" size={15} />
+                <span>{t.renameFiles}</span>
+              </button>
+              <button className="sb-tool" {...tipProps(t.findRaw)} onClick={() => act.setSheet("findraw")}>
+                <Icon name="raw" size={15} />
+                <span>{t.findRaw}</span>
+              </button>
+              <button className="sb-tool" {...tipProps(t.transferTitle)} onClick={() => act.setSheet("transfer")}>
+                <Icon name="transfer" size={15} />
+                <span>{t.transfer}</span>
+              </button>
+              <button className="sb-tool" {...tipProps(t.settings)} onClick={() => act.setSheet("settings")}>
+                <Icon name="gear" size={15} />
+                <span>{t.settings}</span>
+              </button>
+            </div>
+            {counts.rejected > 0 && (
+              <button className="sb-danger" onClick={deleteRejected}>
+                <Icon name="trash" size={14} />
+                <span>{t.deleteRejected(counts.rejected)}</span>
               </button>
             )}
           </div>
-        )}
-      </header>
+        </aside>
+      )}
 
-      <div className="grid-scroller" ref={scroller} onScroll={(e) => onScroll(e.currentTarget.scrollTop)} onPointerDown={mobile ? undefined : onPointerDown}>
-        <div
-          className={`grid ${bar ? "selecting" : ""}`}
-          ref={gridRef}
-          style={{ height: rows * pitch - GAP + pad * 2 + (!bar ? 0 : box.width <= NARROW ? BAR_ROOM_NARROW : BAR_ROOM), marginTop: box.head }}
-        >
-          {shown.map((entry, k) => {
-            const i = first * cols + k;
-            const { item, stack } = entry;
-            return (
-              <Cell
-                key={entry.id}
-                id={entry.id}
-                item={item}
-                stack={stack?.kind ?? null}
-                stackKey={stack?.key ?? ""}
-                stackOpen={!!stack?.open}
-                stackIndex={stack?.index ?? 0}
-                stackTotal={stack?.total ?? 0}
-                stackLabel={!stack ? "" : `${stack.kind === "pixelshift" ? t.pixelShift : t.burst} · ${stack.open ? t.stackFold : t.stackOpen(stack.total)}`}
-                rating={s.ratings[item.id] || 0}
-                flag={flagOf(s.flags, item)}
-                look={lookLabel(lookOf(s.looks, item))}
-                hdr={!!s.hdr[item.id]}
-                tags={tagLine(item)}
-                turn={turnOf(s.turns, item)}
-                name={s.fileNames ? item.name : ""}
-                selected={selected.has(entry.id)}
-                lifted={!!lifted?.has(entry.id)}
-                cursor={entry.id === s.cursor}
-                size={size}
-                left={pad + (i % cols) * pitch}
-                top={pad + Math.floor(i / cols) * pitch}
-                checkLabel={t.selectPhoto}
-                onPress={onPress}
-                onCheck={onCheck}
-                onOpen={onOpen}
-                onContext={mobile ? undefined : onContext}
-                onStack={onStack}
-                onHold={mobile ? onHold : undefined}
+      <div className="lib-main">
+        <header className="toolbar glass" ref={header} data-tauri-drag-region>
+          <div className="toolbar-side">
+            {!mobile && !narrowWin && (
+              <IconButton
+                icon="sidebar"
+                size={18}
+                label={showSidebar ? t.sidebarHide : t.sidebarShow}
+                active={showSidebar}
+                onClick={() => act.setSettings({ sidebar: !s.sidebar })}
               />
-            );
-          })}
-          {drop && <div className="drop-mark" style={{ left: drop.left, top: drop.top, height: drop.height }} />}
-          {marquee && <div className="marquee" style={{ left: marquee.x0, top: marquee.y0, width: marquee.x1 - marquee.x0, height: marquee.y1 - marquee.y0 }} />}
-        </div>
-        {s.loading && (
-          <div className="empty">
-            <span className="spinner" />
-            <p>{readingNote}</p>
-          </div>
-        )}
-        {!s.loading && items.length === 0 && (
-          <div className="empty">
-            <Icon name="folder" size={44} />
-            <p>{s.items.length ? t.emptyFilter : t.emptyFolder}</p>
-            {s.items.length > 0 && anyFilter && (
-              <button className="button" onClick={act.clearFilters}>
+            )}
+            {!showSidebar && <IconButton icon="back" label={t.back} onClick={act.closeFolder} />}
+            <div className="toolbar-title" data-tauri-drag-region>
+              <strong>
+                {showSidebar
+                  ? s.subfolder
+                    ? s.subfolder
+                    : s.filter === "picked"
+                      ? t.filterPicked
+                      : s.filter === "unflagged"
+                        ? t.filterUnflagged
+                        : s.filter === "rejected"
+                          ? t.filterRejected
+                          : t.allPhotos
+                  : here}
+              </strong>
+              <span>
+                {s.loading
+                  ? readingNote
+                  : `${!showSidebar && s.subfolder ? `${s.subfolder} · ` : ""}${t.photos(photoCount)}${anyFilter && photoCount !== s.items.length ? ` / ${s.items.length}` : ""}`}
+              </span>
+            </div>
+            {!showSidebar && s.deep && folders.length > 1 && (
+              <Menu label={t.subfolderPick} align="left" items={folderItems} button={<Icon name="tree" />} className={s.subfolder != null ? "on" : ""} />
+            )}
+            {anyFilter && !mobile && (
+              <button className="toolbar-reset" onClick={act.clearFilters}>
+                <Icon name="x" size={12} />
                 {t.resetFilters}
               </button>
             )}
           </div>
+
+          {!showSidebar ? (
+            <Segmented className="toolbar-filter" value={s.filter} options={filters} onChange={act.setFilter} />
+          ) : (
+            <label className={`lib-search ${s.query ? "has-value" : ""}`}>
+              <Icon name="search" size={14} />
+              <input
+                ref={searchInput}
+                type="text"
+                value={s.query}
+                placeholder={t.searchPhotos}
+                aria-label={t.searchPhotos}
+                spellCheck={false}
+                onChange={(e) => act.setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (s.query) act.setQuery("");
+                    else e.currentTarget.blur();
+                  }
+                }}
+              />
+              {s.query && (
+                <button className="lib-search-clear" aria-label={t.clearSearch} onClick={() => act.setQuery("")}>
+                  <Icon name="x" size={12} />
+                </button>
+              )}
+            </label>
+          )}
+
+          <div className="toolbar-side end">
+            {!mobile && (
+              <input
+                className="slider size-slider"
+                type="range"
+                min={THUMB_MIN}
+                max={thumbMax}
+                step={2}
+                value={Math.min(s.thumb, thumbMax)}
+                {...tipProps(`${t.size} · ${t.pinchOrCtrl}`)}
+                aria-label={t.size}
+                onChange={(e) => act.setSettings({ thumb: Number(e.target.value) })}
+              />
+            )}
+            <Menu
+              label={t.stars}
+              items={starItems}
+              className={`${filtering ? "on" : ""} ${s.hdrOnly ? "wide" : ""}`}
+              button={<><Icon name="star" fill={filtering} />{s.minStars !== 0 && <b>{s.minStars === UNRATED ? 0 : s.minStars}</b>}{s.hdrOnly && <b>HDR</b>}</>}
+            />
+            <Menu label={t.sort} items={viewItems} className={customSort ? "on" : ""} button={<Icon name="sort" />} />
+            <i className="toolbar-sep" />
+            <Menu label={t.lookApply} items={lookItems} button={<Icon name="look" />} />
+            <TagMenu ref={tagMenu} label={t.tagApply} targets={tagTargets} />
+            <i className="toolbar-sep" />
+            {mobile ? (
+              <IconButton icon="export" label={t.export} onClick={() => act.setSheet("export")} />
+            ) : (
+              <button className="toolbar-export" aria-label={t.export} {...tipProps(t.export)} onClick={() => act.setSheet("export")}>
+                <Icon name="export" size={15} />
+                <span>{t.export}</span>
+              </button>
+            )}
+            <Menu label={t.more} items={moreItems} button={<Icon name="more" />} />
+          </div>
+
+          {!showSidebar && s.tags.length > 0 && (
+            <div className="tag-bar" role="group" aria-label={t.tags}>
+              {s.tags.map((tag) => (
+                <button key={tag.id} className={s.tagFilter.includes(tag.id) ? "on" : ""} aria-pressed={s.tagFilter.includes(tag.id)} onClick={() => toggleTagFilter(tag.id)}>
+                  <TagDot color={tag.color} />
+                  {tag.name}
+                  <i>{tagCounts.get(tag.id) ?? 0}</i>
+                </button>
+              ))}
+              {s.tagFilter.length > 0 && (
+                <button className="clear" aria-label={t.tagFilterClear} {...tipProps(t.tagFilterClear)} onClick={() => act.setTagFilter([])}>
+                  <Icon name="x" size={13} />
+                </button>
+              )}
+            </div>
+          )}
+        </header>
+
+        <div className="grid-scroller" ref={scroller} onScroll={(e) => onScroll(e.currentTarget.scrollTop)} onPointerDown={mobile ? undefined : onPointerDown}>
+          <div
+            className={`grid ${bar ? "selecting" : ""}`}
+            ref={gridRef}
+            style={{ height: rows * pitch - GAP + pad * 2 + (!bar ? 0 : box.width <= NARROW ? BAR_ROOM_NARROW : BAR_ROOM), marginTop: box.head }}
+          >
+            {shown.map((entry, k) => {
+              const i = first * cols + k;
+              const { item, stack } = entry;
+              return (
+                <Cell
+                  key={entry.id}
+                  id={entry.id}
+                  item={item}
+                  stack={stack?.kind ?? null}
+                  stackKey={stack?.key ?? ""}
+                  stackOpen={!!stack?.open}
+                  stackIndex={stack?.index ?? 0}
+                  stackTotal={stack?.total ?? 0}
+                  stackLabel={!stack ? "" : `${stack.kind === "pixelshift" ? t.pixelShift : t.burst} · ${stack.open ? t.stackFold : t.stackOpen(stack.total)}`}
+                  rating={s.ratings[item.id] || 0}
+                  flag={flagOf(s.flags, item)}
+                  look={lookLabel(lookOf(s.looks, item))}
+                  hdr={!!s.hdr[item.id]}
+                  tags={tagLine(item)}
+                  turn={turnOf(s.turns, item)}
+                  name={s.fileNames ? item.name : ""}
+                  selected={selected.has(entry.id)}
+                  lifted={!!lifted?.has(entry.id)}
+                  cursor={entry.id === s.cursor}
+                  size={size}
+                  left={pad + (i % cols) * pitch}
+                  top={pad + Math.floor(i / cols) * pitch}
+                  checkLabel={t.selectPhoto}
+                  onPress={onPress}
+                  onCheck={onCheck}
+                  onOpen={onOpen}
+                  onContext={mobile ? undefined : onContext}
+                  onStack={onStack}
+                  onHold={mobile ? onHold : undefined}
+                />
+              );
+            })}
+            {drop && <div className="drop-mark" style={{ left: drop.left, top: drop.top, height: drop.height }} />}
+            {marquee && <div className="marquee" style={{ left: marquee.x0, top: marquee.y0, width: marquee.x1 - marquee.x0, height: marquee.y1 - marquee.y0 }} />}
+          </div>
+          {s.loading && (
+            <div className="empty">
+              <span className="spinner" />
+              <p>{readingNote}</p>
+            </div>
+          )}
+          {!s.loading && items.length === 0 && (
+            <div className="empty">
+              <Icon name="folder" size={44} />
+              <p>{s.items.length ? t.emptyFilter : t.emptyFolder}</p>
+              {s.items.length > 0 && anyFilter && (
+                <button className="button" onClick={act.clearFilters}>
+                  {t.resetFilters}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {ctxMenu && !s.viewing && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxItems} onClose={() => setCtxMenu(null)} />}
+
+        {bar && (
+          <div className="selection-bar glass" role="toolbar" aria-label={t.selectedCount(chosen.length)}>
+            <IconButton icon="x" size={18} label={mobile ? t.done : t.deselect} className="deselect" onClick={clearSelection} keys={mobile ? undefined : ["Escape"]} />
+            <strong>{t.selectedCount(chosen.length)}</strong>
+            <button className="text-button select-all" onClick={selectAll}>
+              {t.selectAll}
+            </button>
+            <i className="bar-sep" />
+            <Stars value={sharedRating} size={17} onChange={(n) => chosen.length && act.rate(chosen, n)} />
+            <span className="selection-flags">
+              <button className="flag-button pick" {...tipProps(t.pick)} aria-label={t.pick} onClick={() => flagAll(1)}>
+                <Icon name="check" size={15} />
+              </button>
+              <button className="flag-button reject" {...tipProps(t.reject)} aria-label={t.reject} onClick={() => flagAll(-1)}>
+                <Icon name="x" size={15} />
+              </button>
+              <button className="flag-button" {...tipProps(t.actions.unflag)} aria-label={t.actions.unflag} onClick={() => flagAll(0)}>
+                <Icon name="flagOff" size={15} />
+              </button>
+            </span>
+            <i className="bar-sep" />
+            <IconButton icon="rotate" label={t.actions.rotateRight} onClick={() => act.turn(chosen, 1)} />
+            {chosen.length > 1 && chosen.length <= MAX_PANES && (
+              <IconButton icon="compare" label={t.compareSelected} onClick={() => act.openViewer(chosen[0], chosen)} />
+            )}
+            {!mobile && <IconButton icon="openIn" label={t.actions.editor} onClick={() => void editIn(frames(s.selection))} />}
+            {s.info?.save_to_photos && <IconButton icon="save" label={t.saveToPhotos} onClick={() => act.saveToPhotos(frames(s.selection))} />}
+            <IconButton icon="export" label={t.exportSelected} onClick={() => act.setSheet("export")} />
+            <IconButton icon="trash" label={t.delete} className="danger" onClick={() => act.deletePhotos(chosen)} />
+          </div>
         )}
       </div>
-
-      {ctxMenu && !s.viewing && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxItems} onClose={() => setCtxMenu(null)} />}
-
-      {bar && (
-        <div className="selection-bar glass" role="toolbar" aria-label={t.selectedCount(chosen.length)}>
-          <IconButton icon="x" size={18} label={mobile ? t.done : t.deselect} className="deselect" onClick={clearSelection} keys={mobile ? undefined : ["Escape"]} />
-          <strong>{t.selectedCount(chosen.length)}</strong>
-          <button className="text-button select-all" onClick={selectAll}>
-            {t.selectAll}
-          </button>
-          <i className="bar-sep" />
-          <Stars value={sharedRating} size={17} onChange={(n) => chosen.length && act.rate(chosen, n)} />
-          <span className="selection-flags">
-            <button className="flag-button pick" {...tipProps(t.pick)} aria-label={t.pick} onClick={() => flagAll(1)}>
-              <Icon name="check" size={15} />
-            </button>
-            <button className="flag-button reject" {...tipProps(t.reject)} aria-label={t.reject} onClick={() => flagAll(-1)}>
-              <Icon name="x" size={15} />
-            </button>
-            <button className="flag-button" {...tipProps(t.actions.unflag)} aria-label={t.actions.unflag} onClick={() => flagAll(0)}>
-              <Icon name="flagOff" size={15} />
-            </button>
-          </span>
-          <i className="bar-sep" />
-          <IconButton icon="rotate" label={t.actions.rotateRight} onClick={() => act.turn(chosen, 1)} />
-          {chosen.length > 1 && chosen.length <= MAX_PANES && (
-            <IconButton icon="compare" label={t.compareSelected} onClick={() => act.openViewer(chosen[0], chosen)} />
-          )}
-          {!mobile && <IconButton icon="openIn" label={t.actions.editor} onClick={() => void editIn(frames(s.selection))} />}
-          {s.info?.save_to_photos && <IconButton icon="save" label={t.saveToPhotos} onClick={() => act.saveToPhotos(frames(s.selection))} />}
-          <IconButton icon="export" label={t.exportSelected} onClick={() => act.setSheet("export")} />
-          <IconButton icon="trash" label={t.delete} className="danger" onClick={() => act.deletePhotos(chosen)} />
-        </div>
-      )}
     </div>
   );
 }

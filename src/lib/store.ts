@@ -69,6 +69,10 @@ export type Settings = {
   autoDevelop: boolean;
   /** Move to the next photo after rating or flagging in the viewer. */
   autoAdvance: boolean;
+  /** Keep the library sidebar expanded on desktop. */
+  sidebar: boolean;
+  /** Show the filmstrip ribbon in the viewer on desktop. */
+  filmstrip: boolean;
   /** Keep the info sidebar open in the viewer. */
   infoPinned: boolean;
   /** Mark blown highlights and crushed shadows on the photo in the viewer. */
@@ -154,6 +158,8 @@ const defaults: Settings = {
   liveHeif: false,
   autoDevelop: true,
   autoAdvance: false,
+  sidebar: true,
+  filmstrip: true,
   infoPinned: true,
   clipping: false,
   showHdr: true,
@@ -248,6 +254,8 @@ type State = {
   minStars: number;
   /** Only HDR photos are shown. */
   hdrOnly: boolean;
+  /** Instant filename/subfolder search filter in the library grid. */
+  query: string;
   /** Bursts and pixel-shift series of the folder, known once every file has been read. */
   stacks: Stack[];
   /** Photo id -> its stack and its place in it. */
@@ -283,10 +291,13 @@ type State = {
   setFilter: (filter: FlagFilter) => void;
   setMinStars: (n: number) => void;
   setHdrOnly: (on: boolean) => void;
+  setQuery: (query: string) => void;
   /** Resets every active grid filter at once. */
   clearFilters: () => void;
   /** Removes one folder from the recent list. */
   removeRecent: (path: string) => void;
+  /** Clears the entire recent folder list. */
+  clearRecents: () => void;
   /** Sorts the grid. The first time a folder is put in an order of its own, it starts from the order shown. */
   setSort: (by: SortBy) => void;
   /** Moves grid cells (with every frame of a folded stack) in the order of their own to before the cell at
@@ -429,6 +440,7 @@ export type Entry = {
 
 type Shown = Pick<State, "items" | "filter" | "minStars" | "hdr" | "hdrOnly" | "flags" | "ratings" | "dates" | "stacks" | "stackOf" | "expanded" | "tagged" | "tagFilter" | "order"> & {
   subfolder?: string | null;
+  query?: string;
   settings: Pick<Settings, "sortBy" | "sortDesc" | "stacks">;
 };
 
@@ -443,8 +455,10 @@ function coverOf(members: Item[], s: Pick<State, "flags" | "ratings">): Item {
 
 /** The cells of the grid: the photos that pass the filters, stacks folded, in the chosen order. */
 export function visibleEntries(s: Shown): Entry[] {
+  const q = s.query?.trim().toLowerCase() ?? "";
   const shown = s.items.filter((it) => {
     if (s.subfolder != null && it.dir !== s.subfolder) return false;
+    if (q && !it.name.toLowerCase().includes(q) && !it.dir.toLowerCase().includes(q)) return false;
     const flag = flagOf(s.flags, it);
     if (s.filter === "picked" && flag !== 1) return false;
     if (s.filter === "rejected" && flag !== -1) return false;
@@ -515,7 +529,7 @@ function rankOf(order: string[]): (it: Item) => number {
 
 /** Every photo of the folder in the order shown, whatever the filters hide and with stacks open. */
 function allInOrder(s: State): Item[] {
-  return visibleItems({ ...s, filter: "all", minStars: 0, hdrOnly: false, tagFilter: [], subfolder: null, settings: { ...s.settings, stacks: false } });
+  return visibleItems({ ...s, filter: "all", minStars: 0, hdrOnly: false, tagFilter: [], subfolder: null, query: "", settings: { ...s.settings, stacks: false } });
 }
 
 /** Every photo that passes the filters, in grid order; the frames of a stack stay together. Scans arrive sorted by name. */
@@ -959,7 +973,7 @@ export const useStore = create<State>((set, get) => {
     // A RAW opened from outside is shown as the pair it belongs to; Windows and macOS do not mind the case of a name.
     const item = items.find((it) => it.paths.includes(file)) ?? items.find((it) => it.paths.some((p) => p.toLowerCase() === lower));
     if (!item) return false;
-    if (!visibleItems(get()).some((it) => it.id === item.id)) set({ filter: "all", minStars: 0, hdrOnly: false, tagFilter: [], subfolder: null });
+    if (!visibleItems(get()).some((it) => it.id === item.id)) set({ filter: "all", minStars: 0, hdrOnly: false, tagFilter: [], subfolder: null, query: "" });
     const cell = cellOf(item.id);
     set({ selection: [cell], cursor: cell });
     get().openViewer(item.id);
@@ -1000,6 +1014,7 @@ export const useStore = create<State>((set, get) => {
     filter: "all",
     minStars: 0,
     hdrOnly: false,
+    query: "",
     stacks: [],
     stackOf: {},
     expanded: [],
@@ -1068,7 +1083,7 @@ export const useStore = create<State>((set, get) => {
         return;
       }
       saveNow();
-      set({ loading: true, reading: null, folder: path, deep: false, subfolder: null, items: [], ratings: {}, dates: {}, hdr: {}, flags: {}, looks: {}, crops: {}, turns: {}, tags: [], tagged: {}, order: [], renamed: null, tagFilter: [], metas: {}, stacks: [], stackOf: {}, expanded: [], selection: [], cursor: null, viewer: null });
+      set({ loading: true, reading: null, folder: path, deep: false, subfolder: null, query: "", items: [], ratings: {}, dates: {}, hdr: {}, flags: {}, looks: {}, crops: {}, turns: {}, tags: [], tagged: {}, order: [], renamed: null, tagFilter: [], metas: {}, stacks: [], stackOf: {}, expanded: [], selection: [], cursor: null, viewer: null });
       try {
         const [{ items, deep, found }, stored] = await Promise.all([scanFolder(path), api.loadSession(path)]);
         if (get().folder !== path) return;
@@ -1195,8 +1210,11 @@ export const useStore = create<State>((set, get) => {
       set({ hdrOnly, selection: [], cursor: null });
       save();
     },
+    setQuery: (query) => {
+      set({ query, selection: [], cursor: null });
+    },
     clearFilters: () => {
-      set({ filter: "all", minStars: 0, hdrOnly: false, subfolder: null, tagFilter: [], selection: [], cursor: null });
+      set({ filter: "all", minStars: 0, hdrOnly: false, subfolder: null, tagFilter: [], query: "", selection: [], cursor: null });
       const first = visibleEntries(get())[0];
       if (first) set({ selection: [first.id], cursor: first.id });
       save();
@@ -1204,6 +1222,9 @@ export const useStore = create<State>((set, get) => {
     removeRecent: (path) => {
       const recents = get().settings.recents.filter((r) => r !== path);
       get().setSettings({ recents });
+    },
+    clearRecents: () => {
+      get().setSettings({ recents: [] });
     },
     setSort: (sortBy) => {
       if (sortBy === "custom" && !get().order.length) {
