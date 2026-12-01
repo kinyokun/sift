@@ -153,9 +153,18 @@ export function KeysOverlay({ onClose }: { onClose: () => void }) {
               <h2>{t.keysTitle}</h2>
               <span className="keys-hint">{t.keysHint}</span>
             </div>
-            <button className="sheet-close keys-close" aria-label={t.close} onClick={onClose}>
-              <Icon name="x" size={14} />
-            </button>
+            <div className="keys-head-actions">
+              <button
+                className="keys-customize"
+                onClick={() => useStore.getState().openSettings("keys")}
+              >
+                <Icon name="gear" size={13} />
+                <span>{t.keysCustomize}</span>
+              </button>
+              <button className="sheet-close keys-close" aria-label={t.close} onClick={onClose}>
+                <Icon name="x" size={14} />
+              </button>
+            </div>
           </div>
           <div className="keys-legend">
             <button className={`keys-pill ${focusGroup === null ? "on" : ""}`} onClick={() => setFocusGroup(null)}>

@@ -29,6 +29,7 @@ export const UNRATED = -1;
 /** "custom": the order the photos were dragged into in the grid (`State.order`). */
 export type SortBy = "name" | "time" | "rating" | "size" | "custom";
 export type SheetName = "export" | "rename" | "findraw" | "transfer" | "settings" | "help" | "keys" | "update" | "changelog" | "delete";
+export type SettingsTab = "general" | "keys" | "looks" | "about";
 
 /** What the delete sheet asks about: photos by id. `forGood`: they would not go into a trash. `why`: the
  * trash did not take them, and this is what the system said. `busy` while they are being deleted. */
@@ -71,6 +72,8 @@ export type Settings = {
   autoAdvance: boolean;
   /** Keep the library sidebar expanded on desktop. */
   sidebar: boolean;
+  /** Width of the library sidebar in pixels on desktop. */
+  sidebarWidth: number;
   /** Show the filmstrip ribbon in the viewer on desktop. */
   filmstrip: boolean;
   /** Keep the info sidebar open in the viewer. */
@@ -159,6 +162,7 @@ const defaults: Settings = {
   autoDevelop: true,
   autoAdvance: false,
   sidebar: true,
+  sidebarWidth: 232,
   filmstrip: true,
   infoPinned: true,
   clipping: false,
@@ -203,7 +207,8 @@ function loadSettings(): Settings {
     // Up to 0.4.2 the wheel either zoomed or did not.
     const { wheelZoom, ...rest } = saved;
     const wheel = typeof wheelZoom === "boolean" ? (wheelZoom ? "zoom" : "pan") : null;
-    return { ...defaults, wheel, ...rest, keys, keysVersion: KEYS_VERSION };
+    const sidebarWidth = typeof rest.sidebarWidth === "number" ? Math.max(180, Math.min(360, Math.round(rest.sidebarWidth))) : defaults.sidebarWidth;
+    return { ...defaults, wheel, ...rest, sidebarWidth, keys, keysVersion: KEYS_VERSION };
   } catch {
     return defaults;
   }
@@ -269,6 +274,7 @@ type State = {
    * `compare` holds the photos it opened comparing, if it did. */
   viewer: { ids: string[]; index: number; compare?: string[] } | null;
   sheet: SheetName | null;
+  settingsTab: SettingsTab;
   /** The photos the delete sheet is asking about. */
   doomed: DeleteRequest | null;
   toast: Toast | null;
@@ -344,6 +350,7 @@ type State = {
   turn: (ids: string[], by: number) => void;
   loadMeta: (id: string) => Promise<Meta | null>;
   setSheet: (sheet: SheetName | null) => void;
+  openSettings: (tab?: SettingsTab) => void;
   notify: (text: string) => void;
   /** Saves photos to the system photo library (iOS), Live Photos as Live Photos. */
   saveToPhotos: (items: Item[]) => Promise<void>;
@@ -1022,6 +1029,7 @@ export const useStore = create<State>((set, get) => {
     cursor: null,
     viewer: null,
     sheet: null,
+    settingsTab: "general",
     doomed: null,
     toast: null,
     update: NO_UPDATE,
@@ -1534,7 +1542,11 @@ export const useStore = create<State>((set, get) => {
     setSheet: (sheet) => {
       if (!sheet && offerWaiting) sheet = "update";
       if (sheet === "update") offerWaiting = false;
-      set({ sheet });
+      set({ sheet, ...(sheet === "settings" ? { settingsTab: "general" as SettingsTab } : {}) });
+    },
+
+    openSettings: (tab = "general") => {
+      set({ sheet: "settings", settingsTab: tab });
     },
     notify: (text) => {
       const id = ++toastSeq;

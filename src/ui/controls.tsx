@@ -224,8 +224,9 @@ export function useInsideWindow(menu: RefObject<HTMLElement | null>, open: boole
 }
 
 export type MenuItem =
-  | { label: string; onSelect: () => void; checked?: boolean; icon?: string; danger?: boolean; hint?: string; disabled?: boolean }
+  | { label: string; onSelect: () => void; checked?: boolean; icon?: string; badge?: ReactNode; danger?: boolean; hint?: string; disabled?: boolean }
   | { section: string }
+  | { custom: ReactNode }
   | "divider";
 
 /** Moves keyboard focus among menu items when ArrowUp / ArrowDown / Home / End are pressed. */
@@ -288,6 +289,10 @@ export function Menu(props: { button: ReactNode; label: string; items: MenuItem[
               <div key={i} className="menu-section">
                 {item.section}
               </div>
+            ) : "custom" in item ? (
+              <div key={i} className="menu-custom">
+                {item.custom}
+              </div>
             ) : (
               <button
                 key={i}
@@ -300,6 +305,7 @@ export function Menu(props: { button: ReactNode; label: string; items: MenuItem[
                 }}
               >
                 <span className="menu-check">{item.checked ? <Icon name="check" size={14} /> : item.icon ? <Icon name={item.icon} size={15} /> : null}</span>
+                {item.badge}
                 <span className="menu-label">{item.label}</span>
                 {item.hint && <span className="menu-hint">{item.hint}</span>}
               </button>
@@ -363,10 +369,15 @@ export function ContextMenu(props: { x: number; y: number; items: MenuItem[]; on
           <div key={i} className="menu-section">
             {item.section}
           </div>
+        ) : "custom" in item ? (
+          <div key={i} className="menu-custom">
+            {item.custom}
+          </div>
         ) : (
           <button
             key={i}
             role="menuitem"
+            disabled={item.disabled}
             className={item.danger ? "danger" : undefined}
             onClick={() => {
               props.onClose();
@@ -374,6 +385,7 @@ export function ContextMenu(props: { x: number; y: number; items: MenuItem[]; on
             }}
           >
             <span className="menu-check">{item.checked ? <Icon name="check" size={14} /> : item.icon ? <Icon name={item.icon} size={15} /> : null}</span>
+            {item.badge}
             <span className="menu-label">{item.label}</span>
             {item.hint && <span className="menu-hint">{item.hint}</span>}
           </button>

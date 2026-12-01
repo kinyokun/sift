@@ -31,12 +31,12 @@ export function Filmstrip({ items, current, marks, onChoose }: Props) {
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const measure = () => setView((v) => (v.width === el.clientWidth ? v : { left: el.scrollLeft, width: el.clientWidth }));
+    const measure = () => setView((v) => (v.width === el.clientWidth && v.left === el.scrollLeft ? v : { left: el.scrollLeft, width: el.clientWidth }));
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [items.length]);
 
   // Keep the active frame smoothly centered when navigating.
   useEffect(() => {
@@ -55,11 +55,13 @@ export function Filmstrip({ items, current, marks, onChoose }: Props) {
   const first = Math.max(0, Math.floor(view.left / PITCH) - OVERSCAN);
   const last = Math.min(items.length, Math.ceil((view.left + view.width) / PITCH) + OVERSCAN);
   const visible = items.slice(first, last);
+  const fadeLeft = view.left > 4;
+  const fadeRight = totalW - view.width - view.left > 4;
 
   return (
     <div className="filmstrip glass" role="listbox" aria-label={t.filmstrip}>
       <div
-        className="filmstrip-scroller"
+        className={`filmstrip-scroller ${fadeLeft ? "fade-left" : ""} ${fadeRight ? "fade-right" : ""}`}
         ref={scroller}
         onScroll={(e) => setView({ left: e.currentTarget.scrollLeft, width: e.currentTarget.clientWidth })}
         onWheel={(e) => {

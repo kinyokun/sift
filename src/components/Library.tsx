@@ -285,6 +285,7 @@ export function Library() {
       expanded: st.expanded,
       stacking: st.settings.stacks,
       sidebar: st.settings.sidebar,
+      sidebarWidth: st.settings.sidebarWidth,
       selection: st.selection,
       cursor: st.cursor,
       thumb: st.settings.thumb,
@@ -321,6 +322,30 @@ export function Library() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
   const showSidebar = !mobile && !narrowWin && s.sidebar;
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const startSidebarResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    const startX = e.clientX;
+    const startW = dragWidth ?? s.sidebarWidth;
+    let latest = startW;
+    const onMove = (ev: PointerEvent) => {
+      latest = Math.max(180, Math.min(360, Math.round(startW + (ev.clientX - startX))));
+      setDragWidth(latest);
+    };
+    const onUp = () => {
+      el.removeEventListener("pointermove", onMove);
+      el.removeEventListener("pointerup", onUp);
+      el.removeEventListener("pointercancel", onUp);
+      setDragWidth(null);
+      act.setSettings({ sidebarWidth: latest });
+    };
+    el.addEventListener("pointermove", onMove);
+    el.addEventListener("pointerup", onUp);
+    el.addEventListener("pointercancel", onUp);
+  };
   /** First row under the toolbar; the grid re-renders when it changes, not on every scroll event. */
   const [row, setRow] = useState(0);
   /** Touch screens: taps toggle photos instead of opening them. */
@@ -704,10 +729,23 @@ export function Library() {
       const st = useStore.getState();
       if (st.viewer || st.sheet || isTyping(e)) return;
       const mod = e.metaKey || e.ctrlKey;
+      if (mod && !e.shiftKey && !e.altKey && (e.code === "Backslash" || e.key === "\\") && !mobile && !narrowWin) {
+        e.preventDefault();
+        st.setSettings({ sidebar: !st.settings.sidebar });
+        return;
+      }
       if (mod && keyOf(e) === "F" && !mobile) {
         e.preventDefault();
-        searchInput.current?.focus();
-        searchInput.current?.select();
+        if (!st.settings.sidebar && !narrowWin) {
+          st.setSettings({ sidebar: true });
+          requestAnimationFrame(() => {
+            searchInput.current?.focus();
+            searchInput.current?.select();
+          });
+        } else {
+          searchInput.current?.focus();
+          searchInput.current?.select();
+        }
         return;
       }
       if (mod && keyOf(e) === "A") {
@@ -977,6 +1015,22 @@ export function Library() {
     const allPicked = members.every((m) => flagOf(s.flags, m) === 1);
     const allRejected = members.every((m) => flagOf(s.flags, m) === -1);
     const anyFlagged = members.some((m) => flagOf(s.flags, m) !== 0);
+    const commonRating = members.every((m) => (s.ratings[m.id] || 0) === (s.ratings[first.id] || 0)) ? s.ratings[first.id] || 0 : 0;
+    const tagItems: MenuItem[] = s.tags.length
+      ? [
+          "divider",
+          { section: t.tags },
+          ...s.tags.slice(0, 6).map((tag) => {
+            const on = members.every((m) => tagsOf(s.tagged, m).includes(tag.id));
+            return {
+              label: tag.name,
+              badge: <TagDot color={tag.color} />,
+              checked: on,
+              onSelect: () => void act.tag(ids, tag.id, !on),
+            };
+          }),
+        ]
+      : [];
     return [
       { label: t.openPhoto, icon: "photo", hint: "↩", onSelect: () => act.openViewer(first.id) },
       ...(ids.length > 1 && ids.length <= MAX_PANES ? [{ label: t.compareSelected, icon: "compare", onSelect: () => act.openViewer(ids[0], ids) } as MenuItem] : []),
@@ -984,6 +1038,22 @@ export function Library() {
       { label: t.pick, icon: "check", checked: allPicked, onSelect: () => act.flag(ids, allPicked ? 0 : 1) },
       { label: t.reject, icon: "x", checked: allRejected, onSelect: () => act.flag(ids, allRejected ? 0 : -1) },
       ...(anyFlagged ? [{ label: t.actions.unflag, icon: "flagOff", onSelect: () => act.flag(ids, 0) } as MenuItem] : []),
+      {
+        custom: (
+          <div className="ctx-rate">
+            <span className="ctx-rate-label">{t.rating}</span>
+            <Stars
+              value={commonRating}
+              size={15}
+              onChange={(n) => {
+                act.rate(ids, n);
+                setCtxMenu(null);
+              }}
+            />
+          </div>
+        ),
+      },
+      ...tagItems,
       "divider",
       { label: t.actions.rotateRight, icon: "rotate", onSelect: () => act.turn(ids, 1) },
       {
@@ -1001,7 +1071,7 @@ export function Library() {
       "divider",
       { label: t.delete, icon: "trash", danger: true, onSelect: () => act.deletePhotos(ids) },
     ];
-  }, [ctxMenu, s.selection, s.flags, s.turns, s.info?.platform, frames, t]);
+  }, [ctxMenu, s.selection, s.flags, s.ratings, s.tags, s.tagged, s.turns, s.info?.platform, frames, t]);
 
   const pickedPct = counts.total ? (counts.picked / counts.total) * 100 : 0;
   const rejectedPct = counts.total ? (counts.rejected / counts.total) * 100 : 0;
@@ -1009,7 +1079,7 @@ export function Library() {
   return (
     <div className={`library ${showSidebar ? "with-sidebar" : ""}`}>
       {showSidebar && (
-        <aside className="lib-sidebar" aria-label={t.sidebar} data-tauri-drag-region>
+        <aside className="lib-sidebar" aria-label={t.sidebar} style={{ width: dragWidth ?? s.sidebarWidth }} data-tauri-drag-region>
           <div className="sb-top" data-tauri-drag-region>
             <IconButton icon="back" size={17} label={t.back} onClick={act.closeFolder} />
             <div className="sb-folder-title" data-tauri-drag-region>
@@ -1140,6 +1210,13 @@ export function Library() {
               </button>
             </div>
           )}
+          <div
+            className={`sb-resizer ${dragWidth !== null ? "dragging" : ""}`}
+            role="separator"
+            aria-orientation="vertical"
+            onPointerDown={startSidebarResize}
+            onDoubleClick={() => act.setSettings({ sidebarWidth: 232 })}
+          />
         </aside>
       )}
 
@@ -1152,6 +1229,7 @@ export function Library() {
                 size={18}
                 label={showSidebar ? t.sidebarHide : t.sidebarShow}
                 active={showSidebar}
+                keys={["Mod+\\"]}
                 onClick={() => act.setSettings({ sidebar: !s.sidebar })}
               />
             )}

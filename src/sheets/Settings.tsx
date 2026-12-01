@@ -5,7 +5,7 @@ import { chooseEditor, editorName } from "../lib/editor";
 import { importLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { ACTIONS, DEFAULT_KEYS, comboOf, keyCaps, type Action } from "../lib/shortcuts";
-import { useStore, wheelModeOf, type Settings, type WheelMode } from "../lib/store";
+import { useStore, wheelModeOf, type Settings, type SettingsTab, type WheelMode } from "../lib/store";
 import { Row, Segmented, Sheet, Toggle } from "../ui/controls";
 import { Icon } from "../ui/Icon";
 import { GROUPS, type Group } from "./Keys";
@@ -40,14 +40,18 @@ function Binding({ value }: { value: string }) {
   );
 }
 
-type Tab = "general" | "keys" | "looks" | "about";
+type Tab = SettingsTab;
 
 export function SettingsSheet({ onClose }: { onClose: () => void }) {
   const t = useT();
   const settings = useStore((s) => s.settings);
   const info = useStore((s) => s.info);
   const setSettings = useStore((s) => s.setSettings);
-  const [tab, setTab] = useState<Tab>("general");
+  const initialTab = useStore((s) => s.settingsTab);
+  const [tab, setTab] = useState<Tab>(initialTab);
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
   const [capturing, setCapturing] = useState<Action | null>(null);
   const [keyQuery, setKeyQuery] = useState("");
   const [cacheBytes, setCacheBytes] = useState(info?.cache_bytes ?? 0);

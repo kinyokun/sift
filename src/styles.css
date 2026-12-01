@@ -702,6 +702,32 @@ kbd {
   text-overflow: ellipsis;
 }
 
+.menu-custom {
+  padding: 4px 8px;
+}
+
+.ctx-rate {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 28px;
+  padding: 0 2px;
+}
+
+.ctx-rate-label {
+  font-size: 12px;
+  color: var(--text-2);
+  padding-left: 20px;
+}
+
+.menu-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
 .menu-hint {
   flex: none;
   margin-left: 14px;
@@ -773,19 +799,30 @@ kbd {
   white-space: nowrap;
 }
 
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
 .toast {
   position: fixed;
   z-index: 80;
   left: 50%;
-  bottom: calc(84px + var(--safe-bottom));
+  top: calc(var(--bar) + 12px + var(--safe-top));
   transform: translateX(-50%);
   max-width: calc(100% - 32px);
-  padding: 8px 16px;
-  border-radius: var(--r-xl);
-  font-size: 13px;
-  font-weight: 500;
-  box-shadow: var(--shadow);
-  animation: rise 0.2s ease-out;
+  padding: 7px 15px;
+  border-radius: var(--r-full);
+  font-size: 12.5px;
+  font-weight: 550;
+  box-shadow: var(--shadow), var(--specular);
+  animation: toast-in 0.16s cubic-bezier(0.2, 0.9, 0.3, 1);
   pointer-events: none;
 }
 
@@ -1220,6 +1257,7 @@ kbd {
 
 /* Collapsible macOS Sequoia source-list sidebar. */
 .lib-sidebar {
+  position: relative;
   flex: none;
   width: var(--sidebar-w);
   height: 100%;
@@ -1229,6 +1267,33 @@ kbd {
   border-right: 0.5px solid var(--hairline);
   padding: calc(10px + var(--safe-top)) 0 var(--safe-bottom);
   z-index: 12;
+}
+
+.sb-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 20;
+}
+
+.sb-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2.5px;
+  width: 2px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background 0.14s;
+}
+
+.sb-resizer:hover::after,
+.sb-resizer.dragging::after {
+  background: color-mix(in srgb, var(--tint) 70%, transparent);
 }
 
 /* On macOS, window traffic lights sit at the top-left of the sidebar when it is open. */
@@ -3116,6 +3181,21 @@ kbd {
   scrollbar-width: none;
 }
 
+.filmstrip-scroller.fade-left {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 22px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 22px, #000 100%);
+}
+
+.filmstrip-scroller.fade-right {
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 22px), transparent 100%);
+}
+
+.filmstrip-scroller.fade-left.fade-right {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 22px, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 22px, #000 calc(100% - 22px), transparent 100%);
+}
+
 .filmstrip-scroller::-webkit-scrollbar {
   display: none;
 }
@@ -4794,6 +4874,32 @@ textarea.text {
 .keys-hint {
   font-size: 12.5px;
   color: rgba(235, 235, 245, 0.5);
+}
+
+.keys-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.keys-customize {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--r-full);
+  background: rgba(255, 255, 255, 0.08);
+  border: 0.5px solid rgba(255, 255, 255, 0.12);
+  color: rgba(245, 245, 247, 0.88);
+  font-size: 12px;
+  font-weight: 550;
+  transition: background 0.12s, color 0.12s;
+}
+
+.keys-customize:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
 }
 
 .keys-close {
