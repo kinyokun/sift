@@ -1,7 +1,8 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useT } from "../lib/i18n";
 import { ACTIONS, APPLE, keyCaps, type Action } from "../lib/shortcuts";
 import { useStore, wheelModeOf } from "../lib/store";
+import { Icon } from "../ui/Icon";
 
 export type Group = "nav" | "mark" | "inspect" | "look" | "compare" | "app";
 
@@ -71,6 +72,7 @@ export function KeysOverlay({ onClose }: { onClose: () => void }) {
   const keys = useStore((s) => s.settings.keys);
   const wheel = useStore((s) => wheelModeOf(s.settings, s.info?.platform));
   const doubleClick = useStore((s) => s.settings.doubleClick);
+  const [focusGroup, setFocusGroup] = useState<Group | null>(null);
   const lines = linesByKey(keys);
 
   useEffect(() => {
@@ -87,16 +89,19 @@ export function KeysOverlay({ onClose }: { onClose: () => void }) {
   const capOf = (cap: Cap, i: number) => {
     const on = (cap.key && lines.get(cap.key)) || [];
     const main = on.find((l) => !l.prefix);
+    const activeGroup = focusGroup && on.length > 0 && !on.some((l) => groupOf(l.action) === focusGroup);
+    const muted = focusGroup != null && (!on.length || activeGroup);
+    const highlightGroup = focusGroup && on.some((l) => groupOf(l.action) === focusGroup) ? focusGroup : main ? groupOf(main.action) : null;
     return (
       <div
         key={i}
-        className={`cap ${main ? `g-${groupOf(main.action)}` : ""} ${cap.key ? "" : "shape"} ${cap.modifier ? "modifier" : ""}`}
+        className={`cap ${highlightGroup ? `g-${highlightGroup}` : ""} ${cap.key ? "" : "shape"} ${cap.modifier ? "modifier" : ""} ${muted ? "muted" : ""}`}
         style={{ gridColumn: `span ${cap.w ?? 4}` }}
         title={on.map((l) => `${l.prefix}${keyCaps(cap.key ?? "").join("")}  ${t.actions[l.action]}`).join("\n") || undefined}
       >
         <b>{cap.glyph ?? keyCaps(cap.key ?? "")[0]}</b>
         {on.map((l) => (
-          <span key={l.action} className={`g-${groupOf(l.action)} ${l.prefix ? "chord" : "plain"}`}>
+          <span key={l.action} className={`g-${groupOf(l.action)} ${l.prefix ? "chord" : "plain"} ${focusGroup && groupOf(l.action) !== focusGroup ? "dim-line" : ""}`}>
             {l.prefix && <i>{l.prefix}</i>}
             {t.keyShort[l.action]}
           </span>
@@ -108,8 +113,10 @@ export function KeysOverlay({ onClose }: { onClose: () => void }) {
   const arrows = ARROWS.map((a) => {
     const on = lines.get(a.key) ?? [];
     const shown = on.length ? on : [{ prefix: "", action: a.fallback }];
+    const grp = groupOf(shown.find((l) => !l.prefix)?.action ?? a.fallback);
+    const muted = focusGroup != null && !shown.some((l) => groupOf(l.action) === focusGroup);
     return (
-      <div key={a.key} className={`cap arrow ${a.key} g-${groupOf(shown.find((l) => !l.prefix)?.action ?? a.fallback)}`}>
+      <div key={a.key} className={`cap arrow ${a.key} g-${grp} ${muted ? "muted" : ""}`}>
         <b>{a.glyph}</b>
         {shown.map((l) => (
           <span key={l.action} className={`g-${groupOf(l.action)} ${l.prefix ? "chord" : "plain"}`}>
@@ -138,71 +145,92 @@ export function KeysOverlay({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="keys-overlay" onClick={onClose} role="dialog" aria-label={t.keysTitle}>
-      <header>
-        <h2>{t.keysTitle}</h2>
-        <div className="keys-legend">
-          {(Object.keys(GROUPS) as Group[]).map((g) => (
-            <span key={g} className={`g-${g}`}>
-              <i />
-              {t.keyGroups[g]}
-            </span>
-          ))}
-          <span className="chord-note">
-            <kbd>{keyCaps("Shift")[0]}</kbd>
-            <kbd>{keyCaps("Alt")[0]}</kbd>
-            <kbd>{keyCaps("Mod")[0]}</kbd>
-            {t.keysChord}
-          </span>
-        </div>
-        <span className="keys-hint">{t.keysHint}</span>
-      </header>
-      <div className="keyboard">
-        {ROWS.map((row, r) => (
-          <div className="key-row" key={r}>
-            {row.map(capOf)}
-            {r === ROWS.length - 1 && <div className="arrows">{arrows}</div>}
+      <div className="keys-drag-bar" data-tauri-drag-region onClick={(e) => e.stopPropagation()} />
+      <div className="keys-stage" onClick={(e) => e.stopPropagation()}>
+        <header className="keys-head">
+          <div className="keys-title-row">
+            <div className="keys-title-wrap">
+              <h2>{t.keysTitle}</h2>
+              <span className="keys-hint">{t.keysHint}</span>
+            </div>
+            <button className="sheet-close keys-close" aria-label={t.close} onClick={onClose}>
+              <Icon name="x" size={14} />
+            </button>
           </div>
-        ))}
-      </div>
-      <footer>
-        <section>
-          <h3>{t.keysFixed}</h3>
-          {fixed.map(([caps, label]) => (
-            <div key={label}>
-              <span>
-                {caps.map((c) => (
-                  <kbd key={c}>{c}</kbd>
-                ))}
-              </span>
-              {label}
-            </div>
-          ))}
-        </section>
-        <section>
-          <h3>{t.keysMouse}</h3>
-          {mouse.map(([what, does]) => (
-            <div key={what}>
-              <span>{what}</span>
-              {does}
-            </div>
-          ))}
-        </section>
-        {others.length > 0 && (
-          <section>
-            <h3>{t.keysOther}</h3>
-            {others.map((a) => (
-              <div key={a}>
+          <div className="keys-legend">
+            <button className={`keys-pill ${focusGroup === null ? "on" : ""}`} onClick={() => setFocusGroup(null)}>
+              {t.keysAll}
+            </button>
+            {(Object.keys(GROUPS) as Group[]).map((g) => (
+              <button
+                key={g}
+                className={`keys-pill g-${g} ${focusGroup === g ? "on" : ""}`}
+                onClick={() => setFocusGroup((cur) => (cur === g ? null : g))}
+              >
+                <i />
+                {t.keyGroups[g]}
+              </button>
+            ))}
+            <span className="chord-note">
+              <kbd>{keyCaps("Shift")[0]}</kbd>
+              <kbd>{keyCaps("Alt")[0]}</kbd>
+              <kbd>{keyCaps("Mod")[0]}</kbd>
+              {t.keysChord}
+            </span>
+          </div>
+        </header>
+
+        <div className="keyboard-deck">
+          <div className="keyboard">
+            {ROWS.map((row, r) => (
+              <div className="key-row" key={r}>
+                {row.map(capOf)}
+                {r === ROWS.length - 1 && <div className="arrows">{arrows}</div>}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <footer className="keys-cards">
+          <section className="keys-card">
+            <h3>{t.keysFixed}</h3>
+            {fixed.map(([caps, label]) => (
+              <div key={label}>
                 <span>
-                  {keyCaps(keys[a]).map((c, i) => (
-                    <kbd key={i}>{c}</kbd>
+                  {caps.map((c) => (
+                    <kbd key={c}>{c}</kbd>
                   ))}
                 </span>
-                {t.actions[a]}
+                <em>{label}</em>
               </div>
             ))}
           </section>
-        )}
-      </footer>
+          <section className="keys-card">
+            <h3>{t.keysMouse}</h3>
+            {mouse.map(([what, does]) => (
+              <div key={what}>
+                <span>{what}</span>
+                <em>{does}</em>
+              </div>
+            ))}
+          </section>
+          {others.length > 0 && (
+            <section className="keys-card">
+              <h3>{t.keysOther}</h3>
+              {others.map((a) => (
+                <div key={a}>
+                  <span>
+                    {keyCaps(keys[a]).map((c, i) => (
+                      <kbd key={i}>{c}</kbd>
+                    ))}
+                  </span>
+                  <em>{t.actions[a]}</em>
+                </div>
+              ))}
+            </section>
+          )}
+        </footer>
+      </div>
     </div>
   );
 }

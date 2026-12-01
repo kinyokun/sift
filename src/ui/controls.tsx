@@ -224,7 +224,7 @@ export function useInsideWindow(menu: RefObject<HTMLElement | null>, open: boole
 }
 
 export type MenuItem =
-  | { label: string; onSelect: () => void; checked?: boolean; icon?: string; danger?: boolean; hint?: string }
+  | { label: string; onSelect: () => void; checked?: boolean; icon?: string; danger?: boolean; hint?: string; disabled?: boolean }
   | { section: string }
   | "divider";
 
@@ -292,6 +292,7 @@ export function Menu(props: { button: ReactNode; label: string; items: MenuItem[
               <button
                 key={i}
                 role="menuitem"
+                disabled={item.disabled}
                 className={item.danger ? "danger" : undefined}
                 onClick={() => {
                   setOpen(false);

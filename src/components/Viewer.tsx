@@ -6,7 +6,7 @@ import { editIn } from "../lib/editor";
 import { importLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { tiltOf } from "../lib/level";
-import { APPLE, NO_KEYS, RATE_ACTIONS, actionFor, isTyping, keyOf, ratingOf, tagOf, type Action } from "../lib/shortcuts";
+import { APPLE, NO_KEYS, RATE_ACTIONS, actionFor, isTyping, keyCaps, keyOf, ratingOf, tagOf, type Action } from "../lib/shortcuts";
 import { cropOf, flagOf, lookOf, turnOf, useStore, wheelModeOf } from "../lib/store";
 import { fitCrop, turnRect, turnedSize } from "../lib/turn";
 import { IconButton, Menu, NumberSlider, Stars, tipProps, type MenuItem } from "../ui/controls";
@@ -62,10 +62,22 @@ type InfoProps = {
   onReveal?: () => void;
 };
 
+type InfoRow = {
+  id: string;
+  label: string;
+  value: React.ReactNode;
+  copy: string;
+  action?: React.ReactNode;
+};
+
 function InfoPanel({ item, meta, docked, crop, tags, histogram, onSaveLook, onReveal }: InfoProps) {
   const t = useT();
   const platform = useStore((s) => s.info?.platform);
   const keys = useStore((s) => s.settings.keys);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+
   const x = meta?.exif;
   // Ricoh Imaging names its Pentax bodies "PENTAX K-1" and so on.
   const camera = x ? [x.make?.split(" ")[0], x.model].filter((v, i, a) => v && !(i === 0 && (a[1]?.toUpperCase().includes(v.toUpperCase()) || a[1]?.startsWith("PENTAX ")))).join(" ") : "";
@@ -74,9 +86,17 @@ function InfoPanel({ item, meta, docked, crop, tags, histogram, onSaveLook, onRe
   // Only worth a mention when the sensor is not full frame.
   const equivalent = x?.focal35 && x.focal && Math.abs(x.focal35 - x.focal) > 1 ? t.equiv(x.focal35) : "";
   const shooting = [t.programs[x?.program ?? 0], t.meterings[x?.metering ?? 0], x?.flash ? t.flashFired : ""].filter(Boolean).join("  ·  ");
-  const copyText = (text: string) => {
+  const copyText = (id: string, text: string) => {
     if (!text) return;
-    navigator.clipboard?.writeText(text).then(() => useStore.getState().notify("copiedValue")).catch(() => {});
+    navigator.clipboard
+      ?.writeText(text)
+      .then(() => {
+        setCopiedId(id);
+        window.clearTimeout(copyTimer.current);
+        copyTimer.current = window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1200);
+        useStore.getState().notify("copiedValue");
+      })
+      .catch(() => {});
   };
   const fileLabel = [...item.paths, ...(item.live ? [item.live] : [])].map((p) => p.split(/[\\/]/).pop()).join("  +  ");
   const exposureText = meta ? [exposureLine(meta), equivalent].filter(Boolean).join("  ·  ") : "";
@@ -84,62 +104,129 @@ function InfoPanel({ item, meta, docked, crop, tags, histogram, onSaveLook, onRe
   const biasText = x?.bias ? `${x.bias > 0 ? "+" : ""}${Number(x.bias.toFixed(1))} EV` : "";
   const dimText = x?.width && x.height ? `${x.width} × ${x.height}` : meta && !meta.raw && meta.preview_width ? `${meta.preview_width} × ${meta.preview_height}` : "";
   const sizeText = item.size < 1048576 ? `${Math.max(1, Math.round(item.size / 1024))} KB` : `${(item.size / 1048576).toFixed(1)} MB`;
+  const formatBadge = item.raw ? (!item.paired ? "RAW" : item.paths.some(isHeifPath) ? "RAW+HEIF" : "RAW+JPG") : "";
+  const folderPath = item.id.replace(/[\\/][^\\/]*$/, "");
+  const wbText = x?.manual_wb == null ? "" : x.manual_wb ? t.wbManual : t.wbAuto;
+  const hdrText = meta?.hdr ? t.hdrKinds[meta.hdr] : "";
+  const levelText = tilt !== null ? t.levelLine(tilt, meta?.level?.pitch ?? null) : "";
 
-  const cameraRows: [string, React.ReactNode][] = [
-    [t.camera, camera],
-    [t.lens, x?.lens],
-    [t.shooting, shooting],
-    [t.whiteBalance, x?.manual_wb == null ? "" : x.manual_wb ? t.wbManual : t.wbAuto],
-    [t.hdr, meta?.hdr && t.hdrKinds[meta.hdr]],
-    [
-      t.look,
-      look && (
+  const focalValue = x?.focal ? `${Math.round(x.focal)}mm` : "";
+  const apertureValue = x?.aperture ? `f/${Number(x.aperture.toFixed(1))}` : "";
+  const shutterValue = x?.shutter ? formatShutter(x.shutter) : "";
+  const isoValue = x?.iso ? `ISO ${x.iso}` : "";
+
+  const cameraRows: InfoRow[] = [
+    camera && { id: "camera", label: t.camera, value: camera, copy: camera },
+    x?.lens && { id: "lens", label: t.lens, value: x.lens, copy: x.lens },
+    shooting && { id: "shooting", label: t.shooting, value: shooting, copy: shooting },
+    wbText && { id: "wb", label: t.whiteBalance, value: wbText, copy: wbText },
+    hdrText && { id: "hdr", label: t.hdr, value: hdrText, copy: hdrText },
+    look && {
+      id: "look",
+      label: t.look,
+      value: (
         <>
           {look.name}
           <em className={look.custom ? "recipe" : ""}>{look.custom ? t.lookRecipe : t.lookBuiltIn}</em>
-          {onSaveLook && (
-            <button className="link save-look" onClick={onSaveLook}>
-              {t.lookSave}
-            </button>
-          )}
         </>
       ),
-    ],
-    [t.afMode, meta?.af?.mode],
-    [t.level, tilt !== null && t.levelLine(tilt, meta?.level?.pitch ?? null)],
-  ].filter(([, v]) => Boolean(v)) as [string, React.ReactNode][];
-
-  const fileRows: [string, React.ReactNode][] = [
-    [t.taken, x?.datetime],
-    [t.dimensions, dimText],
-    [t.fileSize, sizeText],
-    [t.artist, x?.artist],
-    [t.copyright, x?.copyright],
-    [
-      t.location,
-      onReveal && (
-        <button className="link location" {...tipProps(t.revealIn(platform), [keys.reveal])} onClick={onReveal}>
-          {item.id.replace(/[\\/][^\\/]*$/, "")}
+      copy: look.name,
+      action: onSaveLook && (
+        <button
+          className="link save-look"
+          onClick={(e) => {
+            e.stopPropagation();
+            onSaveLook();
+          }}
+        >
+          {t.lookSave}
         </button>
       ),
-    ],
-  ].filter(([, v]) => Boolean(v)) as [string, React.ReactNode][];
+    },
+    meta?.af?.mode && { id: "af", label: t.afMode, value: meta.af.mode, copy: meta.af.mode },
+    levelText && { id: "level", label: t.level, value: levelText, copy: levelText },
+  ].filter(Boolean) as InfoRow[];
+
+  const fileRows: InfoRow[] = [
+    x?.datetime && { id: "taken", label: t.taken, value: x.datetime, copy: x.datetime },
+    dimText && { id: "dim", label: t.dimensions, value: dimText, copy: dimText },
+    sizeText && { id: "size", label: t.fileSize, value: sizeText, copy: sizeText },
+    x?.artist && { id: "artist", label: t.artist, value: x.artist, copy: x.artist },
+    x?.copyright && { id: "copyright", label: t.copyright, value: x.copyright, copy: x.copyright },
+    folderPath && {
+      id: "location",
+      label: t.location,
+      value: <span className="info-path">{folderPath}</span>,
+      copy: folderPath,
+      action: onReveal && (
+        <button
+          className="info-row-action"
+          aria-label={t.revealIn(platform)}
+          {...tipProps(t.revealIn(platform), [keys.reveal])}
+          onClick={(e) => {
+            e.stopPropagation();
+            onReveal();
+          }}
+        >
+          <Icon name="folder" size={14} />
+        </button>
+      ),
+    },
+  ].filter(Boolean) as InfoRow[];
+
+  const renderRow = (row: InfoRow) => {
+    const copied = copiedId === row.id;
+    return (
+      <div className={`info-row-wrap ${copied ? "copied" : ""}`} key={row.id}>
+        <button className="info-row" {...tipProps(copied ? t.valueCopied : t.copyValue)} onClick={() => copyText(row.id, row.copy)}>
+          <small>{row.label}</small>
+          <span className="info-row-val">{row.value}</span>
+          <span className="info-copy-mark" aria-hidden="true">
+            <Icon name={copied ? "check" : "copy"} size={12} />
+          </span>
+        </button>
+        {row.action}
+      </div>
+    );
+  };
 
   return (
     <aside className={docked ? "info-side" : "info-panel solid"}>
       <div className="info-head">
         <div className="info-head-main">
-          <button className="copyable info-filename" {...tipProps(t.copyValue)} onClick={() => copyText(fileLabel)}>
-            {fileLabel}
+          <button
+            className={`copyable info-filename ${copiedId === "filename" ? "copied" : ""}`}
+            {...tipProps(copiedId === "filename" ? t.valueCopied : t.copyValue)}
+            onClick={() => copyText("filename", fileLabel)}
+          >
+            <span>{fileLabel}</span>
+            <Icon name={copiedId === "filename" ? "check" : "copy"} size={12} className="info-inline-copy" />
           </button>
-          <div className="info-badges">
-            {item.raw && <em>{!item.paired ? "RAW" : item.paths.some(isHeifPath) ? "RAW+HEIF" : "RAW+JPG"}</em>}
-            {meta?.hdr && <em className="hdr">HDR</em>}
-            {item.live && <em>LIVE</em>}
-            {biasText && <em className="ev">{biasText}</em>}
-          </div>
+          {(formatBadge || meta?.hdr || item.live || biasText) && (
+            <div className="info-badges">
+              {formatBadge && (
+                <button className={`info-badge-btn ${copiedId === "badge-fmt" ? "copied" : ""}`} {...tipProps(t.copyValue)} onClick={() => copyText("badge-fmt", formatBadge)}>
+                  {formatBadge}
+                </button>
+              )}
+              {meta?.hdr && (
+                <button className={`info-badge-btn hdr ${copiedId === "badge-hdr" ? "copied" : ""}`} {...tipProps(t.copyValue)} onClick={() => copyText("badge-hdr", hdrText || "HDR")}>
+                  HDR
+                </button>
+              )}
+              {item.live && (
+                <button className={`info-badge-btn ${copiedId === "badge-live" ? "copied" : ""}`} {...tipProps(t.copyValue)} onClick={() => copyText("badge-live", "LIVE")}>
+                  LIVE
+                </button>
+              )}
+              {biasText && (
+                <button className={`info-badge-btn ev ${copiedId === "badge-ev" ? "copied" : ""}`} {...tipProps(t.copyValue)} onClick={() => copyText("badge-ev", biasText)}>
+                  {biasText}
+                </button>
+              )}
+            </div>
+          )}
         </div>
-        {onReveal && <IconButton icon="folder" size={16} label={t.revealIn(platform)} onClick={onReveal} keys={[keys.reveal]} />}
       </div>
 
       <div className="info-hist-card">
@@ -147,25 +234,59 @@ function InfoPanel({ item, meta, docked, crop, tags, histogram, onSaveLook, onRe
       </div>
 
       {hasExposureGrid && (
-        <button className="exif-grid" {...tipProps(t.copyValue)} onClick={() => copyText(exposureText)}>
-          <div className="exif-tile">
-            <small>{t.focalLabel}</small>
-            <strong>{x?.focal ? `${Math.round(x.focal)}mm` : "—"}</strong>
-            {equivalent && <em>{equivalent}</em>}
+        <section className="info-section">
+          <div className="info-section-head">
+            <header>{t.exposure}</header>
+            {exposureText && (
+              <button
+                className={`info-copy-all ${copiedId === "exposure-all" ? "copied" : ""}`}
+                onClick={() => copyText("exposure-all", exposureText)}
+              >
+                <Icon name={copiedId === "exposure-all" ? "check" : "copy"} size={11} />
+                <span>{copiedId === "exposure-all" ? t.valueCopied : t.copyExposure}</span>
+              </button>
+            )}
           </div>
-          <div className="exif-tile">
-            <small>{t.apertureLabel}</small>
-            <strong>{x?.aperture ? `f/${Number(x.aperture.toFixed(1))}` : "—"}</strong>
+          <div className="exif-grid">
+            <button
+              className={`exif-tile ${copiedId === "focal" ? "copied" : ""}`}
+              disabled={!focalValue}
+              {...tipProps(focalValue ? (copiedId === "focal" ? t.valueCopied : t.copyValue) : "")}
+              onClick={() => copyText("focal", [focalValue, equivalent].filter(Boolean).join(" "))}
+            >
+              <small>{t.focalLabel}</small>
+              <strong>{focalValue || "—"}</strong>
+              {equivalent && <em>{equivalent}</em>}
+            </button>
+            <button
+              className={`exif-tile ${copiedId === "aperture" ? "copied" : ""}`}
+              disabled={!apertureValue}
+              {...tipProps(apertureValue ? (copiedId === "aperture" ? t.valueCopied : t.copyValue) : "")}
+              onClick={() => copyText("aperture", apertureValue)}
+            >
+              <small>{t.apertureLabel}</small>
+              <strong>{apertureValue || "—"}</strong>
+            </button>
+            <button
+              className={`exif-tile ${copiedId === "shutter" ? "copied" : ""}`}
+              disabled={!shutterValue}
+              {...tipProps(shutterValue ? (copiedId === "shutter" ? t.valueCopied : t.copyValue) : "")}
+              onClick={() => copyText("shutter", shutterValue)}
+            >
+              <small>{t.shutterLabel}</small>
+              <strong>{shutterValue || "—"}</strong>
+            </button>
+            <button
+              className={`exif-tile ${copiedId === "iso" ? "copied" : ""}`}
+              disabled={!isoValue}
+              {...tipProps(isoValue ? (copiedId === "iso" ? t.valueCopied : t.copyValue) : "")}
+              onClick={() => copyText("iso", isoValue)}
+            >
+              <small>{t.isoLabel}</small>
+              <strong>{x?.iso ? `${x.iso}` : "—"}</strong>
+            </button>
           </div>
-          <div className="exif-tile">
-            <small>{t.shutterLabel}</small>
-            <strong>{x?.shutter ? formatShutter(x.shutter) : "—"}</strong>
-          </div>
-          <div className="exif-tile">
-            <small>{t.isoLabel}</small>
-            <strong>{x?.iso ? `${x.iso}` : "—"}</strong>
-          </div>
-        </button>
+        </section>
       )}
 
       {tags.length > 0 && (
@@ -173,10 +294,15 @@ function InfoPanel({ item, meta, docked, crop, tags, histogram, onSaveLook, onRe
           <header>{t.tags}</header>
           <div className="info-tags">
             {tags.map((tag) => (
-              <span key={tag.id}>
+              <button
+                key={tag.id}
+                className={copiedId === `tag-${tag.id}` ? "copied" : ""}
+                {...tipProps(copiedId === `tag-${tag.id}` ? t.valueCopied : t.copyValue)}
+                onClick={() => copyText(`tag-${tag.id}`, tag.name)}
+              >
                 <TagDot color={tag.color} />
                 {tag.name}
-              </span>
+              </button>
             ))}
           </div>
         </section>
@@ -185,28 +311,14 @@ function InfoPanel({ item, meta, docked, crop, tags, histogram, onSaveLook, onRe
       {cameraRows.length > 0 && (
         <section className="info-section">
           <header>{t.inspectorCamera}</header>
-          <div className="info-rows">
-            {cameraRows.map(([k, v]) => (
-              <div className="info-row" key={k}>
-                <small>{k}</small>
-                <span>{v}</span>
-              </div>
-            ))}
-          </div>
+          <div className="info-rows">{cameraRows.map(renderRow)}</div>
         </section>
       )}
 
       {fileRows.length > 0 && (
         <section className="info-section">
           <header>{t.inspectorFile}</header>
-          <div className="info-rows">
-            {fileRows.map(([k, v]) => (
-              <div className="info-row" key={k}>
-                <small>{k}</small>
-                <span>{v}</span>
-              </div>
-            ))}
-          </div>
+          <div className="info-rows">{fileRows.map(renderRow)}</div>
         </section>
       )}
 
@@ -1094,10 +1206,6 @@ export function Viewer() {
     onCrop: setCrop,
   };
 
-  const guideItems: MenuItem[] = [
-    ...t.guideNames.map((label, i) => ({ label, checked: guides === i, onSelect: () => setGuides(i) })),
-    ...(ROTATABLE_GUIDES.includes(guides) ? (["divider", { label: t.guidesRotate, onSelect: rotateGuides }] as MenuItem[]) : []),
-  ];
   const savedCrop = cropOf(crops, current);
   // The info panel shows the crop on the upright photo, and the histogram counts what is inside it (straightening left aside).
   const unturned = savedCrop && turnRect({ x: savedCrop[0], y: savedCrop[1], w: savedCrop[2], h: savedCrop[3] }, -turnOf(quarters, current));
@@ -1155,6 +1263,29 @@ export function Viewer() {
             : (lookName ?? "");
   // A recipe that only lives in this photo can be kept, unless the library already has it by name.
   const saveLook = look?.custom && currentMeta?.look_recordable && !library.some((l) => l.nikon && l.name === look.name) ? saveCameraLook : undefined;
+  const hintOf = (binding?: string) => (binding ? keyCaps(binding).join("") : undefined);
+  const overlayActive = settings.clipping || (settings.level && currentTilt !== null) || guides > 0;
+  const overlayItems: MenuItem[] = [
+    { section: t.overlays },
+    { label: t.clipping, icon: "clip", checked: settings.clipping, hint: hintOf(keys.clipping), onSelect: toggleClipping },
+    { label: t.level, icon: "level", checked: settings.level && currentTilt !== null, hint: hintOf(keys.level), onSelect: toggleLevel },
+    "divider",
+    { section: t.guides },
+    ...t.guideNames.map((label, i) => ({ label, checked: guides === i, onSelect: () => setGuides(i) })),
+    ...(ROTATABLE_GUIDES.includes(guides) ? (["divider", { label: t.guidesRotate, onSelect: rotateGuides }] as MenuItem[]) : []),
+  ];
+  const viewerMoreItems: MenuItem[] = [
+    ...(!mobile
+      ? [
+          { label: t.slideshow, icon: "play", hint: hintOf(keys.slideshow), disabled: !!crop || !!live, onSelect: startSlideshow } as MenuItem,
+          { label: t.copyImage, icon: "copy", hint: hintOf(keys.copy), onSelect: copyImage } as MenuItem,
+          { label: t.actions.editor, icon: "openIn", hint: hintOf(keys.editor), onSelect: () => void editIn([current]) } as MenuItem,
+          { label: t.revealIn(info?.platform), icon: "folder", hint: hintOf(keys.reveal), onSelect: reveal } as MenuItem,
+          "divider" as const,
+        ]
+      : []),
+    { label: t.delete, icon: "trash", danger: true, hint: hintOf(keys.delete), disabled: !!crop || !!live, onSelect: () => useStore.getState().deletePhotos([current.id]) },
+  ];
   const lookItems: MenuItem[] = [
     { label: t.lookAsShot, checked: !currentLook, onSelect: () => chooseLook(null) },
     { label: t.original, checked: currentLook === NO_LOOK, onSelect: () => chooseLook(NO_LOOK) },
@@ -1354,12 +1485,8 @@ export function Viewer() {
           <div className="dock-capsule glass">
             <IconButton icon="focus" label={t.focusPoints} active={settings.focusPoints && !!currentMeta?.af} onClick={toggleAf} keys={[keys.af]} />
             <IconButton icon="eye" label={t.eyeZoom} active={eye} onClick={toggleEye} keys={[keys.eye]} />
-            <IconButton icon="clip" label={t.clipping} active={settings.clipping} onClick={toggleClipping} keys={[keys.clipping]} />
-            <IconButton icon="level" label={t.level} active={settings.level && currentTilt !== null} onClick={toggleLevel} keys={[keys.level]} />
-            <Menu label={t.guides} up className={guides ? "on" : ""} items={guideItems} button={<Icon name="guides" />} keys={[keys.guides]} />
-          </div>
-
-          <div className="dock-capsule glass">
+            <Menu label={t.overlays} up className={overlayActive ? "on" : ""} items={overlayItems} button={<Icon name="guides" />} keys={[keys.guides]} />
+            <i className="dock-sep" />
             <Menu
               label={t.looks}
               up
@@ -1375,9 +1502,7 @@ export function Viewer() {
             />
             <Menu label={t.crop} up className={cropRatio || savedCrop ? "on" : ""} items={cropItems} button={<Icon name="crop" />} keys={[keys.crop]} />
             <IconButton icon="rotate" label={t.actions.rotateRight} onClick={() => rotate(1)} keys={[keys.rotateRight]} />
-          </div>
-
-          <div className="dock-capsule glass">
+            <i className="dock-sep" />
             <IconButton icon="compare" label={t.compare} active={compare} onClick={toggleCompare} keys={[keys.compare]} />
             {compare && <IconButton icon="link" label={t.link} active={link} onClick={() => setLink(!link)} keys={[keys.link]} />}
             {compare && (
@@ -1442,10 +1567,6 @@ export function Viewer() {
             </button>
           )}
           {info?.save_to_photos && <IconButton icon="save" label={t.saveToPhotos} onClick={() => useStore.getState().saveToPhotos([current])} />}
-          {!mobile && <IconButton icon="play" label={t.slideshow} disabled={!!crop || !!live} onClick={startSlideshow} keys={[keys.slideshow]} />}
-          {!mobile && <IconButton icon="copy" label={t.copyImage} onClick={copyImage} keys={[keys.copy]} />}
-          {!mobile && <IconButton icon="openIn" label={t.actions.editor} onClick={() => void editIn([current])} keys={[keys.editor]} />}
-          <IconButton icon="trash" label={t.delete} disabled={!!crop || !!live} onClick={() => useStore.getState().deletePhotos([current.id])} keys={[keys.delete]} />
           {!mobile && filmstripItems.length > 1 && (
             <IconButton
               icon="filmstrip"
@@ -1455,6 +1576,7 @@ export function Viewer() {
             />
           )}
           <IconButton icon="info" label={t.info} active={showInfo} onClick={toggleInfo} keys={[keys.info]} />
+          <Menu label={t.more} items={viewerMoreItems} button={<Icon name="more" />} />
         </div>
       </header>
     </div>

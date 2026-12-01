@@ -1132,32 +1132,14 @@ export function Library() {
             </section>
           </div>
 
-          <div className="sb-footer">
-            <div className="sb-tools">
-              <button className="sb-tool" {...tipProps(t.renameTitle)} onClick={() => act.setSheet("rename")}>
-                <Icon name="rename" size={15} />
-                <span>{t.renameFiles}</span>
-              </button>
-              <button className="sb-tool" {...tipProps(t.findRaw)} onClick={() => act.setSheet("findraw")}>
-                <Icon name="raw" size={15} />
-                <span>{t.findRaw}</span>
-              </button>
-              <button className="sb-tool" {...tipProps(t.transferTitle)} onClick={() => act.setSheet("transfer")}>
-                <Icon name="transfer" size={15} />
-                <span>{t.transfer}</span>
-              </button>
-              <button className="sb-tool" {...tipProps(t.settings)} onClick={() => act.setSheet("settings")}>
-                <Icon name="gear" size={15} />
-                <span>{t.settings}</span>
-              </button>
-            </div>
-            {counts.rejected > 0 && (
+          {counts.rejected > 0 && (
+            <div className="sb-footer">
               <button className="sb-danger" onClick={deleteRejected}>
                 <Icon name="trash" size={14} />
                 <span>{t.deleteRejected(counts.rejected)}</span>
               </button>
-            )}
-          </div>
+            </div>
+          )}
         </aside>
       )}
 
@@ -1249,14 +1231,15 @@ export function Library() {
                 onChange={(e) => act.setSettings({ thumb: Number(e.target.value) })}
               />
             )}
-            <Menu
-              label={t.stars}
-              items={starItems}
-              className={`${filtering ? "on" : ""} ${s.hdrOnly ? "wide" : ""}`}
-              button={<><Icon name="star" fill={filtering} />{s.minStars !== 0 && <b>{s.minStars === UNRATED ? 0 : s.minStars}</b>}{s.hdrOnly && <b>HDR</b>}</>}
-            />
+            {!showSidebar && (
+              <Menu
+                label={t.stars}
+                items={starItems}
+                className={`${filtering ? "on" : ""} ${s.hdrOnly ? "wide" : ""}`}
+                button={<><Icon name="star" fill={filtering} />{s.minStars !== 0 && <b>{s.minStars === UNRATED ? 0 : s.minStars}</b>}{s.hdrOnly && <b>HDR</b>}</>}
+              />
+            )}
             <Menu label={t.sort} items={viewItems} className={customSort ? "on" : ""} button={<Icon name="sort" />} />
-            <i className="toolbar-sep" />
             <Menu label={t.lookApply} items={lookItems} button={<Icon name="look" />} />
             <TagMenu ref={tagMenu} label={t.tagApply} targets={tagTargets} />
             <i className="toolbar-sep" />

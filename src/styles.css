@@ -2555,7 +2555,10 @@ kbd {
 }
 
 .info-filename {
-  display: block;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
   font-size: 13.5px;
   font-weight: 650;
   color: var(--text);
@@ -2563,33 +2566,64 @@ kbd {
   word-break: break-all;
 }
 
+.info-inline-copy {
+  flex: none;
+  opacity: 0;
+  color: var(--text-2);
+  transition: opacity 0.12s, color 0.12s;
+}
+
+.info-filename:hover .info-inline-copy,
+.info-filename.copied .info-inline-copy {
+  opacity: 1;
+}
+
+.info-filename.copied .info-inline-copy {
+  color: var(--green);
+}
+
 .info-badges {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
-  margin-top: 5px;
+  margin-top: 6px;
 }
 
-.info-badges em {
-  font-style: normal;
+.info-badge-btn {
+  display: inline-flex;
+  align-items: center;
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.03em;
-  padding: 2px 6px;
+  padding: 2px 7px;
   border-radius: 5px;
   background: rgba(255, 255, 255, 0.1);
-  color: rgba(255, 255, 255, 0.86);
+  color: rgba(255, 255, 255, 0.88);
+  transition: background 0.12s, color 0.12s, transform 0.1s;
 }
 
-.info-badges em.hdr {
+.info-badge-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.info-badge-btn:active {
+  transform: scale(0.96);
+}
+
+.info-badge-btn.hdr {
   background: color-mix(in srgb, var(--gold) 22%, transparent);
   color: var(--gold);
 }
 
-.info-badges em.ev {
+.info-badge-btn.ev {
   background: color-mix(in srgb, var(--tint) 22%, transparent);
   color: #6cb4ff;
   font-variant-numeric: tabular-nums;
+}
+
+.info-badge-btn.copied {
+  background: color-mix(in srgb, var(--green) 26%, transparent);
+  color: var(--green);
 }
 
 .info-hist-card {
@@ -2605,30 +2639,70 @@ kbd {
   box-shadow: none;
 }
 
-/* Pro 2x2 EXIF camera parameter readout grid. */
+.info-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.info-copy-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 550;
+  color: var(--text-2);
+  transition: background 0.12s, color 0.12s;
+}
+
+.info-copy-all:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.info-copy-all.copied {
+  color: var(--green);
+}
+
+/* Pro 2x2 EXIF camera parameter readout grid — each tile is individually click-to-copy. */
 .exif-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
   width: 100%;
-  text-align: left;
-  padding: 0;
 }
 
 .exif-tile {
   display: flex;
   flex-direction: column;
   gap: 1px;
+  text-align: left;
   padding: 8px 10px;
   border-radius: var(--r-md);
   background: rgba(255, 255, 255, 0.055);
   border: 0.5px solid rgba(255, 255, 255, 0.07);
-  transition: background 0.12s, border-color 0.12s;
+  transition: background 0.12s, border-color 0.12s, transform 0.1s;
 }
 
-.exif-grid:hover .exif-tile {
-  background: rgba(255, 255, 255, 0.09);
-  border-color: rgba(255, 255, 255, 0.13);
+.exif-tile:not(:disabled):hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.exif-tile:not(:disabled):active {
+  transform: scale(0.98);
+}
+
+.exif-tile.copied {
+  background: color-mix(in srgb, var(--green) 16%, rgba(255, 255, 255, 0.05));
+  border-color: color-mix(in srgb, var(--green) 55%, transparent);
+}
+
+.exif-tile:disabled {
+  opacity: 0.55;
 }
 
 .exif-tile small {
@@ -2659,7 +2733,8 @@ kbd {
   gap: 6px;
 }
 
-.info-section > header {
+.info-section > header,
+.info-section-head > header {
   font-size: 11px;
   font-weight: 650;
   color: var(--text-2);
@@ -2674,12 +2749,82 @@ kbd {
   overflow: hidden;
 }
 
-.info-row {
-  padding: 7px 10px;
+.info-row-wrap {
+  display: flex;
+  align-items: center;
+  transition: background 0.12s;
 }
 
-.info-row + .info-row {
+.info-row-wrap + .info-row-wrap {
   border-top: 0.5px solid rgba(255, 255, 255, 0.07);
+}
+
+.info-row-wrap:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.info-row-wrap.copied {
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+}
+
+.info-row {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  padding: 7px 28px 7px 10px;
+}
+
+.info-row-val {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.info-path {
+  color: rgba(235, 235, 245, 0.84);
+  font-size: 11.5px;
+}
+
+.info-copy-mark {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  color: var(--text-2);
+  opacity: 0;
+  transition: opacity 0.12s, color 0.12s;
+  pointer-events: none;
+}
+
+.info-row-wrap:hover .info-copy-mark,
+.info-row-wrap.copied .info-copy-mark {
+  opacity: 1;
+}
+
+.info-row-wrap.copied .info-copy-mark {
+  color: var(--green);
+}
+
+.info-row-action {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-right: 6px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: var(--text-2);
+  transition: background 0.12s, color 0.12s;
+}
+
+.info-row-action:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
 }
 
 .info-side small,
@@ -2721,7 +2866,7 @@ kbd {
   gap: 6px;
 }
 
-.info-tags span {
+.info-tags button {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -2730,6 +2875,17 @@ kbd {
   border-radius: var(--r-full);
   background: rgba(255, 255, 255, 0.08);
   font-size: 12px;
+  color: var(--text);
+  transition: background 0.12s, color 0.12s;
+}
+
+.info-tags button:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.info-tags button.copied {
+  background: color-mix(in srgb, var(--green) 22%, transparent);
+  color: var(--green);
 }
 
 .save-look {
@@ -4564,7 +4720,7 @@ textarea.text {
 
 /* ------------------------------------------------------------ keyboard map */
 
-/* Everything on one screen, the keyboard as wide as the height left over allows. */
+/* Everything on one screen, cleanly offset below the macOS titlebar and framed in a sleek keyboard deck. */
 .keys-overlay {
   position: fixed;
   inset: 0;
@@ -4572,13 +4728,13 @@ textarea.text {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
-  padding: calc(18px + var(--safe-top)) 24px calc(18px + var(--safe-bottom));
+  justify-content: center;
+  padding: calc(48px + var(--safe-top)) 28px calc(24px + var(--safe-bottom));
   background: #121215;
   color: #f5f5f7;
   color-scheme: dark;
-  animation: fade 0.12s ease-out;
-  overflow: hidden;
+  animation: fade 0.14s ease-out;
+  overflow-y: auto;
   --g-nav: #0a84ff;
   --g-mark: #30d158;
   --g-inspect: #ff9f0a;
@@ -4587,52 +4743,141 @@ textarea.text {
   --g-app: #98989d;
 }
 
-.keys-overlay header {
+:root[data-platform="macos"] .keys-overlay {
+  padding-top: 56px;
+}
+
+.keys-drag-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 44px;
+  z-index: 61;
+}
+
+.keys-stage {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 22px;
+  gap: 16px;
   width: min(100%, 1240px);
 }
 
+.keys-head {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+
+.keys-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.keys-title-wrap {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
 .keys-overlay h2 {
-  font-size: 17px;
-  font-weight: 650;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.keys-hint {
+  font-size: 12.5px;
+  color: rgba(235, 235, 245, 0.5);
+}
+
+.keys-close {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(235, 235, 245, 0.8);
+}
+
+.keys-close:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
 }
 
 .keys-legend {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 14px;
+  gap: 6px 8px;
   font-size: 12px;
-  color: rgba(235, 235, 245, 0.75);
+  color: rgba(235, 235, 245, 0.78);
 }
 
-.keys-legend > span {
+.keys-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  height: 26px;
+  padding: 0 11px;
+  border-radius: var(--r-full);
+  background: rgba(255, 255, 255, 0.06);
+  border: 0.5px solid rgba(255, 255, 255, 0.09);
+  color: rgba(235, 235, 245, 0.82);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
 }
 
-.keys-legend i {
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
+.keys-pill:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+.keys-pill.on {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #fff;
+}
+
+.keys-pill[class*="g-"].on {
+  background: color-mix(in srgb, var(--g) 26%, #1d1d22);
+  border-color: color-mix(in srgb, var(--g) 65%, transparent);
+}
+
+.keys-pill i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
   background: var(--g);
 }
 
-.keys-hint {
+.keys-legend .chord-note {
   margin-left: auto;
-  font-size: 12px;
-  color: rgba(235, 235, 245, 0.5);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: rgba(235, 235, 245, 0.56);
+}
+
+.keyboard-deck {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  padding: 14px;
+  border-radius: 18px;
+  background: #1a1a1f;
+  border: 0.5px solid rgba(255, 255, 255, 0.09);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.42), inset 0 0.5px 0 rgba(255, 255, 255, 0.08);
 }
 
 .keyboard {
   container-type: inline-size;
   flex: none;
-  /* 15 keys wide and 37% as tall: the height left after the header and footer decides. */
-  width: min(100%, 1320px, calc((100vh - 240px - var(--safe-top) - var(--safe-bottom)) * 2.7));
+  /* 15 keys wide and 37% as tall: sized to fit comfortably with header & footer cards. */
+  width: min(100%, 1210px, calc((100vh - 340px - var(--safe-top) - var(--safe-bottom)) * 2.7));
   display: flex;
   flex-direction: column;
   gap: 0.5cqw;
@@ -4642,7 +4887,7 @@ textarea.text {
   display: grid;
   grid-template-columns: repeat(60, minmax(0, 1fr));
   gap: 0.5cqw;
-  height: 7cqw;
+  height: 6.9cqw;
 }
 
 .cap {
@@ -4654,33 +4899,38 @@ textarea.text {
   gap: 0.15cqw;
   min-width: 0;
   padding: 0.45cqw 0.55cqw;
-  border-radius: 0.6cqw;
-  background: rgba(255, 255, 255, 0.07);
-  box-shadow: inset 0 -0.15cqw 0 rgba(255, 255, 255, 0.06);
+  border-radius: 0.65cqw;
+  background: #25252b;
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.08), inset 0 -1.5px 0 rgba(0, 0, 0, 0.35);
   overflow: hidden;
+  transition: opacity 0.14s, transform 0.12s, background 0.14s, box-shadow 0.14s;
 }
 
 .cap[class*="g-"] {
-  background: color-mix(in srgb, var(--g) 22%, rgba(255, 255, 255, 0.05));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--g) 55%, transparent);
+  background: color-mix(in srgb, var(--g) 22%, #222228);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--g) 52%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.1);
 }
 
 .cap.shape {
-  background: rgba(255, 255, 255, 0.035);
-  box-shadow: none;
+  background: #1f1f24;
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.04);
+}
+
+.cap.muted {
+  opacity: 0.24;
 }
 
 .cap b {
   position: absolute;
   top: 0.4cqw;
   left: 0.6cqw;
-  font: 600 clamp(10px, 1.05cqw, 15px) var(--mono);
+  font: 600 clamp(10px, 1.02cqw, 14px) var(--mono);
   font-variant-numeric: slashed-zero;
   color: rgba(235, 235, 245, 0.55);
 }
 
 .cap.modifier b {
-  color: #f5f5f7;
+  color: rgba(245, 245, 247, 0.86);
 }
 
 /* A name may take two lines (the cap's tooltip has it whole). */
@@ -4691,20 +4941,24 @@ textarea.text {
   -webkit-line-clamp: 2;
   line-clamp: 2;
   overflow: hidden;
-  font-size: clamp(9px, 0.92cqw, 13px);
+  font-size: clamp(9px, 0.9cqw, 12.5px);
   line-height: 1.15;
-  color: rgba(235, 235, 245, 0.82);
+  color: rgba(235, 235, 245, 0.84);
+}
+
+.cap span.dim-line {
+  opacity: 0.35;
 }
 
 .cap span.plain {
   font-weight: 650;
-  font-size: clamp(10px, 1.05cqw, 14px);
+  font-size: clamp(10px, 1.02cqw, 13.5px);
   color: #fff;
 }
 
 .cap span.chord {
-  font-size: clamp(8.5px, 0.84cqw, 11px);
-  color: color-mix(in srgb, var(--g) 60%, #fff);
+  font-size: clamp(8.5px, 0.82cqw, 11px);
+  color: color-mix(in srgb, var(--g) 62%, #fff);
 }
 
 .cap span i {
@@ -4731,7 +4985,7 @@ textarea.text {
 }
 
 .cap.arrow span.plain {
-  font-size: clamp(8px, 0.8cqw, 12px);
+  font-size: clamp(8px, 0.8cqw, 11.5px);
   font-weight: 600;
 }
 
@@ -4762,33 +5016,53 @@ textarea.text {
 .g-compare { --g: var(--g-compare); }
 .g-app { --g: var(--g-app); }
 
-.keys-overlay footer {
+.keys-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+  width: 100%;
+}
+
+.keys-card {
+  padding: 12px 14px;
+  border-radius: 13px;
+  background: #1a1a1f;
+  border: 0.5px solid rgba(255, 255, 255, 0.08);
   display: flex;
-  flex-wrap: wrap;
-  gap: 10px 48px;
-  width: min(100%, 1240px);
+  flex-direction: column;
+  gap: 5px;
   font-size: 12px;
-  color: rgba(235, 235, 245, 0.8);
+  color: rgba(235, 235, 245, 0.82);
 }
 
-.keys-overlay footer h3 {
+.keys-card h3 {
   font-size: 11px;
-  font-weight: 600;
-  color: rgba(235, 235, 245, 0.45);
-  margin-bottom: 6px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  color: rgba(235, 235, 245, 0.48);
+  margin-bottom: 4px;
 }
 
-.keys-overlay footer section > div {
+.keys-card > div {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 10px;
   min-height: 22px;
 }
 
-.keys-overlay footer section > div > span {
+.keys-card > div > span {
   flex: none;
-  min-width: 96px;
-  color: rgba(235, 235, 245, 0.55);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: rgba(235, 235, 245, 0.65);
+}
+
+.keys-card > div > em {
+  font-style: normal;
+  text-align: right;
+  color: rgba(245, 245, 247, 0.9);
 }
 
 /* ------------------------------------------------- small and touch screens */
