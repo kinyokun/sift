@@ -1681,6 +1681,7 @@ kbd {
   width: 1px;
   height: 16px;
   margin: 0 6px;
+  pointer-events: none;
   background: var(--hairline);
 }
 
@@ -2389,6 +2390,10 @@ kbd {
   display: flex;
   flex-direction: column;
   line-height: 1.25;
+}
+
+.viewer-title > * {
+  pointer-events: none;
 }
 
 .viewer-title strong {

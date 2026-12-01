@@ -1415,8 +1415,8 @@ export function Viewer() {
       <header className="viewer-bar" ref={topBar} data-tauri-drag-region>
         <IconButton icon="back" label={t.back} onClick={() => useStore.getState().closeViewer()} keys={mobile ? undefined : ["Escape"]} />
         <div className="viewer-title" data-tauri-drag-region>
-          <strong>{current.name}</strong>
-          <span>
+          <strong data-tauri-drag-region>{current.name}</strong>
+          <span data-tauri-drag-region>
             {position + 1} / {viewer.ids.length}
             {current.dir && ` · ${current.dir}`}
             {current.raw && <em>{!current.paired ? "RAW" : current.paths.some(isHeifPath) ? "RAW+HEIF" : "RAW+JPG"}</em>}
@@ -1431,7 +1431,7 @@ export function Viewer() {
             ))}
           </span>
         </div>
-        <div className="viewer-bar-end">
+        <div className="viewer-bar-end" data-tauri-drag-region>
           {zoom.percent > 0 && (
             <button
               className={`zoom-pill ${!zoom.fit ? "zoomed" : ""}`}

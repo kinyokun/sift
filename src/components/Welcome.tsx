@@ -100,8 +100,8 @@ export function Welcome() {
 
   return (
     <main className={`welcome ${hasRecents ? "two-col" : ""}`} data-tauri-drag-region>
-      <div className="welcome-shell">
-        <section className="welcome-card">
+      <div className="welcome-shell" data-tauri-drag-region>
+        <section className="welcome-card" data-tauri-drag-region>
           <Mark />
           <h1>Sift</h1>
           <p className="tagline">{t.appTagline}</p>
@@ -121,9 +121,9 @@ export function Welcome() {
         </section>
 
         {hasRecents && (
-          <section className="recents">
-            <div className="recents-head">
-              <h3>{t.recent}</h3>
+          <section className="recents" data-tauri-drag-region>
+            <div className="recents-head" data-tauri-drag-region>
+              <h3 data-tauri-drag-region>{t.recent}</h3>
               <button className="link" onClick={clearRecents}>
                 {t.clearRecents}
               </button>

@@ -1009,12 +1009,12 @@ export function Library() {
   return (
     <div className={`library ${showSidebar ? "with-sidebar" : ""}`}>
       {showSidebar && (
-        <aside className="lib-sidebar" aria-label={t.sidebar}>
+        <aside className="lib-sidebar" aria-label={t.sidebar} data-tauri-drag-region>
           <div className="sb-top" data-tauri-drag-region>
             <IconButton icon="back" size={17} label={t.back} onClick={act.closeFolder} />
             <div className="sb-folder-title" data-tauri-drag-region>
-              <strong {...(s.folder ? tipProps(s.folder) : {})}>{here}</strong>
-              <span>{s.loading ? readingNote : t.photos(counts.total)}</span>
+              <strong data-tauri-drag-region {...(s.folder ? tipProps(s.folder) : {})}>{here}</strong>
+              <span data-tauri-drag-region>{s.loading ? readingNote : t.photos(counts.total)}</span>
             </div>
             <IconButton icon="folder" size={16} label={t.openFolder} onClick={switchFolder} />
           </div>
@@ -1163,7 +1163,7 @@ export function Library() {
 
       <div className="lib-main">
         <header className="toolbar glass" ref={header} data-tauri-drag-region>
-          <div className="toolbar-side">
+          <div className="toolbar-side" data-tauri-drag-region>
             {!mobile && !narrowWin && (
               <IconButton
                 icon="sidebar"
@@ -1175,7 +1175,7 @@ export function Library() {
             )}
             {!showSidebar && <IconButton icon="back" label={t.back} onClick={act.closeFolder} />}
             <div className="toolbar-title" data-tauri-drag-region>
-              <strong>
+              <strong data-tauri-drag-region>
                 {showSidebar
                   ? s.subfolder
                     ? s.subfolder
@@ -1188,7 +1188,7 @@ export function Library() {
                           : t.allPhotos
                   : here}
               </strong>
-              <span>
+              <span data-tauri-drag-region>
                 {s.loading
                   ? readingNote
                   : `${!showSidebar && s.subfolder ? `${s.subfolder} · ` : ""}${t.photos(photoCount)}${anyFilter && photoCount !== s.items.length ? ` / ${s.items.length}` : ""}`}
@@ -1235,7 +1235,7 @@ export function Library() {
             </label>
           )}
 
-          <div className="toolbar-side end">
+          <div className="toolbar-side end" data-tauri-drag-region>
             {!mobile && (
               <input
                 className="slider size-slider"
