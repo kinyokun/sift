@@ -24,10 +24,10 @@
   --red: #ff3b30;
   --yellow: #ff9f0a;
   --purple: #af52de;
-  --glass: rgba(248, 248, 250, 0.8);
-  --glass-edge: rgba(0, 0, 0, 0.08);
+  --glass: #f3f3f6;
+  --glass-edge: rgba(0, 0, 0, 0.1);
   --specular: inset 0 0.5px 0 rgba(255, 255, 255, 0.7);
-  --popup: rgba(247, 247, 249, 0.94);
+  --popup: #f7f7f9;
   --shadow: 0 12px 36px rgba(0, 0, 0, 0.13), 0 1px 3px rgba(0, 0, 0, 0.06);
   /* The same on every background: what is drawn over a photo. */
   --gold: #ffd60a;
@@ -72,10 +72,10 @@
     --red: #ff453a;
     --yellow: #ffd60a;
     --purple: #bf5af2;
-    --glass: rgba(34, 34, 38, 0.8);
+    --glass: #1f1f23;
     --glass-edge: rgba(255, 255, 255, 0.12);
-    --specular: inset 0 0.5px 0 rgba(255, 255, 255, 0.12);
-    --popup: rgba(38, 38, 42, 0.94);
+    --specular: inset 0 0.5px 0 rgba(255, 255, 255, 0.1);
+    --popup: #242428;
     --shadow: 0 14px 44px rgba(0, 0, 0, 0.52), 0 1px 3px rgba(0, 0, 0, 0.32);
   }
 }
@@ -139,11 +139,9 @@ p {
   margin: 0;
 }
 
-/* Bars that float over photos are glass. */
+/* Floating bars and toolbars use crisp opaque chrome for maximum readability. */
 .glass {
   background: var(--glass);
-  -webkit-backdrop-filter: blur(30px) saturate(180%);
-  backdrop-filter: blur(30px) saturate(180%);
   border: 0.5px solid var(--glass-edge);
 }
 
@@ -631,8 +629,6 @@ kbd {
   min-width: 204px;
   padding: 5px;
   border-radius: 11px;
-  -webkit-backdrop-filter: blur(28px) saturate(190%);
-  backdrop-filter: blur(28px) saturate(190%);
   box-shadow: var(--shadow), var(--specular);
   z-index: 40;
   animation: pop 0.11s cubic-bezier(0.2, 0.9, 0.3, 1);
@@ -915,10 +911,8 @@ kbd {
   gap: 0;
   border-radius: 18px;
   overflow: hidden;
-  background: var(--glass);
-  -webkit-backdrop-filter: blur(36px) saturate(185%);
-  backdrop-filter: blur(36px) saturate(185%);
-  border: 0.5px solid var(--glass-edge);
+  background: var(--surface);
+  border: 0.5px solid var(--hairline);
   box-shadow: var(--shadow), var(--specular);
 }
 
@@ -1010,7 +1004,7 @@ kbd {
 .recents {
   display: flex;
   flex-direction: column;
-  background: color-mix(in srgb, var(--sidebar-bg) 78%, transparent);
+  background: var(--sidebar-bg);
   border-left: 0.5px solid var(--hairline);
   padding: 18px 14px 14px;
   min-width: 0;
@@ -2125,9 +2119,9 @@ kbd {
   --red: #ff453a;
   --yellow: #ffd60a;
   --purple: #bf5af2;
-  --glass: rgba(34, 34, 37, 0.8);
+  --glass: #1e1e22;
   --glass-edge: rgba(255, 255, 255, 0.12);
-  --popup: #2a2a2d;
+  --popup: #242428;
   --shadow: 0 12px 44px rgba(0, 0, 0, 0.5);
   --info-width: 288px;
   color: var(--text);
@@ -3600,9 +3594,7 @@ kbd {
   z-index: 40;
   display: flex;
   flex-direction: column;
-  background: rgba(10, 10, 12, 0.94);
-  -webkit-backdrop-filter: blur(24px);
-  backdrop-filter: blur(24px);
+  background: #0d0d10;
   animation: fade 0.16s;
 }
 
@@ -3682,7 +3674,7 @@ kbd {
   position: fixed;
   inset: 0;
   z-index: 50;
-  background: rgba(0, 0, 0, 0.3);
+  background: rgba(0, 0, 0, 0.42);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -4577,9 +4569,7 @@ textarea.text {
   align-items: center;
   gap: 14px;
   padding: calc(18px + var(--safe-top)) 24px calc(18px + var(--safe-bottom));
-  background: rgba(14, 14, 16, 0.94);
-  -webkit-backdrop-filter: blur(20px);
-  backdrop-filter: blur(20px);
+  background: #121215;
   color: #f5f5f7;
   color-scheme: dark;
   animation: fade 0.12s ease-out;
