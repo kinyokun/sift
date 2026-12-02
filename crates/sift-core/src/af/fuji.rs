@@ -88,7 +88,7 @@ pub fn parse(mn: &MakerNote, p: &Parsed) -> Option<AfInfo> {
         let elems = vals(0x4203);
         let types = ifd.get(0x4201).and_then(|e| t.data(e)).unwrap_or_default();
         let mut parse_quads = |coords: &[u32], elem_types: Option<&[u8]>| {
-            for (i, q) in coords.chunks_exact(4).enumerate() {
+            for (i, q) in coords.as_chunks::<4>().0.iter().enumerate() {
                 let (x0, y0, x1, y1) = (q[0] as f32 / w, q[1] as f32 / h, q[2] as f32 / w, q[3] as f32 / h);
                 if x1 > x0 && y1 > y0 {
                     // Prefer eye elements (2, 3) as focused when present, else faces (1).

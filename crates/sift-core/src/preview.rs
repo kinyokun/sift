@@ -45,12 +45,36 @@ pub fn full(path: &Path) -> Result<Vec<u8>> {
         Format::Jpeg => Ok(color::profiled(std::fs::read(path)?, adobe_rgb)),
         // No webview shows HEIF everywhere, so it is handed over as a JPEG.
         Format::Heif => encode_jpeg(&crate::heif::decode(path, u32::MAX)?, 92),
+        // Modern webviews (WebKit / Chromium / WebView2) render AVIF natively.
+        Format::Avif => Ok(std::fs::read(path)?),
+        // JPEG XL is decoded to sRGB JPEG so every webview displays it identically.
+        Format::Jxl => encode_jpeg(&crate::jxl::decode(path, u32::MAX)?, 92),
         Format::Other => match formats::ext_of(path).as_str() {
             "png" | "webp" | "bmp" | "gif" => Ok(std::fs::read(path)?),
             _ => encode_jpeg(&open(path)?, 92),
         },
         _ => {
-            let Some(j) = p.largest_preview() else {
+            let best_jpeg = p.largest_preview();
+            // Canon CR3 HDR PQ mode embeds a full-res HEVC preview track alongside
+            // (at most) a tiny THMB JPEG; prefer the HEVC preview when it is larger.
+            if let Some(hevc) = &p.hevc_preview {
+                let jpeg_px = best_jpeg.map_or(0u64, |j| j.width as u64 * j.height as u64);
+                let hevc_px = hevc.width as u64 * hevc.height as u64;
+                if hevc_px > jpeg_px {
+                    let sample = src.read(hevc.offset, hevc.len as usize).ok_or(Error::Malformed)?;
+                    let img = crate::heif::decode_hevc_preview(
+                        &hevc.hvcc,
+                        &sample,
+                        hevc.width,
+                        hevc.height,
+                        hevc.colr.as_deref(),
+                        exif::orientation(&p),
+                        u32::MAX,
+                    )?;
+                    return encode_jpeg(&img, 92);
+                }
+            }
+            let Some(j) = best_jpeg else {
                 // A plain TIFF image has no embedded JPEG; decode it instead.
                 if !formats::is_raw(path) {
                     return encode_jpeg(&open(path)?, 92);
@@ -86,6 +110,10 @@ pub fn mime_of(data: &[u8]) -> &'static str {
         [b'G', b'I', b'F', ..] => "image/gif",
         [b'B', b'M', ..] => "image/bmp",
         [b'R', b'I', b'F', b'F', ..] => "image/webp",
+        [_, _, _, _, b'f', b't', b'y', b'p', b'a', b'v', b'i', b'f' | b's', ..] => "image/avif",
+        [_, _, _, _, b'f', b't', b'y', b'p', b'h', b'e', b'i', b'c' | b'x' | b'm' | b's', ..] => "image/heif",
+        [_, _, _, _, b'f', b't', b'y', b'p', b'q', b't', ..] => "video/quicktime",
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] => "video/mp4",
         _ => "application/octet-stream",
     }
 }
@@ -362,6 +390,16 @@ pub fn fit(img: RgbImage, edge: u32) -> RgbImage {
 pub fn pixels(path: &Path, edge: u32) -> Result<RgbImage> {
     enum Found {
         Heif,
+        Avif,
+        Jxl,
+        Hevc {
+            hvcc: Vec<u8>,
+            sample: Vec<u8>,
+            width: u32,
+            height: u32,
+            colr: Option<Vec<u8>>,
+            orientation: u8,
+        },
         Jpeg { data: Vec<u8>, need: u32, crop: Option<RecordedCrop>, adobe_rgb: bool, orientation: u8 },
         Other,
     }
@@ -378,6 +416,31 @@ pub fn pixels(path: &Path, edge: u32) -> Result<RgbImage> {
             // The JPEG a camera puts in a HEIF is a small one: good for the sizes it covers only.
             Some(j) if p.format == Format::Heif && j.width.max(j.height) < edge => Found::Heif,
             None if p.format == Format::Heif => Found::Heif,
+            Some(j) if p.format == Format::Avif && j.width.max(j.height) < edge => Found::Avif,
+            None if p.format == Format::Avif => Found::Avif,
+            _ if p.format == Format::Jxl => Found::Jxl,
+            Some(j) if p.hevc_preview.as_ref().is_some_and(|h| j.width.max(j.height) < need && h.width.max(h.height) > j.width.max(j.height)) => {
+                let h = p.hevc_preview.as_ref().unwrap();
+                Found::Hevc {
+                    hvcc: h.hvcc.clone(),
+                    sample: src.read(h.offset, h.len as usize).ok_or(Error::Malformed)?,
+                    width: h.width,
+                    height: h.height,
+                    colr: h.colr.clone(),
+                    orientation: exif::orientation(&p),
+                }
+            }
+            None if p.hevc_preview.is_some() => {
+                let h = p.hevc_preview.as_ref().unwrap();
+                Found::Hevc {
+                    hvcc: h.hvcc.clone(),
+                    sample: src.read(h.offset, h.len as usize).ok_or(Error::Malformed)?,
+                    width: h.width,
+                    height: h.height,
+                    colr: h.colr.clone(),
+                    orientation: exif::orientation(&p),
+                }
+            }
             Some(j) => Found::Jpeg {
                 data: src.read(j.offset, j.len as usize).ok_or(Error::Malformed)?,
                 need,
@@ -391,6 +454,20 @@ pub fn pixels(path: &Path, edge: u32) -> Result<RgbImage> {
     };
     let (img, orientation) = match found {
         Found::Heif => return crate::heif::decode(path, edge),
+        Found::Avif => {
+            #[cfg(target_vendor = "apple")]
+            {
+                return crate::apple::pixels(path, edge);
+            }
+            #[cfg(not(target_vendor = "apple"))]
+            {
+                (open(path)?, 1)
+            }
+        }
+        Found::Jxl => return crate::jxl::decode(path, edge),
+        Found::Hevc { hvcc, sample, width, height, colr, orientation } => {
+            return crate::heif::decode_hevc_preview(&hvcc, &sample, width, height, colr.as_deref(), orientation, edge);
+        }
         Found::Jpeg { data, need, crop, adobe_rgb, orientation } => (recorded(decode_embedded(&data, need, adobe_rgb)?, crop), orientation),
         Found::Other => (open(path)?, 1),
     };

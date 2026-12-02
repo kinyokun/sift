@@ -1,11 +1,11 @@
 use std::path::Path;
 
 pub const RAW_EXTS: &[&str] = &[
-    "cr3", "cr2", "nef", "nefx", "nrw", "arw", "sr2", "srf", "dng", "raf", "orf", "rw2", "rwl", "pef", "3fr", "iiq", "erf", "srw",
+    "cr3", "cr2", "crm", "nef", "nefx", "nrw", "arw", "arq", "sr2", "srf", "dng", "raf", "orf", "rw2", "rwl", "pef", "3fr", "fff", "iiq", "erf", "srw", "x3f", "gpr",
 ];
 /// HEIF pictures: `.heic` from phones, `.hif` from cameras.
 pub const HEIF_EXTS: &[&str] = &["heic", "heif", "hif"];
-pub const IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff", "heic", "heif", "hif"];
+pub const IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff", "heic", "heif", "hif", "avif", "jxl"];
 
 pub fn ext_of(path: &Path) -> String {
     path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
@@ -59,6 +59,8 @@ pub fn sniff_ext(path: &Path) -> Option<&'static str> {
         Format::Cr3 => "cr3",
         Format::Raf => "raf",
         Format::Heif => "heic",
+        Format::Avif => "avif",
+        Format::Jxl => "jxl",
         Format::Tiff => {
             let make = crate::exif::read(&p).make.unwrap_or_default().to_ascii_uppercase();
             match make.split_whitespace().next().unwrap_or("") {
@@ -68,6 +70,8 @@ pub fn sniff_ext(path: &Path) -> Option<&'static str> {
                 "PENTAX" | "RICOH" => "pef",
                 "OLYMPUS" | "OM" => "orf",
                 "PANASONIC" => "rw2",
+                "HASSELBLAD" => "3fr",
+                "GOPRO" => "gpr",
                 // Leica's cameras made by Panasonic; Leica's own write DNG.
                 "LEICA" if head.starts_with(b"IIU\0") => "rwl",
                 _ if p.previews.is_empty() => "tif",
@@ -79,6 +83,7 @@ pub fn sniff_ext(path: &Path) -> Option<&'static str> {
             [b'G', b'I', b'F', ..] => "gif",
             [b'B', b'M', ..] => "bmp",
             [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "webp",
+            [b'F', b'O', b'V', b'b', ..] => "x3f",
             _ => return None,
         },
     })

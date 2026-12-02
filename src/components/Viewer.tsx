@@ -98,7 +98,7 @@ function InfoPanel({ item, meta, docked, crop, tags, histogram, onSaveLook, onRe
       })
       .catch(() => {});
   };
-  const fileLabel = [...item.paths, ...(item.live ? [item.live] : [])].map((p) => p.split(/[\\/]/).pop()).join("  +  ");
+  const fileLabel = [...item.paths, ...(item.live && !item.paths.includes(item.live) ? [item.live] : [])].map((p) => p.split(/[\\/]/).pop()).join("  +  ");
   const exposureText = meta ? [exposureLine(meta), equivalent].filter(Boolean).join("  ·  ") : "";
   const hasExposureGrid = !!(x?.focal || x?.aperture || x?.shutter || x?.iso);
   const biasText = x?.bias ? `${x.bias > 0 ? "+" : ""}${Number(x.bias.toFixed(1))} EV` : "";

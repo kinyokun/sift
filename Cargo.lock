@@ -4751,6 +4751,7 @@ dependencies = [
  "image",
  "jpeg-decoder",
  "jpeg-encoder",
+ "jxl-oxide",
  "rawler",
  "rayon",
  "serde",

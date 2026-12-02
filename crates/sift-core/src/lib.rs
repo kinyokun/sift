@@ -21,6 +21,7 @@ pub mod histogram;
 pub mod frame;
 pub mod io;
 pub mod jpeg;
+pub mod jxl;
 pub mod level;
 pub mod live;
 pub mod look;

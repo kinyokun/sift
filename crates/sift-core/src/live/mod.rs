@@ -300,6 +300,155 @@ pub fn movie_of(still: &Path, movie: &Path) -> Option<PathBuf> {
     still_has(still, &id).ok()?.then(|| movie.to_path_buf())
 }
 
+/// Maximum size accepted when extracting an embedded Motion Photo video (128 MiB).
+const MAX_MOTION_VIDEO: u64 = 128 << 20;
+
+fn looks_like_mp4(src: &crate::io::Src, offset: u64, len: u64) -> bool {
+    if !(24..=MAX_MOTION_VIDEO).contains(&len) || offset.checked_add(len).is_none_or(|end| end > src.len()) {
+        return false;
+    }
+    src.read(offset, 8).is_some_and(|h| {
+        let box_sz = u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as u64;
+        &h[4..8] == b"ftyp" && (12..=len).contains(&box_sz)
+    })
+}
+
+/// Reads an XML attribute value (`name="val"` or `name='val'`) from `chunk`.
+fn xml_attr<'a>(chunk: &'a str, name: &str) -> Option<&'a str> {
+    for sep in ["=\"", "='"] {
+        let needle = format!("{name}{sep}");
+        if let Some(pos) = chunk.find(&needle) {
+            let quote = sep.as_bytes()[1] as char;
+            return chunk[pos + needle.len()..].split(quote).next();
+        }
+    }
+    None
+}
+
+/// Parses Google / Android Motion Photo v2 (`Container:Directory`) and v1
+/// (`GCamera:MicroVideoOffset`) XMP metadata and returns `(offset, len)` of
+/// the embedded MP4 inside `file_len`, if present.
+fn motion_photo_range_from_xmp(xmp: &str, file_len: u64) -> Option<(u64, u64)> {
+    // Motion Photo v2 (Android 11+, Pixel, Samsung, Xiaomi, Ultra HDR Motion Photos):
+    // Items in Container:Directory are ordered Primary, [GainMap, ...], MotionPhoto, [trailing...].
+    // Lengths of items after Primary sum from the end of the file backward.
+    if xmp.contains("Container:Directory") || xmp.contains("MotionPhoto") {
+        let mut items: Vec<(String, String, u64)> = Vec::new();
+        for seg in xmp.split("Container:Item").skip(1) {
+            // Stop at the end of this element / tag.
+            let body = seg.split("</rdf:li>").next().unwrap_or(seg);
+            let mime = xml_attr(body, "Item:Mime").unwrap_or("").to_ascii_lowercase();
+            let semantic = xml_attr(body, "Item:Semantic").unwrap_or("").to_string();
+            let length = xml_attr(body, "Item:Length").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
+            if !mime.is_empty() || !semantic.is_empty() {
+                items.push((mime, semantic, length));
+            }
+        }
+        // Compute each trailing item's offset counting back from EOF.
+        let mut tail = file_len;
+        for (mime, semantic, length) in items.iter().rev() {
+            if *length == 0 {
+                continue;
+            }
+            let Some(start) = tail.checked_sub(*length) else { break };
+            let is_video = mime.starts_with("video/") || semantic.eq_ignore_ascii_case("MotionPhoto") || semantic.eq_ignore_ascii_case("MotionPhotoVideo");
+            if is_video {
+                return Some((start, *length));
+            }
+            tail = start;
+        }
+    }
+    // Motion Photo v1 (Google MicroVideo): GCamera:MicroVideo="1" + GCamera:MicroVideoOffset="N"
+    if xmp.contains("MicroVideoOffset") {
+        let micro = xml_attr(xmp, "GCamera:MicroVideo").or_else(|| xml_attr(xmp, "MicroVideo"));
+        if micro.is_none_or(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true")) {
+            let off_str = xml_attr(xmp, "GCamera:MicroVideoOffset")
+                .or_else(|| xml_attr(xmp, "MicroVideoOffset"))
+                .or_else(|| {
+                    let s = xmp.find("MicroVideoOffset>")?;
+                    let rest = &xmp[s + "MicroVideoOffset>".len()..];
+                    rest.split('<').next()
+                });
+            if let Some(len) = off_str.and_then(|v| v.trim().parse::<u64>().ok()).filter(|&v| v > 24 && v < file_len) {
+                return Some((file_len - len, len));
+            }
+        }
+    }
+    None
+}
+
+/// If `path` is an Android / Samsung Motion Photo (a JPEG with an embedded MP4
+/// trailer, or a Samsung HEIC with a top-level `mpvd` box), returns the byte
+/// range `(offset, len)` of the embedded MP4 video.
+pub fn motion_photo_range(path: &Path) -> Option<(u64, u64)> {
+    let is_jpg = crate::formats::is_jpeg(path);
+    let is_heif = crate::formats::is_heif(path);
+    if !is_jpg && !is_heif {
+        return None;
+    }
+    let src = crate::io::Src::open(path).ok()?;
+    let file_len = src.len();
+    if file_len < 64 {
+        return None;
+    }
+    if is_heif {
+        // Samsung Motion Photo HEIC stores its MP4 inside a top-level `mpvd` box.
+        for b in crate::container::boxes(&src, 0, file_len) {
+            if &b.kind == b"mpvd" && looks_like_mp4(&src, b.body, b.body_len) {
+                return Some((b.body, b.body_len));
+            }
+        }
+        return None;
+    }
+    // JPEG: inspect XMP packet first (fast header scan, zero image decode).
+    if let Some(info) = crate::jpeg::scan(&src, 0) {
+        if let Some((xmp_pos, xmp_len)) = info.xmp {
+            if xmp_len <= (1 << 20) {
+                if let Some(raw) = src.read(xmp_pos, xmp_len) {
+                    let xmp = String::from_utf8_lossy(&raw);
+                    if let Some((off, len)) = motion_photo_range_from_xmp(&xmp, file_len) {
+                        if looks_like_mp4(&src, off, len) {
+                            return Some((off, len));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Samsung legacy JPEG trailer: ends with `SEFT` magic in the last 16 bytes
+    // and marks the embedded MP4 with `MotionPhoto_Data`.
+    let tail_len = file_len.min(64) as usize;
+    let tail = src.read(file_len - tail_len as u64, tail_len)?;
+    if find(&tail, b"SEFT").is_some() {
+        // Scan backwards in bounded chunks for `MotionPhoto_Data` (at most 32 MiB from EOF).
+        let scan_len = file_len.min(32 << 20) as usize;
+        let start = file_len - scan_len as u64;
+        let data = src.read(start, scan_len)?;
+        const MARKER: &[u8] = b"MotionPhoto_Data";
+        if let Some(pos) = find(&data, MARKER) {
+            let mp4_start = start + (pos + MARKER.len()) as u64;
+            // Exclude trailing SEFT metadata directory if present after the MP4 boxes.
+            let mut mp4_len = file_len - mp4_start;
+            if let Some(sefh) = find(&data[pos + MARKER.len()..], b"SEFH") {
+                if sefh >= 24 {
+                    mp4_len = sefh as u64;
+                }
+            }
+            if looks_like_mp4(&src, mp4_start, mp4_len) {
+                return Some((mp4_start, mp4_len));
+            }
+        }
+    }
+    None
+}
+
+/// Extracts the embedded MP4 video bytes from an Android / Samsung Motion Photo.
+pub fn extract_motion_photo(path: &Path) -> Result<Vec<u8>> {
+    let (offset, len) = motion_photo_range(path).ok_or(Error::NoPreview)?;
+    let src = crate::io::Src::open(path)?;
+    src.read(offset, len as usize).ok_or(Error::Malformed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,6 +551,73 @@ mod tests {
         assert_eq!(bundle_members(&bundle), Some((bundle.join("IMG_1_live.JPG"), bundle.join("IMG_1_live.MOV"))));
         std::fs::remove_file(bundle.join("IMG_1_live.MOV")).unwrap();
         assert_eq!(bundle_members(&bundle), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn android_and_samsung_motion_photos_are_detected_and_extracted() {
+        let dir = std::env::temp_dir().join(format!("sift-motion-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = image::RgbImage::from_fn(8, 8, |x, y| image::Rgb([(x * 30) as u8, (y * 30) as u8, 80]));
+        let base_jpg = crate::preview::encode_jpeg(&img, 90).unwrap();
+        let mut fake_mp4 = boxed(b"ftyp", b"mp42\0\0\0\0mp42isom");
+        fake_mp4.extend_from_slice(&boxed(b"mdat", &[0x55u8; 64]));
+
+        let with_xmp = |xmp: &str| {
+            let mut body = crate::jpeg::XMP_HEADER.to_vec();
+            body.extend_from_slice(xmp.as_bytes());
+            let mut seg = vec![0xFF, 0xE1];
+            seg.extend_from_slice(&((body.len() + 2) as u16).to_be_bytes());
+            seg.extend_from_slice(&body);
+            let mut out = base_jpg[..2].to_vec();
+            out.extend_from_slice(&seg);
+            out.extend_from_slice(&base_jpg[2..]);
+            out.extend_from_slice(&fake_mp4);
+            out
+        };
+
+        // 1. Motion Photo v2 (Container:Directory)
+        let xmp_v2 = format!(
+            "<x:xmpmeta><rdf:RDF><rdf:Description Camera:MotionPhoto=\"1\"><Container:Directory><rdf:Seq>\
+             <rdf:li><Container:Item Item:Mime=\"image/jpeg\" Item:Semantic=\"Primary\"/></rdf:li>\
+             <rdf:li><Container:Item Item:Mime=\"video/mp4\" Item:Semantic=\"MotionPhoto\" Item:Length=\"{}\"/></rdf:li>\
+             </rdf:Seq></Container:Directory></rdf:Description></rdf:RDF></x:xmpmeta>",
+            fake_mp4.len()
+        );
+        let p_v2 = dir.join("pixel_v2.jpg");
+        std::fs::write(&p_v2, with_xmp(&xmp_v2)).unwrap();
+        assert_eq!(extract_motion_photo(&p_v2).unwrap(), fake_mp4);
+
+        // 2. Motion Photo v1 (MicroVideoOffset)
+        let xmp_v1 = format!(
+            "<x:xmpmeta><rdf:RDF><rdf:Description GCamera:MicroVideo=\"1\" GCamera:MicroVideoOffset=\"{}\"/></rdf:RDF></x:xmpmeta>",
+            fake_mp4.len()
+        );
+        let p_v1 = dir.join("pixel_v1.jpg");
+        std::fs::write(&p_v1, with_xmp(&xmp_v1)).unwrap();
+        assert_eq!(extract_motion_photo(&p_v1).unwrap(), fake_mp4);
+
+        // 3. Samsung legacy SEFT + MotionPhoto_Data
+        let mut sam_jpg = base_jpg.clone();
+        sam_jpg.extend_from_slice(b"MotionPhoto_Data");
+        sam_jpg.extend_from_slice(&fake_mp4);
+        sam_jpg.extend_from_slice(b"SEFH\0\0\0\0SEFT");
+        let p_sam = dir.join("samsung.jpg");
+        std::fs::write(&p_sam, &sam_jpg).unwrap();
+        assert_eq!(extract_motion_photo(&p_sam).unwrap(), fake_mp4);
+
+        // 4. Samsung HEIC with top-level `mpvd` box
+        let mut sam_heic = crate::container::tests::heif(&[], b"", 16);
+        sam_heic.extend_from_slice(&boxed(b"mpvd", &fake_mp4));
+        let p_heic = dir.join("samsung.heic");
+        std::fs::write(&p_heic, &sam_heic).unwrap();
+        assert_eq!(extract_motion_photo(&p_heic).unwrap(), fake_mp4);
+
+        // 5. Ordinary JPEG has no motion photo
+        let p_plain = dir.join("plain.jpg");
+        std::fs::write(&p_plain, &base_jpg).unwrap();
+        assert_eq!(motion_photo_range(&p_plain), None);
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

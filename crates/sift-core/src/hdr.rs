@@ -32,7 +32,7 @@ pub enum Hdr {
 /// The kind of HDR photo `p` (read from `src`) is, if it is one.
 pub fn of(src: &Src, p: &Parsed) -> Option<Hdr> {
     match p.format {
-        Format::Heif => p.hdr,
+        Format::Heif | Format::Avif | Format::Jxl | Format::Cr3 => p.hdr,
         Format::Jpeg => gain_map(src, p).map(|_| Hdr::GainMap),
         _ => None,
     }
@@ -288,6 +288,26 @@ pub fn picture(path: &Path, edge: u32) -> Result<Option<Picture>> {
             None => Ok(None),
         },
         (Format::Heif, Some(_)) => crate::heif::hdr(path, edge),
+        (Format::Avif, Some(_)) => {
+            #[cfg(target_vendor = "apple")]
+            {
+                rendered(path, edge)
+            }
+            #[cfg(not(target_vendor = "apple"))]
+            {
+                Ok(None)
+            }
+        }
+        (Format::Jxl, Some(_)) => crate::jxl::hdr(path, edge),
+        (Format::Cr3, Some(_)) => {
+            let full = container::parse(&src);
+            if let Some(h) = &full.hevc_preview {
+                let sample = src.read(h.offset, h.len as usize).ok_or(Error::Malformed)?;
+                crate::heif::hdr_hevc_preview(&h.hvcc, &sample, h.width, h.height, h.colr.as_deref(), exif::orientation(&full), edge)
+            } else {
+                Ok(None)
+            }
+        }
         _ => Ok(None),
     }
 }

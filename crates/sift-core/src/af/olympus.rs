@@ -38,7 +38,7 @@ pub fn parse(mn: &MakerNote, p: &Parsed) -> Option<AfInfo> {
 
     let focus_mode = settings.get(0x0301).map(|e| t.uints(e)).unwrap_or_default();
     let manual = focus_mode.first() == Some(&10)
-        || (focus_mode.first().is_none() && focus_mode.get(1).is_some_and(|m| m & (1 << 4) != 0));
+        || (focus_mode.is_empty() && focus_mode.get(1).is_some_and(|m| m & (1 << 4) != 0));
     let af_used = settings.get(0x0302).and_then(|e| t.uints(e).first().copied());
     let af_ready = settings.get(0x0303).and_then(|e| t.uint(e));
     let focused = !manual && af_used != Some(0) && af_ready != Some(0);

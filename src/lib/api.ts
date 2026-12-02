@@ -342,7 +342,7 @@ export const api = {
   listAlbums: () => invoke<Album[]>("list_albums"),
   importFiles: (sources: string[], album: string) => invoke<string>("import_files", { sources, album }),
   /** Saves photos to the system photo library, a Live Photo's movie with its still; rejects with "denied" when not allowed. */
-  saveToPhotos: (items: Item[]) => invoke<number>("save_to_photos", { items: items.map((it) => ({ still: it.id, movie: it.live ?? null })) }),
+  saveToPhotos: (items: Item[]) => invoke<number>("save_to_photos", { items: items.map((it) => ({ still: it.id, movie: it.live && it.live !== it.id ? it.live : null })) }),
   applePhotosAlbums: () => invoke<AppleAlbum[]>("apple_photos_albums"),
   applePhotosOpen: (albumId: string, albumTitle: string, limit: number) => invoke<string>("apple_photos_open", { albumId, albumTitle, limit }),
   applePhotosOpenSettings: () => invoke<void>("apple_photos_open_settings"),

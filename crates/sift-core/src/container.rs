@@ -16,6 +16,10 @@ pub enum Format {
     Raf,
     /// HEVC-coded pictures in HEIF (`.heic`, `.hif`).
     Heif,
+    /// AV1-coded pictures in ISOBMFF (`.avif`).
+    Avif,
+    /// JPEG XL codestream or ISOBMFF container (`.jxl`).
+    Jxl,
     /// Anything else the `image` crate can decode (PNG, WebP, BMP, ...).
     Other,
 }
@@ -26,6 +30,20 @@ pub struct JpegRef {
     pub len: u64,
     pub width: u32,
     pub height: u32,
+}
+
+/// An embedded HEVC still preview inside a container that normally embeds JPEG
+/// (Canon CR3 in HDR PQ mode stores a 10-bit PQ HEVC preview track in `mdat`).
+#[derive(Clone, Debug)]
+pub struct HevcPreview {
+    pub offset: u64,
+    pub len: u64,
+    pub width: u32,
+    pub height: u32,
+    /// Raw `hvcC` box body (ISO/IEC 14496-15).
+    pub hvcc: Vec<u8>,
+    /// Raw `colr` box body (e.g. `nclx` colour primaries/transfer/matrix), if present.
+    pub colr: Option<Vec<u8>>,
 }
 
 /// Where the XMP packet lives, which decides how it may be rewritten.
@@ -51,18 +69,31 @@ pub struct Parsed<'a> {
     pub maker: Option<MakerNote<'a>>,
     /// Displayable embedded JPEGs, smallest first.
     pub previews: Vec<JpegRef>,
+    /// Embedded HEVC still preview (Canon CR3 HDR PQ mode), when present.
+    pub hevc_preview: Option<HevcPreview>,
     pub xmp: Option<XmpRegion>,
     /// JPEG files only: the segment table, needed to rewrite metadata.
     pub jpeg: Option<jpeg::JpegInfo>,
-    /// HEIF files only: size and orientation of the picture.
+    /// HEIF, AVIF, and JXL files: stored pixel size and container orientation.
     pub heif: Option<Heif>,
-    /// HEIF files only: the picture is HDR, by how it is coded or by a gain map.
+    /// HDR transfer or gain-map indicator (HEIF, AVIF, JXL, CR3 HDR PQ).
     pub hdr: Option<crate::hdr::Hdr>,
 }
 
 impl<'a> Parsed<'a> {
     fn empty(format: Format) -> Self {
-        Parsed { format, ifd0: None, exif: None, maker: None, previews: Vec::new(), xmp: None, jpeg: None, heif: None, hdr: None }
+        Parsed {
+            format,
+            ifd0: None,
+            exif: None,
+            maker: None,
+            previews: Vec::new(),
+            hevc_preview: None,
+            xmp: None,
+            jpeg: None,
+            heif: None,
+            hdr: None,
+        }
     }
 
     pub fn largest_preview(&self) -> Option<JpegRef> {
@@ -152,16 +183,50 @@ pub fn parse_metadata(src: &Src) -> Parsed<'_> {
     parsed
 }
 
+const JXL_CONTAINER_SIG: [u8; 12] = [0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A];
+
+fn is_avif_ftyp(head: &[u8]) -> bool {
+    if head.len() < 12 || &head[4..8] != b"ftyp" {
+        return false;
+    }
+    let major = &head[8..12];
+    if major == b"avif" || major == b"avis" {
+        return true;
+    }
+    if major != b"mif1" && major != b"msf1" {
+        return false;
+    }
+    let ftyp_len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+    let end = ftyp_len.min(head.len());
+    let mut has_avif = false;
+    let mut has_heic = false;
+    for brand in head.get(16..end).unwrap_or_default().as_chunks::<4>().0 {
+        if brand == b"avif" || brand == b"avis" {
+            has_avif = true;
+        }
+        if matches!(brand, b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"hevx") {
+            has_heic = true;
+        }
+    }
+    has_avif && !has_heic
+}
+
 pub fn parse(src: &Src) -> Parsed<'_> {
-    let head = src.read_upto(0, 32);
+    let head = src.read_upto(0, 64);
     if head.starts_with(&[0xFF, 0xD8]) {
         return parse_jpeg(src);
+    }
+    if head.starts_with(&[0xFF, 0x0A]) || head.starts_with(&JXL_CONTAINER_SIG) {
+        return parse_jxl(src);
     }
     if head.len() >= 12 && &head[4..8] == b"ftyp" && &head[8..11] == b"crx" {
         return parse_cr3(src);
     }
+    if is_avif_ftyp(&head) {
+        return parse_isobmff_image(src, Format::Avif);
+    }
     if head.len() >= 12 && &head[4..8] == b"ftyp" && HEIF_BRANDS.iter().any(|brand| head[8..12] == brand[..]) {
-        return parse_heif(src);
+        return parse_isobmff_image(src, Format::Heif);
     }
     if head.starts_with(b"FUJIFILMCCD-RAW") {
         return parse_raf(src);
@@ -454,8 +519,15 @@ fn child<'b>(list: &'b [BmffBox], kind: &[u8; 4]) -> Option<&'b BmffBox> {
     list.iter().find(|b| &b.kind == kind)
 }
 
-/// The first CR3 track is a full-resolution JPEG stored in `mdat`.
-fn cr3_track_jpeg(src: &Src, trak: &BmffBox, out: &mut Vec<JpegRef>) -> Option<()> {
+/// Inspects a CR3 track: normally a full-resolution JPEG in `mdat`, or in
+/// Canon HDR PQ mode a 10-bit PQ HEVC (`hvc1` / `CRAW` + `hvcC`) preview frame.
+fn cr3_track_preview(
+    src: &Src,
+    trak: &BmffBox,
+    out_jpegs: &mut Vec<JpegRef>,
+    out_hevc: &mut Option<HevcPreview>,
+    out_hdr: &mut Option<crate::hdr::Hdr>,
+) -> Option<()> {
     let l1 = boxes(src, trak.body, trak.end);
     let mdia = child(&l1, b"mdia")?;
     let l2 = boxes(src, mdia.body, mdia.end);
@@ -474,7 +546,56 @@ fn cr3_track_jpeg(src: &Src, trak: &BmffBox, out: &mut Vec<JpegRef>) -> Option<(
     } else {
         u32_at(&src.read(child(&l4, b"stco")?.body + 8, 4)?, 0, false)? as u64
     };
-    push_preview(src, out, offset, size);
+    let before = out_jpegs.len();
+    push_preview(src, out_jpegs, offset, size);
+    if out_jpegs.len() > before {
+        return Some(());
+    }
+    // Not a JPEG preview: inspect `stsd` for an HEVC preview (`hvc1`/`hev1`/`CRAW` carrying `hvcC`).
+    if size < 16 || offset.checked_add(size).is_none_or(|end| end > src.len()) {
+        return Some(());
+    }
+    let stsd = child(&l4, b"stsd")?;
+    if stsd.body_len <= 8 || stsd.body_len > 65536 {
+        return Some(());
+    }
+    let stsd_bytes = src.read(stsd.body + 8, stsd.body_len as usize - 8)?;
+    for (entry_kind, entry_range) in boxes_in(&stsd_bytes) {
+        if !matches!(&entry_kind, b"hvc1" | b"hev1" | b"CRAW") {
+            continue;
+        }
+        let body = &stsd_bytes[entry_range];
+        if body.len() < 86 {
+            continue;
+        }
+        let width = u16::from_be_bytes([body[24], body[25]]) as u32;
+        let height = u16::from_be_bytes([body[26], body[27]]) as u32;
+        if width == 0 || height == 0 {
+            continue;
+        }
+        // Standard VisualSampleEntry children begin at +78; Canon `CRAW` adds 4 bytes (+82).
+        for &child_off in &[78usize, 82usize] {
+            let children = boxes_in(body.get(child_off..).unwrap_or_default());
+            if let Some((_, hvcc_r)) = children.iter().find(|(k, _)| k == b"hvcC") {
+                let slice = &body[child_off..];
+                let hvcc = slice[hvcc_r.clone()].to_vec();
+                let colr = children.iter().find(|(k, _)| k == b"colr").map(|(_, r)| slice[r.clone()].to_vec());
+                let transfer = colr.as_deref().and_then(heif_transfer);
+                match transfer {
+                    Some(16) => *out_hdr = Some(crate::hdr::Hdr::Pq),
+                    Some(18) => *out_hdr = Some(crate::hdr::Hdr::Hlg),
+                    _ => {}
+                }
+                let replace = out_hevc
+                    .as_ref()
+                    .is_none_or(|prev| (width as u64 * height as u64) > (prev.width as u64 * prev.height as u64));
+                if replace {
+                    *out_hevc = Some(HevcPreview { offset, len: size, width, height, hvcc, colr });
+                }
+                break;
+            }
+        }
+    }
     Some(())
 }
 
@@ -485,7 +606,7 @@ fn parse_cr3(src: &Src) -> Parsed<'_> {
             b"moov" => {
                 for m in boxes(src, b.body, b.end) {
                     if &m.kind == b"trak" {
-                        cr3_track_jpeg(src, &m, &mut p.previews);
+                        cr3_track_preview(src, &m, &mut p.previews, &mut p.hevc_preview, &mut p.hdr);
                     }
                     if &m.kind != b"uuid" || src.read(m.body, 16).as_deref() != Some(&UUID_CANON[..]) {
                         continue;
@@ -577,12 +698,12 @@ const HEIF_BRANDS: [&[u8; 4]; 10] = [b"heic", b"heix", b"heim", b"heis", b"hevc"
 const MAX_HEIF_INDEX: u64 = 8 << 20;
 
 /// A big-endian number of `n` bytes at `at` (zero when it has no bytes).
-fn be(d: &[u8], at: usize, n: usize) -> Option<u64> {
+pub(crate) fn be(d: &[u8], at: usize, n: usize) -> Option<u64> {
     Some(d.get(at..at.checked_add(n)?)?.iter().fold(0, |v, b| v << 8 | *b as u64))
 }
 
 /// The boxes in `d`: their kind and where their payload lies in `d`.
-fn boxes_in(d: &[u8]) -> Vec<([u8; 4], std::ops::Range<usize>)> {
+pub(crate) fn boxes_in(d: &[u8]) -> Vec<([u8; 4], std::ops::Range<usize>)> {
     let mut out = Vec::new();
     let mut pos = 0;
     while let (Some(size), Some(kind)) = (be(d, pos, 4), d.get(pos + 4..pos + 8)) {
@@ -604,7 +725,7 @@ fn boxes_in(d: &[u8]) -> Vec<([u8; 4], std::ops::Range<usize>)> {
 }
 
 /// The items of a HEIF file (`iinf`): number, type, and for `mime` items the content type.
-fn heif_items(d: &[u8]) -> Vec<(u32, [u8; 4], Vec<u8>)> {
+pub(crate) fn heif_items(d: &[u8]) -> Vec<(u32, [u8; 4], Vec<u8>)> {
     let entries = d.get(if d.first() == Some(&0) { 6 } else { 8 }..).unwrap_or_default();
     boxes_in(entries)
         .into_iter()
@@ -627,7 +748,7 @@ fn heif_items(d: &[u8]) -> Vec<(u32, [u8; 4], Vec<u8>)> {
 /// Where the items stored in one piece are (`iloc`): item, how the position
 /// is counted (0 from the start of the file, 1 from the start of `idat`),
 /// position, length.
-fn heif_places(d: &[u8]) -> Option<Vec<(u32, u8, u64, u64)>> {
+pub(crate) fn heif_places(d: &[u8]) -> Option<Vec<(u32, u8, u64, u64)>> {
     let version = *d.first()?;
     let (sizes, more) = (*d.get(4)?, *d.get(5)?);
     let (offset_size, length_size, base_size) = ((sizes >> 4) as usize, (sizes & 15) as usize, (more >> 4) as usize);
@@ -660,7 +781,7 @@ fn heif_places(d: &[u8]) -> Option<Vec<(u32, u8, u64, u64)>> {
 }
 
 /// The properties of `item` (`iprp`), in the order the file applies them.
-fn heif_properties(iprp: &[u8], item: u32) -> Vec<([u8; 4], &[u8])> {
+pub(crate) fn heif_properties(iprp: &[u8], item: u32) -> Vec<([u8; 4], &[u8])> {
     let parts = boxes_in(iprp);
     let part = |kind: &[u8; 4]| parts.iter().find(|(k, _)| k == kind).map(|(_, r)| &iprp[r.clone()]);
     let (Some(all), Some(uses)) = (part(b"ipco"), part(b"ipma")) else { return Vec::new() };
@@ -689,7 +810,7 @@ fn heif_properties(iprp: &[u8], item: u32) -> Vec<([u8; 4], &[u8])> {
 /// The EXIF orientation that shows a picture as a HEIF's transforms do:
 /// `irot` turns it anticlockwise in quarter turns, `imir` mirrors it, one
 /// after the other in the order they are listed.
-fn heif_orientation(properties: &[([u8; 4], &[u8])]) -> u8 {
+pub(crate) fn heif_orientation(properties: &[([u8; 4], &[u8])]) -> u8 {
     // Which corner of the stored picture ends up top left, top right, bottom left, bottom right.
     let mut corners = [0u8, 1, 2, 3];
     for (kind, body) in properties {
@@ -714,7 +835,7 @@ fn heif_orientation(properties: &[([u8; 4], &[u8])]) -> u8 {
 
 /// The transfer function (ITU-T H.273) a `colr` property names: in its
 /// `nclx` form, or in the `cicp` tag of the ICC profile it holds.
-fn heif_transfer(d: &[u8]) -> Option<u64> {
+pub(crate) fn heif_transfer(d: &[u8]) -> Option<u64> {
     match d.get(..4)? {
         b"nclx" => be(d, 6, 2),
         b"prof" | b"rICC" => {
@@ -732,8 +853,37 @@ fn heif_transfer(d: &[u8]) -> Option<u64> {
     }
 }
 
-fn parse_heif(src: &Src) -> Parsed<'_> {
-    let mut p = Parsed::empty(Format::Heif);
+fn parse_jxl(src: &Src) -> Parsed<'_> {
+    let mut p = Parsed::empty(Format::Jxl);
+    let head = src.read_upto(0, 65536);
+    if head.starts_with(&JXL_CONTAINER_SIG) {
+        for b in boxes(src, 0, src.len()) {
+            match &b.kind {
+                b"Exif" if p.ifd0.is_none() && b.body_len >= 12 => {
+                    if let Some(skip) = src.read(b.body, 4).and_then(|h| u32_at(&h, 0, false)) {
+                        if let Some((tiff, off)) = Tiff::open(src, b.body + 4 + skip as u64) {
+                            if let Some(ifd0) = tiff.ifd(off) {
+                                attach_exif(&mut p, tiff, ifd0);
+                            }
+                        }
+                    }
+                }
+                b"xml " if p.xmp.is_none() && b.body_len > 0 && b.body_len <= (8 << 20) => {
+                    p.xmp = Some(XmpRegion { pos: b.body, len: b.body_len as usize });
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(probe) = crate::jxl::probe_bytes(&head) {
+        p.heif = Some(Heif { width: probe.width, height: probe.height, orientation: probe.orientation });
+        p.hdr = probe.hdr;
+    }
+    p
+}
+
+fn parse_isobmff_image(src: &Src, format: Format) -> Parsed<'_> {
+    let mut p = Parsed::empty(format);
     let top = boxes(src, 0, src.len());
     let Some(meta) = child(&top, b"meta").filter(|m| (4..=MAX_HEIF_INDEX).contains(&m.body_len)) else { return p };
     // The index starts with four bytes of version and flags.
@@ -956,5 +1106,91 @@ pub(crate) mod tests {
         let mut tiff = rw2(&gh6);
         tiff[2] = 0x2A;
         assert_eq!(parse(&Src::mem(tiff)).recorded_crop(), None);
+    }
+
+    #[test]
+    fn avif_container_is_recognized_with_exif_xmp_and_hdr() {
+        let mut avif = heif(&[(b"colr", b"nclx\x00\x09\x00\x10\x00\x09\x80")], b"", 0);
+        avif[8..12].copy_from_slice(b"avif");
+        avif[20..24].copy_from_slice(b"avif");
+        let src = Src::mem(avif);
+        let p = parse(&src);
+        assert_eq!(p.format, Format::Avif);
+        assert_eq!(p.heif, Some(Heif { width: 6000, height: 4000, orientation: 1 }));
+        assert_eq!(p.hdr, Some(crate::hdr::Hdr::Pq));
+        assert_eq!(crate::exif::read(&p).make.as_deref(), Some("Ace"));
+        assert!(p.xmp.is_some());
+
+        let mut mif_avif = heif(&[], b"", 0);
+        mif_avif[8..12].copy_from_slice(b"mif1");
+        mif_avif[20..24].copy_from_slice(b"avif");
+        assert_eq!(parse(&Src::mem(mif_avif)).format, Format::Avif);
+    }
+
+    #[test]
+    fn jxl_isobmff_container_extracts_exif_and_xmp() {
+        let mut tiff = b"II\x2A\0\x08\0\0\0\x01\0".to_vec();
+        tiff.extend([0x0F, 0x01, 2, 0, 5, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0]);
+        tiff.extend(b"Sony\0");
+        let mut exif_box = b"\0\0\0\x06Exif\0\0".to_vec();
+        exif_box.extend(&tiff);
+
+        let mut jxl = JXL_CONTAINER_SIG.to_vec();
+        jxl.extend(boxed(b"ftyp", b"jxl \0\0\0\0jxl "));
+        jxl.extend(boxed(b"Exif", &exif_box));
+        jxl.extend(boxed(b"xml ", b"<x:xmpmeta>jxl</x:xmpmeta>"));
+        let src = Src::mem(jxl);
+        let p = parse(&src);
+        assert_eq!(p.format, Format::Jxl);
+        assert_eq!(crate::exif::read(&p).make.as_deref(), Some("Sony"));
+        let xmp = p.xmp.expect("XMP");
+        assert_eq!(src.read(xmp.pos, xmp.len).as_deref(), Some(&b"<x:xmpmeta>jxl</x:xmpmeta>"[..]));
+    }
+
+    #[test]
+    fn cr3_hdr_pq_hevc_preview_track_is_extracted() {
+        let fake_hvcc = vec![1, 2, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 90, 0xF0, 0, 0xFC, 0xFD, 0xFA, 0xFA, 0, 0, 0x0F, 0];
+        let pq_colr = b"nclx\x00\x09\x00\x10\x00\x09\x80";
+        let sample = vec![0u8, 0, 0, 12, 0x26, 0x01, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+
+        let mut craw_body = vec![0u8; 82];
+        craw_body[24..26].copy_from_slice(&6000u16.to_be_bytes());
+        craw_body[26..28].copy_from_slice(&4000u16.to_be_bytes());
+        craw_body.extend(boxed(b"hvcC", &fake_hvcc));
+        craw_body.extend(boxed(b"colr", pq_colr));
+
+        let mut stsd_body = vec![0, 0, 0, 0, 0, 0, 0, 1];
+        stsd_body.extend(boxed(b"CRAW", &craw_body));
+        let stsd = boxed(b"stsd", &stsd_body);
+
+        let mut stsz_body = vec![0, 0, 0, 0];
+        stsz_body.extend((sample.len() as u32).to_be_bytes());
+        stsz_body.extend(1u32.to_be_bytes());
+        let stsz = boxed(b"stsz", &stsz_body);
+
+        let make_cr3 = |mdat_off: u32| {
+            let mut stco_body = vec![0, 0, 0, 0, 0, 0, 0, 1];
+            stco_body.extend(mdat_off.to_be_bytes());
+            let mut stbl_body = stsd.clone();
+            stbl_body.extend(&stsz);
+            stbl_body.extend(boxed(b"stco", &stco_body));
+            let trak = boxed(b"trak", &boxed(b"mdia", &boxed(b"minf", &boxed(b"stbl", &stbl_body))));
+            let mut file = boxed(b"ftyp", b"crx \0\0\0\x01crx isom");
+            file.extend(boxed(b"moov", &trak));
+            file
+        };
+        let mdat_off = (make_cr3(0).len() + 8) as u32;
+        let mut cr3 = make_cr3(mdat_off);
+        cr3.extend(boxed(b"mdat", &sample));
+
+        let src = Src::mem(cr3);
+        let p = parse(&src);
+        assert_eq!(p.format, Format::Cr3);
+        assert_eq!(p.hdr, Some(crate::hdr::Hdr::Pq));
+        let hevc = p.hevc_preview.expect("HEVC preview");
+        assert_eq!((hevc.width, hevc.height), (6000, 4000));
+        assert_eq!(hevc.hvcc, fake_hvcc);
+        assert_eq!(hevc.colr.as_deref(), Some(&pq_colr[..]));
+        assert_eq!(src.read(hevc.offset, hevc.len as usize).as_deref(), Some(sample.as_slice()));
     }
 }

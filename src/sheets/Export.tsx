@@ -183,7 +183,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
   }
   // The copy job gets every file of a shot; a look is rendered from its RAW even when only JPEGs are wanted.
   // The movie of a Live Photo goes with its still.
-  const wanted = kept.map((it) => (it.live && kind !== "raw" ? [...it.paths, it.live] : it.paths));
+  const wanted = kept.map((it) => (it.live && !it.paths.includes(it.live) && kind !== "raw" ? [...it.paths, it.live] : it.paths));
 
   // Show what the first and last file will be called; sorted by tag, those of the first folder.
   const first = folders[0];
@@ -581,7 +581,7 @@ export function TransferSheet({ onClose }: { onClose: () => void }) {
   const [info, setInfo] = useState<Awaited<ReturnType<typeof api.transferStart>> | null>(null);
   const [received, setReceived] = useState(0);
   const [error, setError] = useState("");
-  const files = useRef(scopes[initial].flatMap((it) => (it.live ? [...it.paths, it.live] : it.paths)));
+  const files = useRef(scopes[initial].flatMap((it) => (it.live && !it.paths.includes(it.live) ? [...it.paths, it.live] : it.paths)));
 
   useEffect(() => {
     let closed = false;

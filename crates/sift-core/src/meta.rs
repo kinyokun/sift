@@ -143,6 +143,11 @@ pub fn read(path: &Path) -> Result<Meta> {
     let level = exif.make.as_deref().and_then(|make| level::read(&p, make, exif.model.as_deref().unwrap_or("")));
     let raw = formats::is_raw(path);
     let (mut pw, mut ph) = p.largest_preview().map_or((0, 0), |j| (j.width, j.height));
+    if let Some(hevc) = &p.hevc_preview {
+        if (hevc.width as u64 * hevc.height as u64) > (pw as u64 * ph as u64) {
+            (pw, ph) = (hevc.width, hevc.height);
+        }
+    }
     // Every rendition of an RW2 shot in another aspect ratio than the sensor's is cut to the picture.
     if let Some(crop) = p.recorded_crop() {
         let cut = |w: u32, h: u32| if crop.fits(w, h) { let (_, _, w, h) = crop.rect(w, h); (w, h) } else { (w, h) };

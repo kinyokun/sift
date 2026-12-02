@@ -233,12 +233,22 @@ pub fn scan(dir: &Path, pair: bool, prefer_raw: bool, deep: bool) -> CmdResult<V
         // or the RAW's embedded preview when the user prefers that.
         g.sort_by_key(|p| if prefer_raw { (!formats::is_raw(p), false) } else { (!formats::is_jpeg(p), formats::is_raw(p)) });
     }
-    // One round trip each on a network share, so all at once.
-    let stats = crate::briefs::each(&groups, crate::briefs::READERS, |g| stat(&g[0]));
+    // One round trip each on a network share, so all at once. Also checks
+    // Live Photo pairs and embedded Android/Samsung Motion Photos in parallel.
+    let stats = crate::briefs::each(&groups, crate::briefs::READERS, |g| {
+        let primary = &g[0];
+        let (size, mtime) = stat(primary);
+        let live = movies
+            .get(&shot_key(primary))
+            .and_then(|m| sift_core::live::movie_of(primary, m))
+            .or_else(|| sift_core::live::motion_photo_range(primary).map(|_| primary.to_path_buf()))
+            .map(|m| m.to_string_lossy().into_owned());
+        (size, mtime, live)
+    });
     Ok(groups
         .into_iter()
         .zip(stats)
-        .map(|(g, (size, mtime))| {
+        .map(|(g, (size, mtime, live))| {
             let primary = &g[0];
             Item {
                 id: primary.to_string_lossy().into_owned(),
@@ -246,7 +256,7 @@ pub fn scan(dir: &Path, pair: bool, prefer_raw: bool, deep: bool) -> CmdResult<V
                 raw: g.iter().any(|p| formats::is_raw(p)),
                 paired: g.len() > 1,
                 dir: folders_of(dir, primary).join("/"),
-                live: movies.get(&shot_key(primary)).and_then(|m| sift_core::live::movie_of(primary, m)).map(|m| m.to_string_lossy().into_owned()),
+                live,
                 paths: g.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
                 size,
                 mtime,
