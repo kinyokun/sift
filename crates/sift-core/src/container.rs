@@ -392,12 +392,26 @@ fn parse_tiff(src: &Src) -> Option<Parsed<'_>> {
         }
     }
 
-    // Nikon keeps a mid-size preview in its MakerNote (PreviewIFD, tag 0x0011).
+    // Nikon keeps a mid-size preview in its MakerNote (PreviewIFD, tag 0x0011);
+    // Olympus / OM System keeps a ~1 MB JPEG preview in MakerNote CameraSettingsIFD
+    // (tag 0x2020: PreviewImageStart 0x0101, PreviewImageLength 0x0102).
     if let Some(mn) = p.maker {
         if let Some(inner) = nikon_maker_tiff(src, &mn) {
             if let Some(ifd) = inner.0.ifd(inner.1) {
                 if let Some(pv) = ifd.get(0x0011).and_then(|e| inner.0.uint(e)).and_then(|o| inner.0.ifd(o)) {
                     ifd_previews(src, &inner.0, &pv, &mut p.previews);
+                }
+            }
+        } else if let Some((ot, oifd)) = olympus_maker_ifd(&mn) {
+            if let Some(cs) = oifd.get(0x2020).and_then(|e| ot.uint(e)).and_then(|o| ot.ifd(o)) {
+                let valid = cs.get(0x0100).and_then(|e| ot.uint(e)).unwrap_or(1);
+                if valid != 0 {
+                    if let (Some(off), Some(len)) = (
+                        cs.get(0x0101).and_then(|e| ot.uint(e)),
+                        cs.get(0x0102).and_then(|e| ot.uint(e)),
+                    ) {
+                        push_preview(src, &mut p.previews, ot.base + off as u64, len as u64);
+                    }
                 }
             }
         }
@@ -599,6 +613,60 @@ fn cr3_track_preview(
     Some(())
 }
 
+/// Extracts a single-frame HEVC preview from a Canon CR3 version-1 `PRVW` box
+/// (written in HDR PQ mode: `CISZ`, `hvcC`, `colr`, `pixi`, `IMGD` carrying a
+/// 4-byte payload length followed by length-prefixed HVCC NAL units).
+fn cr3_prvw_hevc(
+    src: &Src,
+    prvw: &BmffBox,
+    hdr: &[u8],
+    out_hevc: &mut Option<HevcPreview>,
+    out_hdr: &mut Option<crate::hdr::Hdr>,
+) {
+    let width = u16::from_be_bytes([hdr[6], hdr[7]]) as u32;
+    let height = u16::from_be_bytes([hdr[8], hdr[9]]) as u32;
+    if width == 0 || height == 0 {
+        return;
+    }
+    let mut hvcc: Option<Vec<u8>> = None;
+    let mut colr: Option<Vec<u8>> = None;
+    let mut imgd: Option<(u64, u64)> = None;
+    for child in boxes(src, prvw.body + 16, prvw.end) {
+        match &child.kind {
+            b"hvcC" if child.body_len <= 65536 => {
+                hvcc = src.read(child.body, child.body_len as usize);
+            }
+            b"colr" if child.body_len <= 4096 => {
+                colr = src.read(child.body, child.body_len as usize);
+            }
+            b"IMGD" if child.body_len > 4 => {
+                if let Some(len_bytes) = src.read(child.body, 4) {
+                    let payload_len = u32::from_be_bytes([len_bytes[0], len_bytes[1], len_bytes[2], len_bytes[3]]) as u64;
+                    let avail = child.body_len - 4;
+                    let len = if payload_len > 0 && payload_len <= avail { payload_len } else { avail };
+                    imgd = Some((child.body + 4, len));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = colr.as_deref().and_then(heif_transfer) {
+        match t {
+            16 => *out_hdr = Some(crate::hdr::Hdr::Pq),
+            18 => *out_hdr = Some(crate::hdr::Hdr::Hlg),
+            _ => {}
+        }
+    }
+    if let (Some(hvcc), Some((offset, len))) = (hvcc, imgd) {
+        let replace = out_hevc
+            .as_ref()
+            .is_none_or(|prev| (width as u64 * height as u64) > (prev.width as u64 * prev.height as u64));
+        if replace {
+            *out_hevc = Some(HevcPreview { offset, len, width, height, hvcc, colr });
+        }
+    }
+}
+
 fn parse_cr3(src: &Src) -> Parsed<'_> {
     let mut p = Parsed::empty(Format::Cr3);
     for b in boxes(src, 0, src.len()) {
@@ -639,12 +707,17 @@ fn parse_cr3(src: &Src) -> Parsed<'_> {
                 if id == UUID_XMP {
                     p.xmp = Some(XmpRegion { pos: b.body + 16, len: (b.body_len - 16) as usize });
                 } else if id == UUID_PREVIEW {
-                    // uuid payload: 8 bytes, then a PRVW box whose JPEG starts 24 bytes in.
+                    // uuid payload: 8 bytes, then a PRVW box (version 0: JPEG at +16;
+                    // version 1: Canon HDR PQ HEVC preview with CISZ/hvcC/colr/IMGD boxes).
                     for c in boxes(src, b.body + 24, b.end) {
                         if &c.kind == b"PRVW" {
                             if let Some(h) = src.read(c.body, 16) {
-                                let size = u32_at(&h, 12, false).unwrap_or(0) as u64;
-                                push_preview(src, &mut p.previews, c.body + 16, size);
+                                if h[0] == 0 {
+                                    let size = u32_at(&h, 12, false).unwrap_or(0) as u64;
+                                    push_preview(src, &mut p.previews, c.body + 16, size);
+                                } else {
+                                    cr3_prvw_hevc(src, &c, &h, &mut p.hevc_preview, &mut p.hdr);
+                                }
                             }
                         }
                     }

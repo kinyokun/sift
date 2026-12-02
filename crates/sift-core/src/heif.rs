@@ -157,16 +157,19 @@ pub fn decode_hevc_preview(
     orientation: u8,
     edge: u32,
 ) -> Result<RgbImage> {
+    #[cfg(any(target_vendor = "apple", feature = "heif"))]
+    let wrapped = wrap_hevc_as_heif(hvcc, sample, width, height, colr, orientation);
+    #[cfg(target_vendor = "apple")]
+    let system = crate::apple::pixels_bytes(&wrapped, edge);
+    #[cfg(not(target_vendor = "apple"))]
+    let system: Result<RgbImage> = Err(Error::Unsupported("HEVC previews cannot be decoded in this build"));
     #[cfg(feature = "heif")]
-    {
-        let wrapped = wrap_hevc_as_heif(hvcc, sample, width, height, colr, orientation);
-        bundled_bytes(&wrapped, edge)
+    if system.is_err() {
+        return bundled_bytes(&wrapped, edge);
     }
-    #[cfg(not(feature = "heif"))]
-    {
-        let _ = (hvcc, sample, width, height, colr, orientation, edge);
-        Err(Error::Unsupported("HEVC previews cannot be decoded in this build"))
-    }
+    #[cfg(not(any(target_vendor = "apple", feature = "heif")))]
+    let _ = (hvcc, sample, width, height, colr, orientation, edge);
+    system
 }
 
 /// Decodes an HDR HEVC still preview (e.g. Canon CR3 HDR PQ) into a gain-map [`Picture`].
@@ -179,16 +182,24 @@ pub fn hdr_hevc_preview(
     orientation: u8,
     edge: u32,
 ) -> Result<Option<Picture>> {
+    #[cfg(any(target_vendor = "apple", feature = "heif"))]
+    let wrapped = wrap_hevc_as_heif(hvcc, sample, width, height, colr, orientation);
+    #[cfg(target_vendor = "apple")]
+    let system: Result<Option<Picture>> = (|| {
+        let base = crate::apple::pixels_bytes(&wrapped, edge)?;
+        let (w, h) = Picture::gain_size(base.width(), base.height());
+        let (light, lw, lh) = crate::apple::light_bytes(&wrapped, w.max(h))?;
+        Ok(Some(Picture::from_renditions(base, &light, lw, lh)))
+    })();
+    #[cfg(not(target_vendor = "apple"))]
+    let system: Result<Option<Picture>> = Err(Error::Unsupported("HEVC previews cannot be decoded in this build"));
     #[cfg(feature = "heif")]
-    {
-        let wrapped = wrap_hevc_as_heif(hvcc, sample, width, height, colr, orientation);
-        bundled_hdr_bytes(&wrapped, edge)
+    if system.is_err() {
+        return bundled_hdr_bytes(&wrapped, edge);
     }
-    #[cfg(not(feature = "heif"))]
-    {
-        let _ = (hvcc, sample, width, height, colr, orientation, edge);
-        Ok(None)
-    }
+    #[cfg(not(any(target_vendor = "apple", feature = "heif")))]
+    let _ = (hvcc, sample, width, height, colr, orientation, edge);
+    system
 }
 
 /// What the bundled decoder gives: sRGB pixels, or for a picture coded for

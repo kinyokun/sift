@@ -13,7 +13,7 @@ use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
 use core_foundation::url::CFURL;
 use core_foundation_sys::base::{kCFAllocatorDefault, CFRelease, CFTypeRef};
-use core_foundation_sys::data::{CFDataCreateMutable, CFDataGetBytePtr, CFDataGetLength, CFMutableDataRef};
+use core_foundation_sys::data::{CFDataCreate, CFDataCreateMutable, CFDataGetBytePtr, CFDataGetLength, CFDataRef, CFMutableDataRef};
 use core_foundation_sys::dictionary::CFDictionaryRef;
 use core_foundation_sys::string::CFStringRef;
 use core_foundation_sys::url::CFURLRef;
@@ -30,6 +30,7 @@ extern "C" {
     static kCGImageSourceDecodeToHDR: CFStringRef;
     static kCGImageSourceThumbnailMaxPixelSize: CFStringRef;
     fn CGImageSourceCreateThumbnailAtIndex(source: CFTypeRef, index: usize, options: CFDictionaryRef) -> CFTypeRef;
+    fn CGImageSourceCreateWithData(data: CFDataRef, options: CFDictionaryRef) -> CFTypeRef;
     fn CGImageSourceCreateWithURL(url: CFURLRef, options: CFDictionaryRef) -> CFTypeRef;
     fn CGImageSourceCreateImageAtIndex(source: CFTypeRef, index: usize, options: CFDictionaryRef) -> CFTypeRef;
     fn CGImageDestinationCreateWithData(data: CFMutableDataRef, kind: CFStringRef, count: usize, options: CFDictionaryRef) -> CFTypeRef;
@@ -129,29 +130,63 @@ pub fn render_jpeg(path: &Path, orientation: u8, crop: Option<crate::container::
 /// long edge of at most `edge`. The system turns the picture as the file
 /// asks, converts its colours (phones record Display P3) and brings HDR into
 /// the range of an ordinary screen.
+unsafe fn pixels_from_source(source: &Owned, edge: u32) -> Result<image::RgbImage> {
+    let key = |k: CFStringRef| CFString::wrap_under_get_rule(k);
+    let yes = || CFBoolean::true_value().as_CFType();
+    let mut options = vec![(key(kCGImageSourceCreateThumbnailFromImageAlways), yes()), (key(kCGImageSourceCreateThumbnailWithTransform), yes())];
+    if let Ok(edge) = i32::try_from(edge) {
+        options.push((key(kCGImageSourceThumbnailMaxPixelSize), CFNumber::from(edge).as_CFType()));
+    }
+    let options = CFDictionary::from_CFType_pairs(&options);
+    let decoded = Owned::new(CGImageSourceCreateThumbnailAtIndex(source.0, 0, options.as_concrete_TypeRef()), "format not supported")?;
+    let (width, height) = (CGImageGetWidth(decoded.0), CGImageGetHeight(decoded.0));
+    let mut rgbx = vec![0u8; width * height * 4];
+    let srgb = Owned::new(CGColorSpaceCreateWithName(kCGColorSpaceSRGB), "no sRGB colour space")?;
+    let canvas = Owned::new(CGBitmapContextCreate(rgbx.as_mut_ptr().cast(), width, height, 8, width * 4, srgb.0, RGBX), "out of memory")?;
+    CGContextDrawImage(canvas.0, CGRect { x: 0.0, y: 0.0, width: width as f64, height: height as f64 }, decoded.0);
+    drop(canvas);
+    let rgb: Vec<u8> = rgbx.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+    image::RgbImage::from_raw(width as u32, height as u32, rgb).ok_or(Error::Malformed)
+}
+
+unsafe fn light_from_source(source: &Owned, edge: u32) -> Result<(Vec<f32>, u32, u32)> {
+    let key = |k: CFStringRef| CFString::wrap_under_get_rule(k);
+    let yes = || CFBoolean::true_value().as_CFType();
+    let mut options = vec![
+        (key(kCGImageSourceCreateThumbnailFromImageAlways), yes()),
+        (key(kCGImageSourceCreateThumbnailWithTransform), yes()),
+        (key(kCGImageSourceDecodeRequest), key(kCGImageSourceDecodeToHDR).as_CFType()),
+    ];
+    if let Ok(edge) = i32::try_from(edge) {
+        options.push((key(kCGImageSourceThumbnailMaxPixelSize), CFNumber::from(edge).as_CFType()));
+    }
+    let options = CFDictionary::from_CFType_pairs(&options);
+    let decoded = Owned::new(CGImageSourceCreateThumbnailAtIndex(source.0, 0, options.as_concrete_TypeRef()), "format not supported")?;
+    let (width, height) = (CGImageGetWidth(decoded.0), CGImageGetHeight(decoded.0));
+    let mut rgba = vec![0f32; width * height * 4];
+    let space = Owned::new(CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB), "no linear sRGB colour space")?;
+    let canvas = Owned::new(CGBitmapContextCreate(rgba.as_mut_ptr().cast(), width, height, 32, width * 16, space.0, FLOAT_RGBA), "out of memory")?;
+    CGContextDrawImage(canvas.0, CGRect { x: 0.0, y: 0.0, width: width as f64, height: height as f64 }, decoded.0);
+    drop(canvas);
+    let rgb = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+    Ok((rgb, width as u32, height as u32))
+}
+
 pub fn pixels(path: &Path, edge: u32) -> Result<image::RgbImage> {
     let url = CFURL::from_path(path, false).ok_or(Error::Malformed)?;
-    // SAFETY: every pointer passed below is a live Core Foundation object owned
-    // by this function, each created object is released by `Owned`, and the
-    // canvas draws into `rgbx`, which holds width x height x 4 bytes and outlives it.
     unsafe {
         let source = Owned::new(CGImageSourceCreateWithURL(url.as_concrete_TypeRef(), ptr::null()), "cannot open file")?;
-        let key = |k: CFStringRef| CFString::wrap_under_get_rule(k);
-        let yes = || CFBoolean::true_value().as_CFType();
-        let mut options = vec![(key(kCGImageSourceCreateThumbnailFromImageAlways), yes()), (key(kCGImageSourceCreateThumbnailWithTransform), yes())];
-        if let Ok(edge) = i32::try_from(edge) {
-            options.push((key(kCGImageSourceThumbnailMaxPixelSize), CFNumber::from(edge).as_CFType()));
-        }
-        let options = CFDictionary::from_CFType_pairs(&options);
-        let decoded = Owned::new(CGImageSourceCreateThumbnailAtIndex(source.0, 0, options.as_concrete_TypeRef()), "format not supported")?;
-        let (width, height) = (CGImageGetWidth(decoded.0), CGImageGetHeight(decoded.0));
-        let mut rgbx = vec![0u8; width * height * 4];
-        let srgb = Owned::new(CGColorSpaceCreateWithName(kCGColorSpaceSRGB), "no sRGB colour space")?;
-        let canvas = Owned::new(CGBitmapContextCreate(rgbx.as_mut_ptr().cast(), width, height, 8, width * 4, srgb.0, RGBX), "out of memory")?;
-        CGContextDrawImage(canvas.0, CGRect { x: 0.0, y: 0.0, width: width as f64, height: height as f64 }, decoded.0);
-        drop(canvas);
-        let rgb: Vec<u8> = rgbx.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
-        image::RgbImage::from_raw(width as u32, height as u32, rgb).ok_or(Error::Malformed)
+        pixels_from_source(&source, edge)
+    }
+}
+
+/// Decodes in-memory image bytes (e.g. a wrapped HEVC still from a Canon CR3 HDR PQ file)
+/// using ImageIO's hardware-accelerated decoder.
+pub fn pixels_bytes(bytes: &[u8], edge: u32) -> Result<image::RgbImage> {
+    unsafe {
+        let data = Owned::new(CFDataCreate(kCFAllocatorDefault, bytes.as_ptr(), bytes.len() as isize) as CFTypeRef, "out of memory")?;
+        let source = Owned::new(CGImageSourceCreateWithData(data.0 as CFDataRef, ptr::null()), "cannot open data")?;
+        pixels_from_source(&source, edge)
     }
 }
 
@@ -160,29 +195,17 @@ pub fn pixels(path: &Path, edge: u32) -> Result<image::RgbImage> {
 /// values a pixel, in which 1 is the white of an ordinary picture.
 pub fn light(path: &Path, edge: u32) -> Result<(Vec<f32>, u32, u32)> {
     let url = CFURL::from_path(path, false).ok_or(Error::Malformed)?;
-    // SAFETY: as in `pixels`; the canvas draws into `rgba`, which holds
-    // width x height x 4 floats and outlives it.
     unsafe {
         let source = Owned::new(CGImageSourceCreateWithURL(url.as_concrete_TypeRef(), ptr::null()), "cannot open file")?;
-        let key = |k: CFStringRef| CFString::wrap_under_get_rule(k);
-        let yes = || CFBoolean::true_value().as_CFType();
-        let mut options = vec![
-            (key(kCGImageSourceCreateThumbnailFromImageAlways), yes()),
-            (key(kCGImageSourceCreateThumbnailWithTransform), yes()),
-            (key(kCGImageSourceDecodeRequest), key(kCGImageSourceDecodeToHDR).as_CFType()),
-        ];
-        if let Ok(edge) = i32::try_from(edge) {
-            options.push((key(kCGImageSourceThumbnailMaxPixelSize), CFNumber::from(edge).as_CFType()));
-        }
-        let options = CFDictionary::from_CFType_pairs(&options);
-        let decoded = Owned::new(CGImageSourceCreateThumbnailAtIndex(source.0, 0, options.as_concrete_TypeRef()), "format not supported")?;
-        let (width, height) = (CGImageGetWidth(decoded.0), CGImageGetHeight(decoded.0));
-        let mut rgba = vec![0f32; width * height * 4];
-        let space = Owned::new(CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB), "no linear sRGB colour space")?;
-        let canvas = Owned::new(CGBitmapContextCreate(rgba.as_mut_ptr().cast(), width, height, 32, width * 16, space.0, FLOAT_RGBA), "out of memory")?;
-        CGContextDrawImage(canvas.0, CGRect { x: 0.0, y: 0.0, width: width as f64, height: height as f64 }, decoded.0);
-        drop(canvas);
-        let rgb = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
-        Ok((rgb, width as u32, height as u32))
+        light_from_source(&source, edge)
+    }
+}
+
+/// HDR linear-sRGB light decoded from in-memory HEIF bytes.
+pub fn light_bytes(bytes: &[u8], edge: u32) -> Result<(Vec<f32>, u32, u32)> {
+    unsafe {
+        let data = Owned::new(CFDataCreate(kCFAllocatorDefault, bytes.as_ptr(), bytes.len() as isize) as CFTypeRef, "out of memory")?;
+        let source = Owned::new(CGImageSourceCreateWithData(data.0 as CFDataRef, ptr::null()), "cannot open data")?;
+        light_from_source(&source, edge)
     }
 }

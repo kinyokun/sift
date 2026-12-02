@@ -30,15 +30,10 @@ fn every_sample_has_metadata_and_a_full_size_preview() {
         let m = meta::read(&f).unwrap_or_else(|e| panic!("{}: {e}", name(&f)));
         assert!(m.exif.model.is_some(), "{}: no camera model", name(&f));
         assert!(m.exif.shutter.is_some(), "{}: no shutter speed", name(&f));
-        match preview::full(&f) {
-            Ok(jpeg) => {
-                assert_eq!(&jpeg[..2], &[0xFF, 0xD8], "{}", name(&f));
-                let (w, h) = (m.preview_width.max(m.preview_height), m.preview_width.min(m.preview_height));
-                assert!(w >= 1000 && h >= 600, "{}: preview only {w}x{h}", name(&f));
-            }
-            // Canon files shot with HDR PQ embed HEVC previews instead of JPEG.
-            Err(e) => assert!(m.low_res, "{}: {e}", name(&f)),
-        }
+        let jpeg = preview::full(&f).unwrap_or_else(|e| panic!("{}: {e}", name(&f)));
+        assert_eq!(&jpeg[..2], &[0xFF, 0xD8], "{}", name(&f));
+        let (w, h) = (m.preview_width.max(m.preview_height), m.preview_width.min(m.preview_height));
+        assert!(w >= 1000 && h >= 600, "{}: preview only {w}x{h}", name(&f));
     }
 }
 
@@ -46,11 +41,7 @@ fn every_sample_has_metadata_and_a_full_size_preview() {
 fn thumbnails_decode_upright() {
     for f in samples() {
         let m = meta::read(&f).unwrap();
-        let img = match preview::pixels(&f, 320) {
-            // Canon files shot with HDR PQ embed HEVC previews instead of JPEG.
-            Err(sift_core::Error::NoPreview) if m.low_res => continue,
-            img => img.unwrap_or_else(|e| panic!("{}: {e}", name(&f))),
-        };
+        let img = preview::pixels(&f, 320).unwrap_or_else(|e| panic!("{}: {e}", name(&f)));
         assert_eq!(img.width().max(img.height()), 320, "{}", name(&f));
         let landscape = (m.preview_width >= m.preview_height) != (m.orientation >= 5);
         assert_eq!(img.width() >= img.height(), landscape, "{}: orientation {}", name(&f), m.orientation);
@@ -437,4 +428,27 @@ fn olympus_and_pentax_pixel_shift_samples_are_detected() {
         }
     }
     assert!(found_hr == 3 || samples().is_empty(), "found {found_hr}");
+}
+
+#[test]
+fn canon_hdr_pq_cr3_and_olympus_orf_previews_decode() {
+    let mut checked_r8 = false;
+    let mut checked_orf = 0usize;
+    for f in samples() {
+        let n = name(&f);
+        if n == "Canon__EOS_R8__CRAW_FULL_FRAME.CR3" {
+            let m = meta::read(&f).unwrap();
+            assert_eq!(m.hdr, Some(sift_core::hdr::Hdr::Pq));
+            assert_eq!((m.preview_width, m.preview_height), (1620, 1080));
+            let pic = sift_core::hdr::picture(&f, 640).unwrap().expect("HDR gain-map picture");
+            assert_eq!(pic.base.width(), 640);
+            checked_r8 = true;
+        } else if formats::ext_of(&f) == "orf" {
+            let m = meta::read(&f).unwrap();
+            assert!(!m.low_res, "{n}: expected full-res embedded JPEG preview");
+            assert!(m.preview_width >= 3000 && m.preview_height >= 2000, "{n}: {}x{}", m.preview_width, m.preview_height);
+            checked_orf += 1;
+        }
+    }
+    assert!(samples().is_empty() || (checked_r8 && checked_orf >= 3));
 }
