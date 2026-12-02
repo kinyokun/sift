@@ -14,7 +14,7 @@ For RAW files Sift shows the preview the camera wrote into the file, so the next
 [![CI](https://github.com/kinyokun/sift/actions/workflows/ci.yml/badge.svg)](https://github.com/kinyokun/sift/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/kinyokun/sift?color=3a3d4a)](LICENSE)
 
-[**Download for macOS / Windows**](https://github.com/kinyokun/sift/releases/latest) · [Features](#no-waiting-for-raw-decoding) · [Tags](#tags) · [Performance](#performance) · [Build](#build) · [中文](README.md)
+[**Download for macOS / Windows**](https://github.com/kinyokun/sift/releases/latest) · [Workspace](#workspace-filmstrip-and-pro-exif-inspector) · [Apple Photos](#native-apple-photos-macos) · [Features](#no-waiting-for-raw-decoding) · [Performance](#performance) · [中文](README.md)
 
 <img src="docs/readme/hero-en.webp" alt="Sift's photo grid on the desktop and its viewer on a phone" width="100%">
 
@@ -28,6 +28,25 @@ For RAW files Sift shows the preview the camera wrote into the file, so the next
 <td width="25%" valign="top"><b>Runs everywhere</b><br>One interface on macOS, Windows, iOS and Android, in English and Chinese, at home with a keyboard, trackpad or touch screen.</td>
 </tr>
 </table>
+
+## Workspace, filmstrip and Pro EXIF inspector
+
+The desktop workspace puts your culling progress bar, flag counts, star/HDR quick filters, subfolders and tags in a collapsible, resizable left sidebar (180–360 px, double-click the divider to reset, `⌘\` / `Ctrl+\` to toggle). Instant filename search lives in the toolbar (`⌘F` / `Ctrl+F`), and right-clicking any photo offers inline 5-star rating and quick tag toggles.
+
+In the viewer, a toggleable virtualized filmstrip runs along the bottom while the Pro EXIF inspector on the right pairs a live histogram with a 2×2 focal / aperture / shutter / ISO grid and grouped camera/file metadata—every field (and "Copy all" for exposure) is click-to-copy. Press `` ` `` for the interactive keyboard map with category filters and one-click jump to Settings → Shortcuts (`⌘,` / `Ctrl+,`).
+
+<table>
+<tr>
+<td width="50%"><img src="docs/readme/viewer-en.webp" alt="Viewer with bottom filmstrip and Pro EXIF inspector"></td>
+<td width="50%"><img src="docs/readme/keys-en.webp" alt="Interactive keyboard map with category highlight filters"></td>
+</tr>
+</table>
+
+## Native Apple Photos (macOS)
+
+On macOS, Sift integrates Apple's native PhotoKit so you can cull photos straight from your system Photos library without hitting `.photoslibrary` permission blocks. Click **Open Apple Photos** on the welcome screen (or in the library's `…` menu) to grant read access, search and browse Smart Albums (Favorites, Recently Added, RAW, etc.) and your own albums, choose a range (Latest 50 / 200 / 500 / All), and open originals—including paired RAWs and Live Photo videos—read-only in cache without ever modifying your Photos library.
+
+<p align="center"><img src="docs/readme/apple-photos-en.webp" alt="Native macOS Apple Photos album browser" width="88%"></p>
 
 ## No waiting for RAW decoding
 
@@ -94,7 +113,7 @@ Press `C` to compare photos side by side: two, three or four at a time (`Shift+C
 
 ## Tags
 
-Make a tag at any point while culling and put it on photos: press `T` and give it a name, then `Shift+1`–`Shift+9` put on or take off the first nine tags. A photo can carry several, one per person at an event, say, or one per use: "Client", "Instagram", "Print". The row of tags below the toolbar filters the grid: click one to see only its photos, or several at once.
+Make a tag at any point while culling and put it on photos: press `T` and give it a name, then `Shift+1`–`Shift+9` put on or take off the first nine tags. A photo can carry several, one per person at an event, say, or one per use: "Client", "Instagram", "Print". Click tags in the left sidebar (or the tag bar below the toolbar when the sidebar is collapsed) to filter the grid, one or several at once; right-clicking a photo lets you rate and toggle tags inline.
 
 On export, switch on "A folder for each tag": every tag gets its own folder inside the destination, with the files named after the tag (`Client_001.JPG`), and a photo with several tags is in each of their folders; photos without a tag go into an "Untagged" folder, which you can switch off. Tags are saved with the folder's progress (and in the `.sift.json` beside the photos), not in the files.
 
@@ -154,7 +173,9 @@ iOS and Android builds currently have to be built yourself; see [AGENTS.md](AGEN
 
 **Culling**
 
-- Grid and full-screen viewer; RAW+JPEG pairs show as one photo. Sort by file name, capture time, rating or file size, or drag photos into an order of your own (desktop); file names can be shown under the photos
+- Collapsible, resizable left sidebar (culling progress, flag counts, star/HDR pills, subfolders and tags), instant filename search (`⌘F` / `Ctrl+F`), and inline 5-star rating & quick tag toggles in the right-click menu
+- Native Apple Photos (PhotoKit) on macOS: browse and search Smart Albums and user albums, load originals (including paired RAWs and Live Photo videos) read-only into cache without touching your Photos library
+- Grid and full-screen viewer (with toggleable virtualized bottom filmstrip and click-to-copy Pro EXIF inspector); RAW+JPEG pairs show as one photo. Sort by file name, capture time, rating or file size, or drag photos into an order of your own (desktop); file names can be shown under the photos
 - Subfolders: a folder with no photos of its own (a card's `DCIM`, say) lists the photos in the folders inside it, at every level; a switch in the toolbar's sort menu does the same for any folder, and the grid can be narrowed to one of them
 - Copy photos into the open folder or delete some, and the grid follows within seconds, keeping flags, selection and your place; `⌘R` / `Ctrl+R` refreshes by hand
 - Bursts and pixel-shift series fold into one stack you can step through in the viewer; Live Photos show as one photo and play, and on macOS and Windows a burst can be made into one
@@ -218,6 +239,7 @@ iOS and Android builds currently have to be built yourself; see [AGENTS.md](AGEN
 - `=` / `-`: zoom in / out; `⌘0`: fit; `Home` / `End`: first / last photo
 - `P`: slideshow
 - `⌘C`: copy the picture; `⌘O`: open a photo (Ctrl on Windows)
+- `⌘F`: search filenames; `⌘\`: toggle sidebar; `⌘,`: Settings (Ctrl on Windows)
 - `` ` ``: keyboard map
 
 </details>
@@ -233,7 +255,9 @@ iOS and Android builds currently have to be built yourself; see [AGENTS.md](AGEN
 
 For Nikon High Efficiency (HE / HE\*) NEF files, "Original (no look)" uses the system decoder on Apple platforms; the decoders on Windows and Android cannot read them, but you can still cull them from the embedded previews.
 
-HEIF (HEIC from phones, HIF from cameras) is decoded by the system on Apple platforms and by a bundled decoder on Windows and Android (not yet tried on a real device). Wide-gamut photos are shown converted to sRGB, HDR photos brought into the range of an ordinary screen.
+HEIF (HEIC from phones, HIF from cameras) is decoded by the system on Apple platforms and by a bundled decoder on Windows and Android (not yet tried on a real device). Wide-gamut photos are shown converted to sRGB.
+
+HDR: gain-map JPEGs and HEICs (iPhone, Android) and camera HDR HEIFs (PQ, HLG) carry an "HDR" badge in the grid and can be filtered on their own. On HDR displays they render at HDR headroom (macOS 26+, or WebView2 116+ on Windows; toggleable in Settings). Export preserves HDR: copying, stripping metadata and lossless rotation leave it untouched, while cropping, resizing and watermarking write a gain-map JPEG.
 
 Colour: photos are read by the colour profile they carry, or without one by the colour space the camera recorded (a camera set to Adobe RGB says so in its EXIF or maker notes), and converted to sRGB, so thumbnails, looks, the histogram and exports all show the same colours.
 

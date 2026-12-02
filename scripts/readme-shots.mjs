@@ -20,8 +20,8 @@ const lookFiles = (process.env.LOOKS ?? "").split(",").filter(Boolean);
 const bridge = "http://127.0.0.1:4777";
 const base = `http://localhost:1420/?bridge=${bridge}&pick=${encodeURIComponent(folder)}${lookFiles.map((l) => `&look=${encodeURIComponent(l)}`).join("")}`;
 const T = {
-  zh: { looks: "滤镜", importLooks: "导入滤镜…", export: "导出", frame: "加参数边框", livePhoto: "实况照片", byTag: "按标签分文件夹", shown: "当前显示", tags: ["交付客户", "发朋友圈", "打印"], dest: "/Users/me/Pictures/精选", locale: "zh-CN" },
-  en: { looks: "Looks", importLooks: "Import looks…", export: "Export", frame: "Add info frame", livePhoto: "Live Photo", byTag: "A folder for each tag", shown: "Shown", tags: ["Client", "Instagram", "Print"], dest: "/Users/me/Pictures/Picks", locale: "en-US" },
+  zh: { looks: "滤镜", importLooks: "导入滤镜…", export: "导出", frame: "加参数边框", livePhoto: "实况照片", byTag: "按标签分文件夹", shown: "当前显示", more: "更多", transfer: "局域网传输", tags: ["交付客户", "发朋友圈", "打印"], dest: "/Users/me/Pictures/精选", locale: "zh-CN" },
+  en: { looks: "Looks", importLooks: "Import looks…", export: "Export", frame: "Add info frame", livePhoto: "Live Photo", byTag: "A folder for each tag", shown: "Shown", more: "More", transfer: "Local Transfer", tags: ["Client", "Instagram", "Print"], dest: "/Users/me/Pictures/Picks", locale: "en-US" },
 }[lang];
 
 const browser = await chromium.launch({ channel: "chrome" });
@@ -36,7 +36,7 @@ async function session(name, { width, height, mobile = false, scheme = "dark", p
   const page = await context.newPage();
   page.on("pageerror", (e) => console.log(`[${name}] page error: ${e.message}`));
   page.on("response", async (r) => r.status() >= 400 && console.log(`[${name}] ${r.status()} ${decodeURIComponent(r.url()).slice(0, 200)} ${(await r.text().catch(() => "")).slice(0, 200)}`));
-  await page.addInitScript((settings) => localStorage.setItem("sift.settings", settings), JSON.stringify({ onboarded: true }));
+  await page.addInitScript((settings) => localStorage.setItem("sift.settings", settings), JSON.stringify({ onboarded: true, folderResults: false }));
   await page.goto(`${base}&platform=${platform}${mobile ? "&mobile" : ""}`);
   const shot = async (label) => {
     await page.waitForTimeout(400);
@@ -87,7 +87,7 @@ const open = async (page, name) => {
   await page.waitForTimeout(600);
 };
 const rate = async (page) => {
-  for (const [name, keys] of [["cat-portrait", ["5", "P"]], ["kingfisher-on-a-rock", ["4", "P"]], ["cross-fox", ["4", "P"]], ["boxer", ["X"]], ["horse.jpg", ["3"]], ["squirrel.jpg", ["2"]], ["DSC0018", ["5", "P"]]]) {
+  for (const [name, keys] of [["cat-portrait", ["5", "F"]], ["kingfisher-on-a-rock", ["4", "F"]], ["cross-fox", ["4", "F"]], ["boxer", ["X"]], ["horse.jpg", ["3"]], ["squirrel.jpg", ["2"]], ["DSC0018", ["5", "F"]]]) {
     await cell(page, name).click();
     for (const k of keys) await page.keyboard.press(k);
   }
@@ -146,7 +146,7 @@ await session("looks", desktop, async (page, shot) => {
   await importLooks(page);
   await pickLook(page, process.env.LOOK_NAME ?? "Teal Orange");
   await shot("applied");
-  await page.keyboard.press("W");
+  await page.keyboard.press("Shift+V");
   await page.locator(".look-wall").waitFor();
   await page.waitForFunction(() => document.querySelectorAll(".look-tile-image.loading").length === 0, null, { timeout: 180000 });
   // Larger tiles, so the wall fills the window.
@@ -186,7 +186,7 @@ await session("stack", desktop, async (page, shot) => {
 await session("clipping", desktop, async (page, shot) => {
   await openLibrary(page);
   await open(page, "cat-in-the-sun");
-  await page.keyboard.press("H");
+  await page.keyboard.press("B");
   await page.locator(".tier.clip").waitFor({ timeout: 20000 });
   await shot("on");
 });
@@ -195,7 +195,7 @@ await session("export", desktop, async (page, shot) => {
   await openLibrary(page);
   await cell(page, "kingfisher-on-a-rock").click();
   await page.locator(`[aria-label="${T.export}"]`).click();
-  await page.getByRole("tab", { name: T.frame }).click();
+  await page.locator(".sheet button", { hasText: T.frame }).click();
   await page.locator(".frame-preview img").waitFor({ timeout: 20000 });
   await shot("frame");
 });
@@ -234,6 +234,89 @@ await session("tags", desktop, async (page, shot) => {
   await page.waitForTimeout(800);
   await shot("export");
 });
+// Extra 0.7.0 showcase shots: Welcome, Apple Photos browser, Keys overlay, Settings,
+// Context menu, Level + Crop, and LAN Transfer (used in README and promo cards).
+await session("showcase07", desktop, async (page, shot) => {
+  await page.evaluate((folder) => {
+    const cur = JSON.parse(localStorage.getItem("sift.settings") || "{}");
+    localStorage.setItem("sift.settings", JSON.stringify({
+      ...cur,
+      onboarded: true,
+      folderResults: false,
+      recents: [
+        folder,
+        "/Users/me/Pictures/2026-Kyoto-RAW",
+        "/Users/me/Pictures/Wildlife-Z8-Birds",
+        "/Users/me/Pictures/Street-Tokyo-Film",
+      ],
+    }));
+  }, folder);
+  await page.goto(`${base}&platform=macos&demoPhotos=${lang}`);
+  await page.locator(".welcome button.primary").waitFor();
+  await shot("welcome");
+
+  // Open Apple Photos sheet right from Welcome
+  await page.locator(".welcome-actions button").nth(2).click();
+  await page.locator(".ap-row").first().waitFor({ timeout: 10000 });
+  await shot("apple-photos");
+  await page.keyboard.press("Escape");
+
+  // Enter Library with ratings and tags
+  await openLibrary(page);
+  await rate(page);
+  const tagged = [
+    ["kingfisher-on-a-rock", [0, 1]], ["cat-portrait", [0, 2]], ["cross-fox", [0, 1]],
+    ["DSC0018", [0]], ["squirrel.jpg", [1]], ["horse.jpg", [2]],
+  ];
+  await cell(page, tagged[0][0]).click();
+  await page.keyboard.press("T");
+  for (const name of T.tags) {
+    await page.locator(".tag-new input").fill(name);
+    await page.locator(".tag-new input").press("Enter");
+  }
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Shift+3");
+  for (const [name, tags] of tagged.slice(1)) {
+    await cell(page, name).click();
+    for (const n of tags) await page.keyboard.press(`Shift+${n + 1}`);
+  }
+  await page.locator(".toast").waitFor({ state: "detached", timeout: 6000 }).catch(() => {});
+
+  // Right-click rich context menu (inline 5-star + quick tags)
+  await cell(page, "cat-portrait").click({ button: "right" });
+  await page.locator(".menu").waitFor();
+  await shot("context-menu");
+  await page.keyboard.press("Escape");
+
+  // Redesigned Keys overlay
+  await page.keyboard.press("Backquote");
+  await page.locator(".keys-overlay").waitFor();
+  await shot("keys");
+  await page.keyboard.press("Escape");
+
+  // Split-pane Settings
+  await page.keyboard.press("Meta+,");
+  await page.locator(".sheet").waitFor();
+  await shot("settings");
+  await page.keyboard.press("Escape");
+
+  // LAN Transfer sheet
+  await page.locator(`.toolbar [aria-label="${T.more}"]`).click();
+  await page.getByRole("menuitem", { name: T.transfer }).click();
+  await page.locator(".qr").waitFor({ timeout: 10000 }).catch(() => {});
+  await page.waitForTimeout(500);
+  await shot("transfer");
+  await page.keyboard.press("Escape");
+
+  // Electronic Level + Crop bar on Nikon Z6 II NEF
+  await open(page, "CZP_0299");
+  await page.keyboard.press("L");
+  await page.waitForTimeout(400);
+  await page.keyboard.press("R");
+  await page.waitForTimeout(600);
+  await shot("level-crop");
+});
+
 await session("light", { ...desktop, scheme: "light", platform: "windows" }, async (page, shot) => {
   await openLibrary(page);
   await rate(page);

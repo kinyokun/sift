@@ -58,7 +58,7 @@ async function render(file, width, height, body, { transparent = false, quality 
 // added at the same place and scaled with the shot. Windows shots keep their own controls.
 const window = (src, { x, y, w, mac = true, light = false }) => {
   const s = w / 1440;
-  const lights = `<div class="lights" style="top:${20 * s}px;left:${20 * s}px;gap:${8 * s}px">${"<i></i>".repeat(3).replaceAll("<i>", `<i style="width:${12 * s}px;height:${12 * s}px">`)}</div>`;
+  const lights = `<div class="lights" style="top:${14 * s}px;left:${16 * s}px;gap:${8 * s}px">${"<i></i>".repeat(3).replaceAll("<i>", `<i style="width:${12 * s}px;height:${12 * s}px">`)}</div>`;
   return `<div class="win${light ? " light" : ""}" style="left:${x}px;top:${y}px;width:${w}px;border-radius:${mac ? 12 : 8}px"><img src="${src}">${mac ? lights : ""}</div>`;
 };
 
@@ -88,6 +88,8 @@ for (const lang of ["zh", "en"]) {
     ["frame", "export-frame"],
     ["tags", "tags-grid"],
     ["tag-export", "tags-export"],
+    ["apple-photos", "showcase07-apple-photos"],
+    ["keys", "showcase07-keys"],
     ["windows", "light-grid", { mac: false, light: true }],
   ]) if (has(lang, src)) await framed(`${name}-${lang}`, L(src), opts);
   if (has(lang, "phone-grid")) {

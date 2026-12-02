@@ -35,7 +35,7 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
             "platform": std::env::consts::OS, "mobile": false, "version": env!("CARGO_PKG_VERSION"),
             "library": null, "cache_bytes": sift_lib::state::dir_size(&state.cache_dir),
             "nikon_supported": sift_core::nikon::SUPPORTED, "nikon_sdk": state.nikon().is_some(),
-            "live_photo": sift_core::live::EXPORT, "save_to_photos": false, "updater": false,
+            "live_photo": sift_core::live::EXPORT, "save_to_photos": false, "apple_photos": cfg!(target_os = "macos"), "updater": false,
             "trash": sift_core::remove::TRASH,
         })),
         "scan_folder" => {

@@ -101,6 +101,22 @@ w.__TAURI_INTERNALS__ = {
     }
     if (cmd.startsWith("plugin:")) return null;
     if (cmd === "import_files") return params.get("pick");
+    if (cmd === "apple_photos_albums" && params.has("demoPhotos")) {
+      const en = params.get("demoPhotos") === "en";
+      return [
+        { id: "__all__", title: "", count: 1842, kind: "all" },
+        { id: "fav", title: en ? "Favorites" : "个人收藏", count: 128, kind: "smart" },
+        { id: "recent", title: en ? "Recently Added" : "最近添加", count: 64, kind: "smart" },
+        { id: "raw", title: "RAW", count: 412, kind: "smart" },
+        { id: "u1", title: en ? "Wildlife & Birds" : "鸟类生态", count: 316, kind: "album" },
+        { id: "u2", title: en ? "Street Photography" : "街头人文", count: 245, kind: "album" },
+        { id: "u3", title: en ? "Pets" : "猫咪日常", count: 189, kind: "album" },
+        { id: "u4", title: en ? "Kyoto Autumn" : "秋日旅拍", count: 520, kind: "album" },
+      ];
+    }
+    if (cmd === "apple_photos_open" && params.has("demoPhotos")) {
+      return params.get("pick");
+    }
     if (cmd === "update_check") {
       await wait(400);
       const found = params.get("update");
@@ -125,6 +141,7 @@ w.__TAURI_INTERNALS__ = {
     if (cmd === "app_info") {
       value.mobile = params.has("mobile");
       value.platform = params.get("platform") ?? value.platform;
+      value.apple_photos = value.platform === "macos" && !value.mobile;
       value.updater = params.has("update") && !value.mobile;
       if (value.mobile || params.get("trash") === "none") value.trash = false;
     }
