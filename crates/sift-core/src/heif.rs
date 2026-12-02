@@ -11,7 +11,9 @@
 //! HEVC previews from Canon CR3 HDR PQ files.
 
 use crate::hdr::Picture;
-use crate::{Error, Result};
+#[cfg(any(not(target_vendor = "apple"), feature = "heif"))]
+use crate::Error;
+use crate::Result;
 use image::RgbImage;
 use std::path::Path;
 

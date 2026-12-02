@@ -50,6 +50,8 @@
       {"ext": ["tif", "tiff"], "name": "TIFF image", "description": "TIFF image", "mimeType": "image/tiff", "role": "Viewer", "rank": "Alternate"},
       {"ext": ["heic"], "name": "HEIC image", "description": "HEIC image", "mimeType": "image/heic", "role": "Viewer", "rank": "Alternate"},
       {"ext": ["heif", "hif"], "name": "HEIF image", "description": "HEIF image", "mimeType": "image/heif", "role": "Viewer", "rank": "Alternate"},
+      {"ext": ["avif"], "name": "AVIF image", "description": "AVIF image", "mimeType": "image/avif", "role": "Viewer", "rank": "Alternate"},
+      {"ext": ["jxl"], "name": "JPEG XL image", "description": "JPEG XL image", "mimeType": "image/jxl", "role": "Viewer", "rank": "Alternate"},
       {"ext": ["cr3"], "name": "Canon RAW image (.cr3)", "description": "Canon RAW image", "mimeType": "image/x-canon-cr3", "contentTypes": ["public.camera-raw-image"], "role": "Viewer", "rank": "Alternate"},
       {"ext": ["cr2"], "name": "Canon RAW image (.cr2)", "description": "Canon RAW image", "mimeType": "image/x-canon-cr2", "contentTypes": ["public.camera-raw-image"], "role": "Viewer", "rank": "Alternate"},
       {"ext": ["nef"], "name": "Nikon RAW image (.nef)", "description": "Nikon RAW image", "mimeType": "image/x-nikon-nef", "contentTypes": ["public.camera-raw-image"], "role": "Viewer", "rank": "Alternate"},
@@ -67,7 +69,12 @@
       {"ext": ["3fr"], "name": "Hasselblad RAW image (.3fr)", "description": "Hasselblad RAW image", "mimeType": "image/x-hasselblad-3fr", "contentTypes": ["public.camera-raw-image"], "role": "Viewer", "rank": "Alternate"},
       {"ext": ["iiq"], "name": "Phase One RAW image (.iiq)", "description": "Phase One RAW image", "mimeType": "image/x-phaseone-iiq", "contentTypes": ["public.camera-raw-image"], "role": "Viewer", "rank": "Alternate"},
       {"ext": ["erf"], "name": "Epson RAW image (.erf)", "description": "Epson RAW image", "mimeType": "image/x-epson-erf", "contentTypes": ["public.camera-raw-image"], "role": "Viewer", "rank": "Alternate"},
-      {"ext": ["srw"], "name": "Samsung RAW image (.srw)", "description": "Samsung RAW image", "mimeType": "image/x-samsung-srw", "contentTypes": ["public.camera-raw-image"], "role": "Viewer", "rank": "Alternate"}
+      {"ext": ["srw"], "name": "Samsung RAW image (.srw)", "description": "Samsung RAW image", "mimeType": "image/x-samsung-srw", "contentTypes": ["public.camera-raw-image"], "role": "Viewer", "rank": "Alternate"},
+      {"ext": ["fff"], "name": "Hasselblad RAW image (.fff)", "description": "Hasselblad RAW image", "mimeType": "image/x-hasselblad-fff", "contentTypes": ["public.camera-raw-image"], "role": "Viewer", "rank": "Alternate"},
+      {"ext": ["x3f"], "name": "Sigma RAW image (.x3f)", "description": "Sigma RAW image", "mimeType": "image/x-sigma-x3f", "contentTypes": ["public.camera-raw-image"], "role": "Viewer", "rank": "Alternate"},
+      {"ext": ["gpr"], "name": "GoPro RAW image (.gpr)", "description": "GoPro RAW image", "mimeType": "image/x-gopro-gpr", "contentTypes": ["public.camera-raw-image"], "role": "Viewer", "rank": "Alternate"},
+      {"ext": ["arq"], "name": "Sony Pixel Shift RAW image (.arq)", "description": "Sony Pixel Shift RAW image", "mimeType": "image/x-sony-arq", "contentTypes": ["public.camera-raw-image"], "role": "Viewer", "rank": "Alternate"},
+      {"ext": ["crm"], "name": "Canon Cinema RAW Light (.crm)", "description": "Canon Cinema RAW Light", "mimeType": "image/x-canon-crm", "contentTypes": ["public.camera-raw-image"], "role": "Viewer", "rank": "Alternate"}
     ],
     "macOS": {
       "entitlements": "./Entitlements.plist"
