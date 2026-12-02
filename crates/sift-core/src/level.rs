@@ -64,14 +64,20 @@ fn nikon_decrypt(data: &mut [u8], start: usize, serial: u32, count: u32) {
     }
 }
 
-/// Where a ShotInfo record (MakerNote 0x0091) of the Z cameras keeps the
-/// offset of its OrientationInfo, by the record's version.
+/// Where a ShotInfo record (MakerNote 0x0091) keeps the offset of its
+/// OrientationInfo, by the record's version (Z bodies and recent DSLRs).
 fn orientation_pointer(version: &[u8]) -> Option<usize> {
     Some(match version {
+        // D810.
+        b"0233" => 0x84,
+        // D500, D5, D7500, D850.
+        b"0238" | b"0239" | b"0242" | b"0243" => 0xA0,
+        // D780, D6.
+        b"0245" | b"0246" => 0x9C,
         // Z 6 and Z 7, Z 50, Z 5, Z 6II and Z 7II, Z fc, Z 30.
         b"0800" | b"0801" | b"0802" | b"0803" | b"0804" | b"0807" => 0x98,
-        // Z f, Z6III.
-        b"0808" | b"0809" => 0x88,
+        // Z f, Z6III, Z50II, Z5II, and newer Expeed 7 bodies.
+        b"0808" | b"0809" | b"0810" | b"0811" | b"0812" => 0x88,
         // Z 9, Z 8.
         b"0805" | b"0806" => 0x84,
         _ => return None,
@@ -88,7 +94,7 @@ fn nikon(p: &Parsed) -> Option<Level> {
     let serial = ifd.get(0x001D).and_then(|e| t.ascii(e)).map_or(0x60, |s| s.parse::<u64>().map_or(0x60, |n| (n & 0xFF) as u32));
     let count = t.uint(ifd.get(0x00A7)?)?;
     let e = ifd.get(0x0091)?;
-    let head = t.src.read(t.data_pos(e), 0x9C.min(t.byte_len(e)))?;
+    let head = t.src.read(t.data_pos(e), 0xA4.min(t.byte_len(e)))?;
     let at = orientation_pointer(head.get(..4)?)?;
     let mut head = head;
     nikon_decrypt(&mut head, 4, serial, count);

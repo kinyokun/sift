@@ -292,8 +292,8 @@ fn level_matches_exiftool() {
                     assert!(close(p, q), "{}: pitch {p} vs {row}", name(&f));
                 }
             }
-            // iPhones only say which way gravity pulled.
-            (None, Some(_)) if name(&f).starts_with("Apple__") => {}
+            // iPhones only say which way gravity pulled; ExifTool <=13.25 does not yet decode ShotInfo 0810/0811 (Z50 II / Z5 II).
+            (None, Some(_)) if name(&f).starts_with("Apple__") || name(&f).contains("NIKON_Z50_2") || name(&f).contains("NIKON_Z5_2") => {}
             // Ricoh's GR bodies fill the record with zeros and no orientation.
             (Some(0.0), None) if v[1] == Some(0.0) && name(&f).starts_with("Ricoh__") => {}
             (want, got) => assert_eq!(want, got.map(|l| l.roll), "{}: {row}", name(&f)),

@@ -9,6 +9,7 @@
 mod canon;
 pub(crate) mod fuji;
 mod nikon;
+mod olympus;
 pub(crate) mod panasonic;
 mod pentax;
 mod sony;
@@ -74,9 +75,11 @@ pub fn read(p: &Parsed, make: &str, model: &str, orientation: u8) -> Option<AfIn
     } else if make.starts_with("NIKON") {
         nikon::parse(mn, model, p)
     } else if make.starts_with("SONY") {
-        sony::parse(p)
+        sony::parse(p, model)
     } else if make.starts_with("FUJIFILM") {
         fuji::parse(mn, p)
+    } else if make.starts_with("OLYMPUS") || make.starts_with("OM DIGITAL") || make.starts_with("OM SYSTEM") {
+        olympus::parse(mn, p)
     } else if make.starts_with("PANASONIC") || make.starts_with("LEICA") {
         panasonic::parse(mn, p, &make)
     } else if make.starts_with("PENTAX") || make.starts_with("RICOH") || make.starts_with("ASAHI") {
@@ -377,5 +380,84 @@ pub(crate) mod tests {
         assert!(close(x, 1944.0 / 3936.0) && close(y, 1287.0 / 2608.0) && af.boxes[0].focused, "{af:?}");
         assert_eq!((af.source, af.mode.as_deref()), ("ricoh", Some("Spot AF")));
         assert_eq!(crate::pentax::look(&p), Some("Vivid"));
+    }
+
+    #[test]
+    fn olympus_af_areas_and_point_selected_are_decoded() {
+        // Olympus CameraSettings IFD at offset 32 inside OLYMPUS\0II MakerNote.
+        let cs = ifd(
+            &[
+                shorts(0x0301, &[0, 1]), // Single AF
+                shorts(0x0302, &[1, 0]), // AF Used
+                shorts(0x0303, &[1]),    // Ready
+                (0x0304, 4, 2, [0x7979_8585u32, 0].iter().flat_map(|v| v.to_le_bytes()).collect()),
+            ],
+            32,
+        );
+        let mn_ifd = ifd(&[long(0x2020, 32)], 12);
+        let mut note = b"OLYMPUS\0II\x03\0".to_vec();
+        note.extend(mn_ifd);
+        note.resize(32, 0);
+        note.extend(cs);
+        let bytes = file("OM Digital Solutions", &[], |_| note.clone());
+        let af = af_model(bytes, "OM Digital Solutions", "OM-1").unwrap();
+        assert_eq!(af.source, "olympus");
+        assert_eq!(af.mode.as_deref(), Some("Single AF"));
+        assert_eq!(af.boxes.len(), 1);
+        let b = af.boxes[0];
+        assert!(close(b.x, 0x79 as f32 / 255.0) && close(b.y, 0x79 as f32 / 255.0));
+        assert!(close(b.w, 12.0 / 255.0) && close(b.h, 12.0 / 255.0) && b.focused);
+    }
+
+    #[test]
+    fn nikon_dslr_phase_detect_af_points_are_placed() {
+        // AFInfo2 v0101, phase detect (0), Group Area (13), 153-point schema (7), center point E9 (bit 0).
+        let mut af2 = vec![0u8; 32];
+        af2[..4].copy_from_slice(b"0101");
+        af2[4] = 0;  // phase detect
+        af2[5] = 13; // Group Area
+        af2[6] = 7;  // 153-point
+        af2[8] = 1;  // bit 0 -> E9 (center)
+        let bytes = file("NIKON CORPORATION", &[], |_| {
+            let mut note = b"Nikon\0\x02\x10\0\0II\x2A\0\x08\0\0\0".to_vec();
+            note.extend(ifd(&[super::tests::bytes(0x00B7, &af2)], 8));
+            note
+        });
+        let af = af_model(bytes, "NIKON CORPORATION", "NIKON D850").unwrap();
+        assert_eq!(af.source, "nikon");
+        assert_eq!(af.mode.as_deref(), Some("Group Area"));
+        assert_eq!(af.boxes.len(), 1);
+        let (cx, cy) = centre(&af.boxes[0]);
+        assert!(close(cx, 0.5) && close(cy, 0.5) && af.boxes[0].focused);
+    }
+
+    #[test]
+    fn sony_af_mode_and_tracking_are_decoded() {
+        let entries = [
+            shorts(0x201B, &[3]),                 // AF-C
+            shorts(0x201C, &[11]),                // Zone
+            shorts(0x2021, &[2]),                 // Tracking
+            shorts(0x2027, &[6000, 4000, 3000, 2000]),
+        ];
+        let bytes = file("SONY", &[], |at| ifd(&entries, at));
+        let af = af_model(bytes, "SONY", "ILCE-7M4").unwrap();
+        assert_eq!(af.source, "sony");
+        assert_eq!(af.mode.as_deref(), Some("Tracking (Zone)"));
+        assert!(af.boxes[0].focused);
+        assert!(close(centre(&af.boxes[0]).0, 0.5));
+    }
+
+    #[test]
+    fn fujifilm_face_boxes_fallback_when_focus_pixel_absent() {
+        let entries = [
+            shorts(0x4200, &[1]),
+            (0x4201, 1, 1, vec![2]), // Left Eye
+            shorts(0x4203, &[2800, 1800, 3200, 2200]),
+        ];
+        let af = af_of(fuji(&entries), "FUJIFILM").unwrap();
+        assert_eq!(af.source, "fujifilm");
+        assert_eq!(af.mode.as_deref(), Some("Face/Eye Detect"));
+        assert_eq!(af.boxes.len(), 1);
+        assert!(close(centre(&af.boxes[0]).0, 0.5) && close(centre(&af.boxes[0]).1, 0.5) && af.boxes[0].focused);
     }
 }
