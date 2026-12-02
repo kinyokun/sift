@@ -156,10 +156,25 @@ macOS 版原生集成 PhotoKit，无需手动导出或触碰受系统保护的 `
 
 ## 下载
 
-在 [Releases](https://github.com/kinyokun/sift/releases/latest) 下载：
+在 [Releases](https://github.com/kinyokun/sift/releases/latest) 直接下载安装包：
 
 - macOS（Apple 芯片和 Intel 通用）：`Sift_<版本>_universal.dmg`
 - Windows 10 / 11（64 位）：`Sift_<版本>_x64-setup.exe`
+
+也可以通过包管理器一键安装（均带 SHA256 校验，装好后由应用内签名增量更新自动升级）：
+
+```bash
+# macOS (Homebrew，直连 GitHub)
+brew install --cask kinyokun/tap/sift
+
+# macOS (Homebrew，国内加速镜像)
+brew install --cask kinyokun/tap/sift-cn
+
+# Windows (Winget)
+winget install kinyokun.Sift
+```
+
+> **国内下载提示**：若浏览器访问 GitHub Releases 较慢，macOS 推荐直接使用上方的 `brew install --cask kinyokun/tap/sift-cn`（若 `brew tap` 本身连不上 GitHub，可先执行 `brew tap kinyokun/tap https://ghfast.top/https://github.com/kinyokun/homebrew-tap.git`）；手动下载可将安装包直链前加上 `https://ghfast.top/` 并对照 `SHA256SUMS.txt` 校验（应用内自动更新已默认优先走国内加速线路并做签名校验）。
 
 macOS 安装包经过 Apple 签名和公证，双击即可打开。Windows 安装包目前没有微软签名，若出现 SmartScreen 提示，点 “更多信息 → 仍要运行”。
 
@@ -248,16 +263,17 @@ iOS 和 Android 版目前需要自己构建，见 [AGENTS.md](AGENTS.md)。
 
 | 类型 | 格式 |
 | --- | --- |
-| 图片 | JPEG、HEIF（`.heic`、`.heif`、`.hif`）、PNG、WebP、BMP、GIF、TIFF |
-| RAW | CR3、CR2、NEF、NRW、ARW、SR2、SRF、DNG、RAF、ORF、RW2、RWL、PEF、3FR、IIQ、ERF、SRW |
-| 对焦点 | 尼康、佳能、索尼、富士、松下（含徕卡 D-Lux、C-Lux、V-Lux 等松下代工的机型）、宾得、理光 GR |
-| 滤镜 | `.cube`、`.3dl`、HaldCLUT `.png`、尼康 `.NP3` |
+| 图片 | JPEG、HEIF（`.heic`、`.heif`、`.hif`）、AVIF（`.avif`）、JPEG XL（`.jxl`）、PNG、WebP、BMP、GIF、TIFF |
+| RAW | CR3（含 HDR PQ HEVC）、CR2、NEF、NRW、ARW、ARQ、SR2、SRF、DNG、RAF、ORF、RW2、RWL、PEF、3FR、FFF、IIQ、ERF、SRW、X3F、GPR、CRM |
+| 对焦点 | 尼康（Z 无反与单反相位对焦）、佳能、索尼、富士、奥林巴斯 / OM System、松下（含徕卡 D-Lux、C-Lux、V-Lux 等松下代工机型）、宾得、理光 GR |
+| 滤镜 | `.cube`、`.3dl`、HaldCLUT `.png`、松下 `.vlt`、尼康 `.NP3` |
+| 旁车与动态 | `.xmp`、尼康 `.nksc`、Capture One `.cos`、DxO `.dop`；Apple Live Photo 与 Android / Samsung Motion Photos |
 
 尼康 High Efficiency（HE / HE\*）NEF 的“无滤镜原片”在 Apple 平台用系统解码器；Windows 和 Android 自带的解码器读不了这种文件，仍可用内嵌预览选片。
 
-HEIF（手机的 HEIC、相机的 HIF）在 Apple 平台用系统解码，Windows 和 Android 用内置的解码器（还没有在实机上测试过）。广色域照片转成 sRGB 显示。
+HEIF（手机的 HEIC、相机的 HIF）与 AVIF 在 Apple 平台用系统解码，Windows 和 Android 用内置的解码器。广色域照片转成 sRGB 显示。
 
-HDR：带增益图的 JPG、HEIC（iPhone、安卓手机）和相机的 HDR HEIF（PQ、HLG）在列表里有“HDR”角标，可以只看 HDR 照片；在支持 HDR 的屏幕上按 HDR 亮度显示（macOS 26 起；Windows 需要 WebView2 116 或更新），设置里可以关掉。导出时保留 HDR：复制、去掉拍摄信息和旋转不重新压缩，裁剪、缩小、加水印后导出带增益图的 JPG。缩略图、直方图和滤镜按普通照片处理。Windows 和 Android 暂时读不了 HEIC 里的增益图。
+HDR：带增益图的 JPG、HEIC（iPhone、安卓手机，跨平台支持 ISO 21496-1 与 Apple 增益图）、相机的 HDR HEIF / Canon CR3 HDR PQ 与 HDR JPEG XL 在列表里有“HDR”角标，可以只看 HDR 照片；在支持 HDR 的屏幕上按 HDR 亮度显示（macOS 26 起；Windows 需要 WebView2 116 或更新），设置里可以关掉。导出时保留 HDR：复制、去掉拍摄信息和旋转不重新压缩，裁剪、缩小、加水印后导出带增益图的 JPG。缩略图、直方图和滤镜按普通照片处理。
 
 色彩：照片按自己带的色彩配置文件读取，没有配置文件的按相机记下的色彩空间读取（相机设成 Adobe RGB 时会写进 EXIF 或厂商信息），再统一转成 sRGB，所以缩略图、滤镜、直方图和导出的照片颜色一致。
 

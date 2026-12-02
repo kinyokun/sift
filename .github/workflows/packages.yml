@@ -1,0 +1,170 @@
+# Syncs Homebrew Tap (direct + China mirror Casks), Winget, and an optional
+# S3-compatible download mirror (Cloudflare R2 / Aliyun OSS / Tencent COS)
+# whenever a GitHub Release is published.
+name: packages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (e.g. v0.8.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: resolve release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.info.outputs.tag }}
+      version: ${{ steps.info.outputs.version }}
+      dmg_name: ${{ steps.info.outputs.dmg_name }}
+      dmg_sha256: ${{ steps.info.outputs.dmg_sha256 }}
+      exe_name: ${{ steps.info.outputs.exe_name }}
+      exe_sha256: ${{ steps.info.outputs.exe_sha256 }}
+    steps:
+      - name: Resolve tag and checksums
+        id: info
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-$RELEASE_TAG}"
+          version="${tag#v}"
+          # Skip prereleases unless triggered manually.
+          if [ -z "$INPUT_TAG" ] && [[ "$tag" == *-* ]]; then
+            echo "::notice::Skipping prerelease $tag"
+            exit 0
+          fi
+          gh release download "$tag" --repo "${{ github.repository }}" -p SHA256SUMS.txt -O SHA256SUMS.txt
+          dmg_name="Sift_${version}_universal.dmg"
+          exe_name="Sift_${version}_x64-setup.exe"
+          dmg_sha="$(awk -v f="$dmg_name" '$2 == f { print $1 }' SHA256SUMS.txt)"
+          exe_sha="$(awk -v f="$exe_name" '$2 == f { print $1 }' SHA256SUMS.txt)"
+          test -n "$dmg_sha" || { echo "Missing $dmg_name in SHA256SUMS.txt" >&2; exit 1; }
+          test -n "$exe_sha" || { echo "Missing $exe_name in SHA256SUMS.txt" >&2; exit 1; }
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "dmg_name=$dmg_name"
+            echo "dmg_sha256=$dmg_sha"
+            echo "exe_name=$exe_name"
+            echo "exe_sha256=$exe_sha"
+          } >> "$GITHUB_OUTPUT"
+
+  mirror:
+    name: mirror to R2/S3 (optional)
+    needs: resolve
+    if: needs.resolve.outputs.tag != ''
+    runs-on: ubuntu-latest
+    env:
+      HAS_MIRROR: ${{ secrets.MIRROR_S3_ACCESS_KEY_ID != '' && vars.MIRROR_S3_BUCKET != '' && vars.MIRROR_S3_ENDPOINT != '' }}
+    steps:
+      - if: env.HAS_MIRROR != 'true'
+        run: echo "::notice::Skipping custom mirror sync (configure MIRROR_S3_ACCESS_KEY_ID / MIRROR_S3_SECRET_ACCESS_KEY secrets and MIRROR_S3_BUCKET / MIRROR_S3_ENDPOINT vars to enable)."
+
+      - if: env.HAS_MIRROR == 'true'
+        name: Sync installers to S3-compatible bucket
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.MIRROR_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.MIRROR_S3_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ vars.MIRROR_S3_REGION || 'auto' }}
+          ENDPOINT: ${{ vars.MIRROR_S3_ENDPOINT }}
+          BUCKET: ${{ vars.MIRROR_S3_BUCKET }}
+          PREFIX: ${{ vars.MIRROR_S3_PREFIX || 'sift/releases' }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          DMG: ${{ needs.resolve.outputs.dmg_name }}
+          EXE: ${{ needs.resolve.outputs.exe_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p mirror-files
+          gh release download "$TAG" --repo "${{ github.repository }}" \
+            -p "$DMG" -p "$EXE" -p SHA256SUMS.txt -D mirror-files
+          for f in "$DMG" "$EXE" SHA256SUMS.txt; do
+            aws s3 cp "mirror-files/$f" "s3://${BUCKET}/${PREFIX}/${TAG}/${f}" \
+              --endpoint-url "$ENDPOINT" \
+              --cache-control "public, max-age=31536000, immutable"
+          done
+
+  homebrew:
+    name: update Homebrew tap
+    needs: [resolve, mirror]
+    if: always() && needs.resolve.outputs.tag != '' && (needs.mirror.result == 'success' || needs.mirror.result == 'skipped')
+    runs-on: ubuntu-latest
+    env:
+      HAS_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+    steps:
+      - if: env.HAS_TAP_TOKEN != 'true'
+        run: echo "::notice::Skipping Homebrew tap update (set HOMEBREW_TAP_TOKEN secret with write access to ${{ github.repository_owner }}/homebrew-tap)."
+
+      - if: env.HAS_TAP_TOKEN == 'true'
+        uses: actions/checkout@v7
+        with:
+          path: sift
+
+      - if: env.HAS_TAP_TOKEN == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+
+      - if: env.HAS_TAP_TOKEN == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - if: env.HAS_TAP_TOKEN == 'true'
+        name: Generate and push Casks/sift.rb & Casks/sift-cn.rb
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          DMG_SHA256: ${{ needs.resolve.outputs.dmg_sha256 }}
+          REPO: ${{ github.repository }}
+          CN_DOWNLOAD_BASE: ${{ vars.CN_DOWNLOAD_BASE }}
+          CN_MIRROR_PREFIX: ${{ vars.CN_MIRROR_PREFIX || 'https://ghfast.top/' }}
+        run: |
+          set -euo pipefail
+          args=(homebrew --version "$VERSION" --dmg-sha256 "$DMG_SHA256" --out tap --repo "$REPO")
+          if [ -n "$CN_DOWNLOAD_BASE" ]; then
+            args+=(--cn-base "$CN_DOWNLOAD_BASE")
+          else
+            args+=(--cn-prefix "$CN_MIRROR_PREFIX")
+          fi
+          node sift/scripts/package-manifests.mjs "${args[@]}"
+          cd tap
+          if git diff --quiet && [ -z "$(git ls-files --others --exclude-standard)" ]; then
+            echo "Homebrew tap already up to date"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/sift.rb Casks/sift-cn.rb
+          git commit -m "sift ${VERSION}"
+          git push
+
+  winget:
+    name: submit to Winget
+    needs: resolve
+    if: needs.resolve.outputs.tag != ''
+    runs-on: ubuntu-latest
+    env:
+      HAS_WINGET_TOKEN: ${{ secrets.WINGET_TOKEN != '' }}
+    steps:
+      - if: env.HAS_WINGET_TOKEN != 'true'
+        run: echo "::notice::Skipping Winget submission (set WINGET_TOKEN secret with public_repo scope after the initial kinyokun.Sift PR is merged)."
+
+      - if: env.HAS_WINGET_TOKEN == 'true'
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: kinyokun.Sift
+          version: ${{ needs.resolve.outputs.version }}
+          installers-regex: '\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}

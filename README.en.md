@@ -156,10 +156,23 @@ The UI numbers come from the `perf` session of [`scripts/readme-shots.mjs`](scri
 
 ## Download
 
-From [Releases](https://github.com/kinyokun/sift/releases/latest):
+Download the installer directly from [Releases](https://github.com/kinyokun/sift/releases/latest):
 
 - macOS (universal, Apple silicon and Intel): `Sift_<version>_universal.dmg`
 - Windows 10 / 11 (64-bit): `Sift_<version>_x64-setup.exe`
+
+Or install via a package manager (SHA256-verified; afterwards Sift's signed delta updater keeps itself current):
+
+```bash
+# macOS (Homebrew, direct from GitHub)
+brew install --cask kinyokun/tap/sift
+
+# macOS (Homebrew, mainland China mirror)
+brew install --cask kinyokun/tap/sift-cn
+
+# Windows (Winget)
+winget install kinyokun.Sift
+```
 
 The macOS installer is signed and notarized by Apple and opens normally. The Windows installer is not yet signed: if SmartScreen appears, click "More info → Run anyway".
 
@@ -248,10 +261,11 @@ iOS and Android builds currently have to be built yourself; see [AGENTS.md](AGEN
 
 | Kind | Formats |
 | --- | --- |
-| Images | JPEG, HEIF (`.heic`, `.heif`, `.hif`), PNG, WebP, BMP, GIF, TIFF |
-| RAW | CR3, CR2, NEF, NRW, ARW, SR2, SRF, DNG, RAF, ORF, RW2, RWL, PEF, 3FR, IIQ, ERF, SRW |
-| AF points | Nikon, Canon, Sony, Fujifilm, Panasonic (also Leica's Panasonic-made D-Lux, C-Lux and V-Lux), Pentax, Ricoh GR |
-| Looks | `.cube`, `.3dl`, HaldCLUT `.png`, Nikon `.NP3` |
+| Images | JPEG, HEIF (`.heic`, `.heif`, `.hif`), AVIF (`.avif`), JPEG XL (`.jxl`), PNG, WebP, BMP, GIF, TIFF |
+| RAW | CR3 (incl. HDR PQ HEVC), CR2, NEF, NRW, ARW, ARQ, SR2, SRF, DNG, RAF, ORF, RW2, RWL, PEF, 3FR, FFF, IIQ, ERF, SRW, X3F, GPR, CRM |
+| AF points | Nikon (Z mirrorless & DSLR phase-detect), Canon, Sony, Fujifilm, Olympus / OM System, Panasonic (also Leica D-Lux, C-Lux and V-Lux), Pentax, Ricoh GR |
+| Looks | `.cube`, `.3dl`, HaldCLUT `.png`, Panasonic `.vlt`, Nikon `.NP3` |
+| Sidecars & Motion | `.xmp`, Nikon `.nksc`, Capture One `.cos`, DxO `.dop`; Apple Live Photos & Android / Samsung Motion Photos |
 
 For Nikon High Efficiency (HE / HE\*) NEF files, "Original (no look)" uses the system decoder on Apple platforms; the decoders on Windows and Android cannot read them, but you can still cull them from the embedded previews.
 
