@@ -11,8 +11,6 @@ const PLAY_EDGE = 1024;
 const SLIVER_EDGE = 512;
 /** A Live Photo needs at least this many frames. */
 export const MIN_LIVE_FRAMES = 3;
-/** Rest this long on a Live Photo before fetching its movie. */
-const MOVIE_DELAY_MS = 200;
 
 export type LiveDraft = { start: number; end: number; cover: number };
 
@@ -205,39 +203,61 @@ export function LiveEditor({ frames, draft, step, turn, playing, ready, saving, 
   );
 }
 
-/** The mark on a Live Photo in the viewer; pressing it plays the movie over the still. */
+/** The mark on a Live Photo in the viewer; pressing it fetches and plays the movie over the still. */
 export function LiveMovie({ item, area }: { item: Item; area: Area }) {
   const t = useT();
   const [src, setSrc] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [failed, setFailed] = useState(false);
+  const req = useRef<{ movie: string; mtime: number; ac: AbortController; url: string | null; playWhenReady: boolean } | null>(null);
 
-  // The movie is small; it is fetched whole and played from memory, once the photo is
-  // looked at rather than passed on the way to another.
+  // Never eagerly fetch the `.mov` while flipping through photos: only load when the user hovers or clicks LIVE.
   useEffect(() => {
     setPlaying(false);
+    setLoading(false);
     setFailed(false);
     setSrc(null);
-    const movie = item.live;
-    if (!movie) return;
-    let url: string | null = null;
-    let live = true;
-    const timer = setTimeout(() => {
-      fetch(imageUrl("live", movie, item.mtime))
-        .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
-        .then((data) => {
-          if (!live) return;
-          url = URL.createObjectURL(new Blob([data], { type: "video/mp4" }));
-          setSrc(url);
-        })
-        .catch(() => live && setFailed(true));
-    }, MOVIE_DELAY_MS);
     return () => {
-      live = false;
-      clearTimeout(timer);
-      if (url) URL.revokeObjectURL(url);
+      const cur = req.current;
+      if (cur) {
+        cur.ac.abort();
+        if (cur.url) URL.revokeObjectURL(cur.url);
+        req.current = null;
+      }
     };
   }, [item.live, item.mtime]);
+
+  const ensureLoaded = (playWhenReady: boolean) => {
+    const movie = item.live;
+    if (!movie || failed) return;
+    if (req.current && req.current.movie === movie && req.current.mtime === item.mtime) {
+      if (playWhenReady) {
+        if (req.current.url) setPlaying(true);
+        else req.current.playWhenReady = true;
+      }
+      return;
+    }
+    const ac = new AbortController();
+    const state = { movie, mtime: item.mtime, ac, url: null as string | null, playWhenReady };
+    req.current = state;
+    setLoading(true);
+    fetch(imageUrl("live", movie, item.mtime), { signal: ac.signal })
+      .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
+      .then((data) => {
+        if (req.current !== state || ac.signal.aborted) return;
+        const url = URL.createObjectURL(new Blob([data], { type: "video/mp4" }));
+        state.url = url;
+        setSrc(url);
+        setLoading(false);
+        if (state.playWhenReady) setPlaying(true);
+      })
+      .catch(() => {
+        if (req.current !== state || ac.signal.aborted) return;
+        setLoading(false);
+        setFailed(true);
+      });
+  };
 
   if (!item.live) return null;
   return (
@@ -245,7 +265,19 @@ export function LiveMovie({ item, area }: { item: Item; area: Area }) {
       {playing && src && (
         <video className="live-layer" style={{ top: area.top, height: `calc(100% - ${area.top + area.bottom}px)` }} src={src} autoPlay muted playsInline onEnded={() => setPlaying(false)} onError={() => (setPlaying(false), setFailed(true))} />
       )}
-      <button className={`live-mark glass ${playing ? "on" : ""}`} style={{ top: area.top + 10 }} disabled={!src || failed} {...tipProps(failed ? t.liveCannotPlay : t.livePlay)} onClick={() => setPlaying((v) => !v)}>
+      <button
+        className={`live-mark glass ${playing ? "on" : ""}`}
+        style={{ top: area.top + 10 }}
+        disabled={failed}
+        {...tipProps(failed ? t.liveCannotPlay : t.livePlay)}
+        onPointerEnter={() => ensureLoaded(false)}
+        onClick={() => {
+          if (playing) setPlaying(false);
+          else if (src) setPlaying(true);
+          else if (!loading) ensureLoaded(true);
+          else if (req.current) req.current.playWhenReady = true;
+        }}
+      >
         <Icon name="live" size={14} />
         {t.liveBadge}
       </button>

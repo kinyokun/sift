@@ -322,9 +322,7 @@ pub fn jpeg(path: &Path, edge: u32, quality: u8) -> Result<Option<Vec<u8>>> {
 /// map from it to the HDR one.
 #[cfg(target_vendor = "apple")]
 pub(crate) fn rendered(path: &Path, edge: u32) -> Result<Option<Picture>> {
-    let base = crate::apple::pixels(path, edge)?;
-    let (w, h) = Picture::gain_size(base.width(), base.height());
-    let (light, w, h) = crate::apple::light(path, w.max(h))?;
+    let (base, light, w, h) = crate::apple::pixels_and_light(path, edge, Picture::gain_size)?;
     Ok(Some(Picture::from_renditions(base, &light, w, h)))
 }
 /// The values of a JPEG as coded, without any colour conversion (a gain map's).
@@ -385,13 +383,54 @@ impl Picture {
     /// without HDR show, and `hdr`, linear sRGB in which 1 is the white of
     /// `sdr`, `width` x `height` (any size; the gain map's).
     pub fn from_renditions(sdr: RgbImage, hdr: &[f32], width: u32, height: u32) -> Picture {
+        use rayon::prelude::*;
         let small = preview::resize_rgb(&sdr, width, height, preview::ResizeFilter::Bilinear);
         let linear: [f32; 256] = std::array::from_fn(|i| crate::color::srgb_to_linear(i as f32 / 255.0));
-        let stops: Vec<f32> = small.as_raw().iter().zip(hdr).map(|(&s, &h)| ((h.max(0.0) + OFFSET) / (linear[s as usize] + OFFSET)).log2()).collect();
-        let (lo, hi) = stops.iter().fold((0f32, 0f32), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+        let n = small.as_raw().len().min(hdr.len());
+        let s_raw = &small.as_raw()[..n];
+        let h_raw = &hdr[..n];
+        let mut stops = vec![0f32; n];
+        let (lo, hi) = if n >= 65_536 {
+            stops
+                .par_chunks_mut(16_384)
+                .zip(s_raw.par_chunks(16_384))
+                .zip(h_raw.par_chunks(16_384))
+                .map(|((out, s_chunk), h_chunk)| {
+                    let (mut c_lo, mut c_hi) = (0f32, 0f32);
+                    for ((dst, &s), &h) in out.iter_mut().zip(s_chunk).zip(h_chunk) {
+                        let v = ((h.max(0.0) + OFFSET) / (linear[s as usize] + OFFSET)).log2();
+                        *dst = v;
+                        c_lo = c_lo.min(v);
+                        c_hi = c_hi.max(v);
+                    }
+                    (c_lo, c_hi)
+                })
+                .reduce(|| (0f32, 0f32), |(a_lo, a_hi), (b_lo, b_hi)| (a_lo.min(b_lo), a_hi.max(b_hi)))
+        } else {
+            let (mut lo, mut hi) = (0f32, 0f32);
+            for ((dst, &s), &h) in stops.iter_mut().zip(s_raw).zip(h_raw) {
+                let v = ((h.max(0.0) + OFFSET) / (linear[s as usize] + OFFSET)).log2();
+                *dst = v;
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+            (lo, hi)
+        };
         // A picture no brighter in HDR still gets a range, so every value means something.
         let hi = hi.max(lo + 1.0 / 64.0);
-        let coded = stops.iter().map(|v| ((v - lo) / (hi - lo) * 255.0).round().clamp(0.0, 255.0) as u8).collect();
+        let inv_span = 255.0 / (hi - lo);
+        let mut coded = vec![0u8; n];
+        if n >= 65_536 {
+            coded.par_chunks_mut(16_384).zip(stops.par_chunks(16_384)).for_each(|(out, st)| {
+                for (dst, &v) in out.iter_mut().zip(st) {
+                    *dst = ((v - lo) * inv_span).round().clamp(0.0, 255.0) as u8;
+                }
+            });
+        } else {
+            for (dst, &v) in coded.iter_mut().zip(&stops) {
+                *dst = ((v - lo) * inv_span).round().clamp(0.0, 255.0) as u8;
+            }
+        }
         let meaning = Gain {
             min: [lo; 3],
             max: [hi; 3],
@@ -457,8 +496,12 @@ impl Picture {
     /// passed through `described` (which may add an EXIF block), then the
     /// gain map after it.
     pub fn encode(&self, quality: u8, described: impl FnOnce(Vec<u8>) -> Vec<u8>) -> Result<Vec<u8>> {
-        let primary = described(preview::encode_jpeg(&self.base, quality)?);
-        Ok(assemble(primary, &gain_jpeg(&self.gain, &self.meaning)?))
+        let (base_jpg, gain_jpg) = rayon::join(
+            || preview::encode_jpeg(&self.base, quality),
+            || gain_jpeg(&self.gain, &self.meaning),
+        );
+        let primary = described(base_jpg?);
+        Ok(assemble(primary, &gain_jpg?))
     }
 }
 

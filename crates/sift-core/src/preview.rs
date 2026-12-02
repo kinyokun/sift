@@ -44,7 +44,13 @@ pub fn full(path: &Path) -> Result<Vec<u8>> {
     match p.format {
         Format::Jpeg => Ok(color::profiled(std::fs::read(path)?, adobe_rgb)),
         // No webview shows HEIF everywhere, so it is handed over as a JPEG.
-        Format::Heif => encode_jpeg(&crate::heif::decode(path, u32::MAX)?, 92),
+        Format::Heif => {
+            #[cfg(target_vendor = "apple")]
+            if let Ok(bytes) = crate::apple::jpeg(path, u32::MAX, 92) {
+                return Ok(bytes);
+            }
+            encode_jpeg(&crate::heif::decode(path, u32::MAX)?, 92)
+        }
         // Modern webviews (WebKit / Chromium / WebView2) render AVIF natively.
         Format::Avif => Ok(std::fs::read(path)?),
         // JPEG XL is decoded to sRGB JPEG so every webview displays it identically.
@@ -124,8 +130,10 @@ pub fn decode_jpeg(data: &[u8], min_edge: u32) -> Result<RgbImage> {
     decode_embedded(data, min_edge, false)
 }
 
-/// Fast SIMD full-resolution JPEG decode via `zune-jpeg` for standard 8-bit RGB/YCbCr/Luma images.
-fn decode_zune(data: &[u8], adobe_rgb: bool) -> Option<RgbImage> {
+/// Fast SIMD JPEG decode via `zune-jpeg` for standard 8-bit RGB/YCbCr/Luma images.
+/// Parses headers once and reuses the decoder whenever downscaling is below 4x
+/// (where SIMD full decode beats scalar DCT downscaling in `jpeg-decoder`).
+fn decode_zune_if_faster(data: &[u8], min_edge: u32, adobe_rgb: bool) -> Option<RgbImage> {
     use zune_jpeg::zune_core::bytestream::ZCursor;
     use zune_jpeg::zune_core::colorspace::ColorSpace;
     use zune_jpeg::zune_core::options::DecoderOptions;
@@ -136,8 +144,12 @@ fn decode_zune(data: &[u8], adobe_rgb: bool) -> Option<RgbImage> {
     if !matches!(in_cs, ColorSpace::YCbCr | ColorSpace::RGB | ColorSpace::Luma) {
         return None;
     }
-    let px = dec.decode().ok()?;
     let info = dec.info()?;
+    let long = info.width.max(info.height) as u32;
+    if min_edge != u32::MAX && min_edge.saturating_mul(4) <= long {
+        return None;
+    }
+    let px = dec.decode().ok()?;
     let mut img = RgbImage::from_raw(info.width as u32, info.height as u32, px)?;
     if in_cs != ColorSpace::Luma {
         let icc = dec.icc_profile();
@@ -154,23 +166,10 @@ fn decode_zune(data: &[u8], adobe_rgb: bool) -> Option<RgbImage> {
 pub fn decode_embedded(data: &[u8], min_edge: u32, adobe_rgb: bool) -> Result<RgbImage> {
     // SIMD `zune-jpeg` (NEON/AVX2) outperforms scalar `jpeg-decoder` even
     // when `jpeg-decoder` uses DCT downscaling, unless downscaling by >= 4x.
-    // Use SIMD `zune-jpeg` whenever full resolution is needed (where DCT
-    // downscaling cannot shrink the image); fall back to `jpeg-decoder`'s
-    // 1/2, 1/4, 1/8 DCT scaling for small thumbnails of high-MP JPEGs.
-    let use_zune = if min_edge == u32::MAX {
-        true
-    } else {
-        use zune_jpeg::zune_core::bytestream::ZCursor;
-        let mut probe = zune_jpeg::JpegDecoder::new(ZCursor::new(data));
-        probe.decode_headers().ok().and_then(|_| probe.info()).is_some_and(|info| {
-            let long = (info.width.max(info.height)) as u32;
-            min_edge.saturating_mul(2) >= long
-        })
-    };
-    if use_zune {
-        if let Some(img) = decode_zune(data, adobe_rgb) {
-            return Ok(img);
-        }
+    // Headers are parsed once and reused for the decode; at >= 4x downscale
+    // we fall back to `jpeg-decoder`'s 1/4 and 1/8 DCT scaling.
+    if let Some(img) = decode_zune_if_faster(data, min_edge, adobe_rgb) {
+        return Ok(img);
     }
     let mut dec = jpeg_decoder::Decoder::new(Cursor::new(data));
     dec.read_info()?;
@@ -476,6 +475,12 @@ pub fn pixels(path: &Path, edge: u32) -> Result<RgbImage> {
 
 /// An upright JPEG rendition with a long edge of at most `edge`.
 pub fn scaled(path: &Path, edge: u32, quality: u8) -> Result<Vec<u8>> {
+    #[cfg(target_vendor = "apple")]
+    if formats::is_heif(path) {
+        if let Ok(bytes) = crate::apple::jpeg(path, edge, quality) {
+            return Ok(bytes);
+        }
+    }
     encode_jpeg(&pixels(path, edge)?, quality)
 }
 

@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { NO_LOOK, imageUrl, isNefPath, isRawPath, isWebPicture, type CropBox, type Item, type Meta } from "../lib/api";
+import { NO_LOOK, imageUrl, isHeifPath, isNefPath, isRawPath, isWebPicture, type CropBox, type Item, type Meta } from "../lib/api";
 import { tiltOf } from "../lib/level";
 import type { WheelMode } from "../lib/store";
 import { ZOOM_PAST, ZOOM_REST_MS } from "../lib/wheelSize";
@@ -11,7 +11,7 @@ export type View = { scale: number; tx: number; ty: number };
 export type Nudge = { factor: number; dx: number; dy: number };
 
 export type PaneHandle = {
-  fit: () => void;
+  fit: (relay?: boolean) => void;
   /** Toggles between fit and one image pixel per device pixel. */
   toggleActual: () => void;
   /** Centres on a normalised image point at one image pixel per CSS pixel. */
@@ -53,6 +53,8 @@ type Props = {
   showLevel?: boolean;
   /** Mark blown highlights and crushed shadows on the photo. */
   clip?: boolean;
+  /** Non-destructive temporary exposure compensation preview in EV (-2..+2). */
+  ev?: number;
   guides: number;
   flip: number;
   crop: Crop | null;
@@ -304,9 +306,20 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
     setFitMode(true);
     live.current.fitMode = true;
     setDims(meta ? orientedSize(meta) : null);
-    const timer = setTimeout(() => setFullOf(item.id), FULL_RES_DELAY_MS);
-    return () => clearTimeout(timer);
+    // For HEIC / HDR HEIC, the 2048px `screen` rendition is already crisp when fitted;
+    // defer full-res decoding (and full-res HDR gain-map generation) until zoomed, cropped,
+    // look-styled, or clipping-checked so flipping through Apple Photos stays stutter-free.
+    const heavy = !props.look && !props.clip && !props.crop && (isHeifPath(item.id) || (props.hdr && !!meta?.hdr));
+    if (!heavy || held.current) {
+      const timer = setTimeout(() => setFullOf(item.id), FULL_RES_DELAY_MS);
+      return () => clearTimeout(timer);
+    }
   }, [item.id, meta]);
+
+  // Trigger full-resolution load immediately when look, clipping, or crop becomes active on a fitted HEIC/HDR photo.
+  useEffect(() => {
+    if ((props.look || props.clip || props.crop) && fullOf !== item.id) setFullOf(item.id);
+  }, [item.id, props.look, props.clip, props.crop]);
 
   // Keep a fitted image fitted when the pane or the chrome changes size.
   useLayoutEffect(() => {
@@ -360,9 +373,9 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
   useImperativeHandle(
     ref,
     () => ({
-      fit: () => {
+      fit: (relay = true) => {
         const { dims: d, size: s, insets: ins } = live.current;
-        if (d) apply(fitView(d, s, ins), true);
+        if (d) apply(fitView(d, s, ins), relay);
       },
       toggleActual: () => {
         const { dims: d, size: s, insets: ins, fitMode: fit } = live.current;
@@ -724,10 +737,16 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
   const tilt = props.showLevel ? tiltOf(meta) : null;
   const levelShown = tilt === null ? null : { horizon: angle - tilt, pitch: meta?.level?.pitch ?? null };
 
+  const ev = props.ev && Math.abs(props.ev) > 0.001 ? props.ev : 0;
+  // Photographic EV in sRGB (gamma ~2.2): 2^(ev / 2.2) shifts linear scene luminance by exact 2^ev stops.
+  // Only set the CSS filter class when ev !== 0 so 0 EV keeps WKWebView's zero-overhead HDR/EDR path.
+  const evStyle = ev ? ({ "--ev-gain": Math.pow(2, ev / 2.2).toFixed(4) } as React.CSSProperties) : undefined;
+
   return (
     <div
       ref={box}
-      className={`pane ${props.active ? "active" : ""} ${props.dimmed ? "dimmed" : ""} ${fitMode ? "" : "zoomed"} ${view.scale * devicePixelRatio > PIXELATED_FROM ? "pixels" : ""}`}
+      className={`pane ${props.active ? "active" : ""} ${props.dimmed ? "dimmed" : ""} ${ev ? "ev-preview" : ""} ${fitMode ? "" : "zoomed"} ${view.scale * devicePixelRatio > PIXELATED_FROM ? "pixels" : ""}`}
+      style={evStyle}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}

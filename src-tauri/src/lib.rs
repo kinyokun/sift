@@ -102,9 +102,14 @@ pub fn run() {
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("sift", |ctx, request, responder| {
+            let uri = request.uri().clone();
             let app = ctx.app_handle().clone();
+            // Serve hot in-memory LRU hits immediately without spawning a blocking task.
+            if let Some(hit) = protocol::mem_hit(&app.state::<AppState>(), &uri) {
+                responder.respond(hit);
+                return;
+            }
             tauri::async_runtime::spawn(async move {
-                let uri = request.uri().clone();
                 let fast_app = app.clone();
                 let fast_uri = uri.clone();
                 if let Ok(Some(hit)) = tauri::async_runtime::spawn_blocking(move || protocol::fast_hit(&fast_app.state::<AppState>(), &fast_uri)).await {
@@ -131,6 +136,8 @@ pub fn run() {
             commands::live_photo_pace,
             commands::save_live_photo,
             commands::set_rating,
+            commands::sync_xmp_flag,
+            commands::sync_xmp_tags,
             commands::delete_photos,
             commands::locate_eyes,
             commands::develop_raw,

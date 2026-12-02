@@ -188,9 +188,7 @@ pub fn hdr_hevc_preview(
     let wrapped = wrap_hevc_as_heif(hvcc, sample, width, height, colr, orientation);
     #[cfg(target_vendor = "apple")]
     let system: Result<Option<Picture>> = (|| {
-        let base = crate::apple::pixels_bytes(&wrapped, edge)?;
-        let (w, h) = Picture::gain_size(base.width(), base.height());
-        let (light, lw, lh) = crate::apple::light_bytes(&wrapped, w.max(h))?;
+        let (base, light, lw, lh) = crate::apple::pixels_and_light_bytes(&wrapped, edge, Picture::gain_size)?;
         Ok(Some(Picture::from_renditions(base, &light, lw, lh)))
     })();
     #[cfg(not(target_vendor = "apple"))]

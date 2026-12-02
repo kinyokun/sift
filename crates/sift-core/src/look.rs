@@ -48,21 +48,31 @@ impl Lut3 {
         Lut3 { size, data }
     }
 
+    /// Builds a 256-entry L1-friendly table mapping 8-bit channel values to
+    /// `(lower_grid_index, fractional_weight)`, avoiding per-pixel divisions and clamps.
+    fn axis_table(&self) -> [(usize, f32); 256] {
+        let max_i = self.size - 2;
+        let scale = (self.size - 1) as f32 / 255.0;
+        std::array::from_fn(|v| {
+            let p = v as f32 * scale;
+            let i = (p as usize).min(max_i);
+            (i, p - i as f32)
+        })
+    }
+
+    /// Trilinear lookup of one 8-bit pixel (convenience wrapper).
+    #[cfg(test)]
+    fn map(&self, px: [u8; 3]) -> [u8; 3] {
+        self.map_with(px, &self.axis_table())
+    }
+
     /// Trilinear lookup of one 8-bit pixel (unrolled 8-corner interpolation).
     #[inline(always)]
-    fn map(&self, px: [u8; 3]) -> [u8; 3] {
+    fn map_with(&self, px: [u8; 3], axis: &[(usize, f32); 256]) -> [u8; 3] {
         let s = self.size;
-        let max_i = s - 2;
-        let scale = (s - 1) as f32 / 255.0;
-        let pr = px[0] as f32 * scale;
-        let pg = px[1] as f32 * scale;
-        let pb = px[2] as f32 * scale;
-        let r0 = (pr as usize).min(max_i);
-        let g0 = (pg as usize).min(max_i);
-        let b0 = (pb as usize).min(max_i);
-        let fr = pr - r0 as f32;
-        let fg = pg - g0 as f32;
-        let fb = pb - b0 as f32;
+        let (r0, fr) = axis[px[0] as usize];
+        let (g0, fg) = axis[px[1] as usize];
+        let (b0, fb) = axis[px[2] as usize];
         let stride_b = s * s;
         let base = b0 * stride_b + g0 * s + r0;
         let d = &self.data;
@@ -87,24 +97,48 @@ impl Lut3 {
         })
     }
 
-    /// Applies the look to every pixel, using rayon's thread pool for large images.
+    /// Applies the look in place, using rayon's thread pool for large images.
     pub fn apply(&self, img: &mut RgbImage) {
         use rayon::prelude::*;
         let samples = img.as_flat_samples_mut().samples;
         if samples.is_empty() {
             return;
         }
+        let axis = self.axis_table();
         if samples.len() < (3 << 16) {
             for px in samples.as_chunks_mut::<3>().0 {
-                *px = self.map(*px);
+                *px = self.map_with(*px, &axis);
             }
         } else {
             samples.par_chunks_mut(3 << 15).for_each(|part| {
                 for px in part.as_chunks_mut::<3>().0 {
-                    *px = self.map(*px);
+                    *px = self.map_with(*px, &axis);
                 }
             });
         }
+    }
+
+    /// Applies the look from `src` directly into a freshly allocated `RgbImage`
+    /// in parallel stripes, avoiding an extra full-image clone pass.
+    pub fn apply_copy(&self, src: &RgbImage) -> RgbImage {
+        use rayon::prelude::*;
+        let raw = src.as_raw();
+        let mut dst = vec![0u8; raw.len()];
+        if !raw.is_empty() {
+            let axis = self.axis_table();
+            if raw.len() < (3 << 16) {
+                for (s, d) in raw.as_chunks::<3>().0.iter().zip(dst.as_chunks_mut::<3>().0.iter_mut()) {
+                    *d = self.map_with(*s, &axis);
+                }
+            } else {
+                raw.par_chunks(3 << 15).zip(dst.par_chunks_mut(3 << 15)).for_each(|(sc, dc)| {
+                    for (s, d) in sc.as_chunks::<3>().0.iter().zip(dc.as_chunks_mut::<3>().0.iter_mut()) {
+                        *d = self.map_with(*s, &axis);
+                    }
+                });
+            }
+        }
+        RgbImage::from_raw(src.width(), src.height(), dst).expect("same dimensions")
     }
 }
 

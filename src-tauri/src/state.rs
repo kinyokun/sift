@@ -4,10 +4,166 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::UNIX_EPOCH;
 
 pub type LookBaseEntry = ((PathBuf, u32), Arc<image::RgbImage>);
+
+/// Byte budget for the in-memory hot cache serving `sift://` requests (96 MiB).
+pub const MEM_CACHE_BYTES: usize = 96 * 1024 * 1024;
+/// Skip caching single payloads larger than this in RAM so one huge file never evicts the grid.
+const MEM_CACHE_MAX_ENTRY: usize = 24 * 1024 * 1024;
+/// Upper bound on cached `fs::metadata` stamps kept in memory.
+const STAT_CACHE_LIMIT: usize = 65_536;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    pub len: u64,
+    pub mtime_ns: u128,
+    pub mtime_ms: u64,
+}
+
+impl FileStamp {
+    pub fn from_meta(m: &fs::Metadata) -> FileStamp {
+        let dur = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+        FileStamp {
+            len: m.len(),
+            mtime_ns: dur.map_or(0, |d| d.as_nanos()),
+            mtime_ms: dur.map_or(0, |d| d.as_millis() as u64),
+        }
+    }
+}
+
+struct LruEntry {
+    data: Arc<Vec<u8>>,
+    touched: u64,
+}
+
+/// Byte-bounded hot LRU for encoded renditions served over `sift://`.
+pub struct MemLru {
+    cap: usize,
+    used: usize,
+    clock: u64,
+    map: HashMap<PathBuf, LruEntry>,
+}
+
+impl MemLru {
+    pub fn new(cap: usize) -> MemLru {
+        MemLru { cap, used: 0, clock: 0, map: HashMap::new() }
+    }
+
+    pub fn get(&mut self, key: &Path) -> Option<Arc<Vec<u8>>> {
+        let entry = self.map.get_mut(key)?;
+        self.clock += 1;
+        entry.touched = self.clock;
+        Some(entry.data.clone())
+    }
+
+    pub fn put(&mut self, key: PathBuf, data: Arc<Vec<u8>>) {
+        let size = data.len();
+        if size == 0 || size > MEM_CACHE_MAX_ENTRY || size > self.cap {
+            return;
+        }
+        if let Some(old) = self.map.remove(&key) {
+            self.used = self.used.saturating_sub(old.data.len());
+        }
+        while self.used + size > self.cap {
+            let Some(victim) = self.map.iter().min_by_key(|(_, e)| e.touched).map(|(k, _)| k.clone()) else {
+                break;
+            };
+            if let Some(removed) = self.map.remove(&victim) {
+                self.used = self.used.saturating_sub(removed.data.len());
+            }
+        }
+        self.clock += 1;
+        self.used += size;
+        self.map.insert(key, LruEntry { data, touched: self.clock });
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.used = 0;
+    }
+
+    #[cfg(test)]
+    pub fn used_bytes(&self) -> usize {
+        self.used
+    }
+}
+
+type FlightCell = Arc<(Mutex<Option<Result<Arc<Vec<u8>>, String>>>, Condvar)>;
+
+/// Single-flight deduplication table keyed by cache file path.
+/// Concurrent requests for the same rendition wait on the first worker instead
+/// of decoding the same HEIC / HDR / RAW image multiple times in parallel.
+#[derive(Default)]
+pub struct InFlight(Mutex<HashMap<PathBuf, FlightCell>>);
+
+struct FlightGuard<'a> {
+    table: &'a InFlight,
+    key: PathBuf,
+    cell: FlightCell,
+    finished: bool,
+}
+
+impl Drop for FlightGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            let mut slot = self.cell.0.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.is_none() {
+                *slot = Some(Err("render cancelled".to_string()));
+            }
+            drop(slot);
+            self.table.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
+            self.cell.1.notify_all();
+        }
+    }
+}
+
+impl InFlight {
+    pub fn run(
+        &self,
+        key: PathBuf,
+        make: impl FnOnce() -> sift_core::Result<Vec<u8>>,
+    ) -> sift_core::Result<Arc<Vec<u8>>> {
+        let existing = {
+            let mut map = self.0.lock().unwrap();
+            if let Some(cell) = map.get(&key) {
+                Some(cell.clone())
+            } else {
+                let cell: FlightCell = Arc::new((Mutex::new(None), Condvar::new()));
+                map.insert(key.clone(), cell.clone());
+                None
+            }
+        };
+        if let Some(cell) = existing {
+            let mut slot = cell.0.lock().unwrap();
+            while slot.is_none() {
+                slot = cell.1.wait(slot).unwrap();
+            }
+            return match slot.as_ref().unwrap() {
+                Ok(data) => Ok(data.clone()),
+                Err(msg) => Err(sift_core::Error::Decode(msg.clone())),
+            };
+        }
+
+        let cell = self.0.lock().unwrap().get(&key).cloned().unwrap();
+        let mut guard = FlightGuard { table: self, key: key.clone(), cell: cell.clone(), finished: false };
+        let res = make().map(Arc::new);
+        let shared = match &res {
+            Ok(data) => Ok(data.clone()),
+            Err(e) => Err(e.to_string()),
+        };
+        {
+            let mut slot = cell.0.lock().unwrap();
+            *slot = Some(shared);
+        }
+        self.0.lock().unwrap().remove(&key);
+        cell.1.notify_all();
+        guard.finished = true;
+        res
+    }
+}
 
 pub struct AppState {
     pub cache_dir: PathBuf,
@@ -27,6 +183,13 @@ pub struct AppState {
     pub warming: std::sync::atomic::AtomicU64,
     /// Bounds concurrent image decodes so a fast scroll cannot saturate the CPU.
     pub image_slots: Arc<tokio::sync::Semaphore>,
+    /// Hot in-memory LRU cache (96 MiB) for `sift://` encoded responses.
+    pub mem_cache: Mutex<MemLru>,
+    /// Single-flight deduplication for concurrent decodes of the same cache entry.
+    pub inflight: InFlight,
+    /// Cached file size + nanosecond mtime keyed by path, paired with URL `v` (mtime_ms)
+    /// to avoid repeating `fs::metadata` syscalls on every `sift://` request.
+    pub stat_cache: RwLock<HashMap<PathBuf, FileStamp>>,
     pub transfer: Mutex<Option<crate::transfer::Handle>>,
     /// Imported looks, loaded on first use.
     pub looks: Mutex<HashMap<String, Arc<sift_core::look::Look>>>,
@@ -55,12 +218,94 @@ impl AppState {
             cancel: Arc::new(AtomicBool::new(false)),
             warming: Default::default(),
             image_slots: Arc::new(tokio::sync::Semaphore::new(workers)),
+            mem_cache: Mutex::new(MemLru::new(MEM_CACHE_BYTES)),
+            inflight: InFlight::default(),
+            stat_cache: RwLock::new(HashMap::new()),
             transfer: Mutex::new(None),
             looks: Mutex::new(HashMap::new()),
             look_base: Mutex::new(VecDeque::with_capacity(4)),
             nikon: RwLock::new(None),
             shared: Default::default(),
         }
+    }
+
+    /// Records a freshly observed file stamp so hot `sift://` requests carrying
+    /// the matching URL `v` (`mtime_ms`) do not need to call `fs::metadata`.
+    pub fn remember_stat(&self, path: &Path, stamp: FileStamp) {
+        let mut map = self.stat_cache.write().unwrap();
+        if map.len() >= STAT_CACHE_LIMIT {
+            map.clear();
+        }
+        map.insert(path.to_path_buf(), stamp);
+    }
+
+    pub fn invalidate_stat(&self, path: &Path) {
+        self.stat_cache.write().unwrap().remove(path);
+    }
+
+    /// Resolves `(len, mtime_ns)` for `path`, reusing the cached stamp when the
+    /// request's URL version (`mtime_ms`) matches, avoiding per-request `stat`.
+    pub fn stamp_for(&self, path: &Path, url_v: Option<u64>) -> (u64, u128) {
+        if let Some(v) = url_v.filter(|&v| v > 0) {
+            if let Some(hit) = self.stat_cache.read().unwrap().get(path).copied() {
+                if hit.mtime_ms == v {
+                    return (hit.len, hit.mtime_ns);
+                }
+            }
+        }
+        let stamp = fs::metadata(path).map(|m| FileStamp::from_meta(&m)).unwrap_or(FileStamp {
+            len: 0,
+            mtime_ns: 0,
+            mtime_ms: 0,
+        });
+        if stamp.len > 0 || stamp.mtime_ns > 0 {
+            self.remember_stat(path, stamp);
+        }
+        (stamp.len, stamp.mtime_ns)
+    }
+
+    /// Cache location for a rendition of `path`, using cached file metadata when
+    /// `url_v` matches to avoid extra `fs::metadata` syscalls.
+    pub fn cache_file_versioned(&self, kind: &str, path: &Path, edge: u32, url_v: Option<u64>) -> PathBuf {
+        let (len, mtime) = self.stamp_for(path, url_v);
+        cache_file_for_stamp(&self.cache_dir, kind, path, edge, len, mtime)
+    }
+
+    /// Reads an entry from the hot in-memory LRU without touching the filesystem.
+    pub fn mem_get(&self, file: &Path) -> Option<Arc<Vec<u8>>> {
+        self.mem_cache.lock().unwrap().get(file)
+    }
+
+    /// Reads an entry from memory LRU or disk cache (promoting disk hits into RAM).
+    pub fn read_hot_or_disk(&self, file: &Path) -> Option<Arc<Vec<u8>>> {
+        if let Some(hit) = self.mem_get(file) {
+            return Some(hit);
+        }
+        let data = Arc::new(read_cached(file)?);
+        self.mem_cache.lock().unwrap().put(file.to_path_buf(), data.clone());
+        Some(data)
+    }
+
+    /// Returns cached bytes from memory LRU or disk, or runs `make` once under
+    /// single-flight deduplication and populates both disk and memory caches.
+    pub fn cached_bytes(
+        &self,
+        file: &Path,
+        make: impl FnOnce() -> sift_core::Result<Vec<u8>>,
+    ) -> sift_core::Result<Vec<u8>> {
+        if let Some(hit) = self.read_hot_or_disk(file) {
+            return Ok((*hit).clone());
+        }
+        let data = self.inflight.run(file.to_path_buf(), || {
+            if let Some(hit) = self.read_hot_or_disk(file) {
+                return Ok((*hit).clone());
+            }
+            let bytes = make()?;
+            put_whole(file, &bytes);
+            Ok(bytes)
+        })?;
+        self.mem_cache.lock().unwrap().put(file.to_path_buf(), data.clone());
+        Ok((*data).clone())
     }
 
     /// Nikon's renderer, if this build ships it.
@@ -168,6 +413,11 @@ pub fn path_hash(path: &Path) -> String {
     format!("{:016x}", fnv1a(&[path.to_string_lossy().as_bytes()]))
 }
 
+pub fn cache_file_for_stamp(cache_dir: &Path, kind: &str, path: &Path, edge: u32, len: u64, mtime: u128) -> PathBuf {
+    let h = fnv1a(&[path.to_string_lossy().as_bytes(), &len.to_le_bytes(), &mtime.to_le_bytes(), &edge.to_le_bytes()]);
+    cache_dir.join(kind).join(format!("{:02x}", h & 0xff)).join(format!("{h:016x}.jpg"))
+}
+
 /// Cache location for a rendition of `path`. The key covers size and
 /// modification time, so an edited file never serves a stale image.
 pub fn cache_file(cache_dir: &Path, kind: &str, path: &Path, edge: u32) -> PathBuf {
@@ -177,13 +427,9 @@ pub fn cache_file(cache_dir: &Path, kind: &str, path: &Path, edge: u32) -> PathB
             (m.len(), t)
         })
         .unwrap_or((0, 0));
-    let h = fnv1a(&[path.to_string_lossy().as_bytes(), &len.to_le_bytes(), &mtime.to_le_bytes(), &edge.to_le_bytes()]);
-    cache_dir.join(kind).join(format!("{:02x}", h & 0xff)).join(format!("{h:016x}.jpg"))
+    cache_file_for_stamp(cache_dir, kind, path, edge, len, mtime)
 }
 
-/// Returns the cached bytes, or produces, stores and returns them. Everything
-/// cached is a JPEG; one cut short (the app stopped while it was written, or
-/// the disk lost it) is made again.
 /// Reads a complete cached JPEG from disk if present and valid.
 pub fn read_cached(file: &Path) -> Option<Vec<u8>> {
     let data = fs::read(file).ok()?;
@@ -290,6 +536,7 @@ pub fn dir_size(dir: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     fn jpeg(len: usize) -> Vec<u8> {
         let mut data = vec![0xFF, 0xD8];
@@ -330,6 +577,53 @@ mod tests {
             assert!(got == long || got == short, "{} bytes, neither entry", got.len());
         }
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "temporary files left behind");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mem_lru_evicts_least_recently_used_within_budget() {
+        let mut lru = MemLru::new(100);
+        lru.put(PathBuf::from("a"), Arc::new(vec![1; 40]));
+        lru.put(PathBuf::from("b"), Arc::new(vec![2; 40]));
+        assert!(lru.get(Path::new("a")).is_some()); // touch "a" so "b" is oldest
+        lru.put(PathBuf::from("c"), Arc::new(vec![3; 40]));
+        assert!(lru.get(Path::new("a")).is_some(), "recently read entry must stay");
+        assert!(lru.get(Path::new("b")).is_none(), "oldest entry must be evicted");
+        assert!(lru.get(Path::new("c")).is_some());
+        assert_eq!(lru.used_bytes(), 80);
+    }
+
+    #[test]
+    fn single_flight_deduplicates_concurrent_renders() {
+        let dir = std::env::temp_dir().join(format!("sift-sf-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let state = Arc::new(AppState::new(dir.join("cache"), dir.join("data")));
+        let key = dir.join("cache/test/one.jpg");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let whole = jpeg(2048);
+
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let st = state.clone();
+                let k = key.clone();
+                let c = calls.clone();
+                let w = whole.clone();
+                std::thread::spawn(move || {
+                    st.cached_bytes(&k, || {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(40));
+                        Ok(w)
+                    })
+                    .unwrap()
+                })
+            })
+            .collect();
+
+        for h in handles {
+            assert_eq!(h.join().unwrap(), whole);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "concurrent callers must share one render");
+        assert!(state.mem_get(&key).is_some(), "result must be warm in RAM LRU");
         let _ = fs::remove_dir_all(&dir);
     }
 

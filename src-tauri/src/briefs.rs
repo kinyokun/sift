@@ -1,16 +1,17 @@
 //! What the grid sorts, filters and stacks by ([`meta::Brief`]), for many
 //! files at once. On a network share reading a file costs round trips, not
 //! work, so files are read by many threads at once; and what was read is
-//! kept on disk per folder, so a folder opened again is laid out at once,
-//! and then only the stars are read again, from where they were found.
+//! kept on disk per folder in a compact binary append-only log, so a folder
+//! opened again is laid out at once and incremental updates never rewrite the
+//! whole folder index.
 
-use crate::state::{path_hash, AppState};
-use serde::{Deserialize, Serialize};
+use crate::state::{path_hash, AppState, FileStamp};
 use sift_core::hdr::Hdr;
 use sift_core::io::Src;
 use sift_core::{meta, nksc, rating, sidecar, stack};
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -22,7 +23,8 @@ use std::time::UNIX_EPOCH;
 pub const READERS: usize = 64;
 
 /// Bump when what is kept changes, so what was kept earlier is read again.
-const KIND: &str = "briefs2";
+const KIND: &str = "briefs3";
+const MAGIC: &[u8; 8] = b"SFTB\x03\x00\x00\x00";
 
 /// Size and modification time (nanoseconds) of a file.
 type Stamp = (u64, u64);
@@ -32,28 +34,67 @@ fn stamp(m: &fs::Metadata) -> Stamp {
     (m.len(), t)
 }
 
-/// A brief as kept. Stars are written keeping the file's time and often its
-/// size, so they are read again from `places` every time; `rating` is what
-/// they were then, to lay the folder out by until that is done.
-#[derive(Serialize, Deserialize, Clone)]
+/// A brief as kept. Stars, color labels, and keywords are read again from
+/// `places` / sidecar when the file is opened; what is stored here lets the
+/// folder lay out and filter immediately.
+#[derive(Clone, Debug, PartialEq)]
 struct Entry {
     file: Stamp,
     rating: u8,
     date: Option<String>,
     hdr: Option<Hdr>,
+    camera: Option<String>,
+    lens: Option<String>,
+    focal: Option<f32>,
+    flag: Option<i8>,
+    subjects: Vec<String>,
     series: stack::Hint,
     places: rating::Places,
 }
 
 impl Entry {
-    fn brief(&self) -> meta::Brief {
-        meta::Brief { rating: self.rating, date: self.date.clone(), hdr: self.hdr, series: self.series.clone(), places: self.places }
+    fn from_brief(file: Stamp, b: &meta::Brief) -> Entry {
+        Entry {
+            file,
+            rating: b.rating,
+            date: b.date.clone(),
+            hdr: b.hdr,
+            camera: b.camera.clone(),
+            lens: b.lens.clone(),
+            focal: b.focal,
+            flag: b.flag,
+            subjects: b.subjects.clone(),
+            series: b.series.clone(),
+            places: b.places,
+        }
     }
+
+    fn brief(&self) -> meta::Brief {
+        meta::Brief {
+            rating: self.rating,
+            date: self.date.clone(),
+            hdr: self.hdr,
+            camera: self.camera.clone(),
+            lens: self.lens.clone(),
+            focal: self.focal,
+            flag: self.flag,
+            subjects: self.subjects.clone(),
+            series: self.series.clone(),
+            places: self.places,
+        }
+    }
+}
+
+#[derive(Default, Clone)]
+struct FolderCache {
+    entries: HashMap<String, Entry>,
+    /// Total records currently in the on-disk binary log (triggers compaction when > 2x unique keys).
+    disk_records: usize,
 }
 
 /// Briefs kept by folder, then by file name; loaded from disk the first time a folder is asked about.
 #[derive(Default)]
-pub struct Kept(Mutex<HashMap<PathBuf, HashMap<String, Entry>>>);
+pub struct Kept(Mutex<HashMap<PathBuf, FolderCache>>);
 
 impl Kept {
     pub fn clear(&self) {
@@ -65,12 +106,307 @@ impl Kept {
     pub fn known_hdr(&self, path: &Path) -> Option<Option<Hdr>> {
         let (dir, name) = split(path)?;
         let map = self.0.lock().unwrap();
-        map.get(dir)?.get(&name).map(|e| e.hdr)
+        map.get(dir)?.entries.get(&name).map(|e| e.hdr)
     }
 }
 
 fn kept_file(cache_dir: &Path, dir: &Path) -> PathBuf {
-    cache_dir.join(KIND).join(format!("{}.json", path_hash(dir)))
+    cache_dir.join(KIND).join(format!("{}.bin", path_hash(dir)))
+}
+
+// --- Compact binary codec (no extra crate dependency) ---
+
+fn put_u32(out: &mut Vec<u8>, v: u32) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn put_u64(out: &mut Vec<u8>, v: u64) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn put_str(out: &mut Vec<u8>, s: &str) {
+    put_u32(out, s.len() as u32);
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn put_opt_str(out: &mut Vec<u8>, s: &Option<String>) {
+    match s {
+        Some(v) => {
+            out.push(1);
+            put_str(out, v);
+        }
+        None => out.push(0),
+    }
+}
+
+fn put_opt_u32(out: &mut Vec<u8>, v: Option<u32>) {
+    match v {
+        Some(x) => {
+            out.push(1);
+            put_u32(out, x);
+        }
+        None => out.push(0),
+    }
+}
+
+fn put_opt_i64(out: &mut Vec<u8>, v: Option<i64>) {
+    match v {
+        Some(x) => {
+            out.push(1);
+            out.extend_from_slice(&x.to_le_bytes());
+        }
+        None => out.push(0),
+    }
+}
+
+fn put_opt_f32(out: &mut Vec<u8>, v: Option<f32>) {
+    match v {
+        Some(x) => {
+            out.push(1);
+            out.extend_from_slice(&x.to_le_bytes());
+        }
+        None => out.push(0),
+    }
+}
+
+fn encode_record(name: &str, e: &Entry, out: &mut Vec<u8>) {
+    let mut rec = Vec::with_capacity(96);
+    put_str(&mut rec, name);
+    put_u64(&mut rec, e.file.0);
+    put_u64(&mut rec, e.file.1);
+    rec.push(e.rating);
+    put_opt_str(&mut rec, &e.date);
+    rec.push(match e.hdr {
+        None => 0,
+        Some(Hdr::Pq) => 1,
+        Some(Hdr::Hlg) => 2,
+        Some(Hdr::GainMap) => 3,
+    });
+    put_opt_str(&mut rec, &e.camera);
+    put_opt_str(&mut rec, &e.lens);
+    put_opt_f32(&mut rec, e.focal);
+    rec.push(match e.flag {
+        None => 0,
+        Some(1) => 1,
+        Some(-1) => 2,
+        Some(0) => 3,
+        Some(_) => 0,
+    });
+    put_u32(&mut rec, e.subjects.len() as u32);
+    for s in &e.subjects {
+        put_str(&mut rec, s);
+    }
+    // stack::Hint
+    put_opt_str(&mut rec, &e.series.camera);
+    put_opt_i64(&mut rec, e.series.time_ms);
+    put_opt_u32(&mut rec, e.series.series);
+    put_opt_u32(&mut rec, e.series.seq);
+    rec.push(u8::from(e.series.pixel_shift));
+    rec.push(u8::from(e.series.bracket));
+    rec.push(u8::from(e.series.merged));
+    rec.push(match e.series.continuous {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    });
+    // rating::Places
+    let (jpeg, xmp, sony) = e.places.raw();
+    rec.push(u8::from(jpeg));
+    match xmp {
+        Some((pos, len)) => {
+            rec.push(1);
+            put_u64(&mut rec, pos);
+            put_u64(&mut rec, len as u64);
+        }
+        None => rec.push(0),
+    }
+    match sony {
+        Some((pos, le)) => {
+            rec.push(1);
+            put_u64(&mut rec, pos);
+            rec.push(u8::from(le));
+        }
+        None => rec.push(0),
+    }
+    put_u32(out, rec.len() as u32);
+    out.extend_from_slice(&rec);
+}
+
+struct Reader<'a> {
+    buf: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let end = self.at.checked_add(n)?;
+        let slice = self.buf.get(self.at..end)?;
+        self.at = end;
+        Some(slice)
+    }
+    fn u8(&mut self) -> Option<u8> {
+        Some(self.take(1)?[0])
+    }
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+    fn i64(&mut self) -> Option<i64> {
+        Some(i64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+    fn f32(&mut self) -> Option<f32> {
+        Some(f32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+    fn str(&mut self) -> Option<String> {
+        let len = self.u32()? as usize;
+        std::str::from_utf8(self.take(len)?).ok().map(str::to_string)
+    }
+    fn opt_str(&mut self) -> Option<Option<String>> {
+        match self.u8()? {
+            0 => Some(None),
+            1 => Some(Some(self.str()?)),
+            _ => None,
+        }
+    }
+    fn opt_u32(&mut self) -> Option<Option<u32>> {
+        match self.u8()? {
+            0 => Some(None),
+            1 => Some(Some(self.u32()?)),
+            _ => None,
+        }
+    }
+    fn opt_i64(&mut self) -> Option<Option<i64>> {
+        match self.u8()? {
+            0 => Some(None),
+            1 => Some(Some(self.i64()?)),
+            _ => None,
+        }
+    }
+    fn opt_f32(&mut self) -> Option<Option<f32>> {
+        match self.u8()? {
+            0 => Some(None),
+            1 => Some(Some(self.f32()?)),
+            _ => None,
+        }
+    }
+}
+
+fn decode_record(buf: &[u8]) -> Option<(String, Entry)> {
+    let mut r = Reader { buf, at: 0 };
+    let name = r.str()?;
+    let file = (r.u64()?, r.u64()?);
+    let rating = r.u8()?;
+    let date = r.opt_str()?;
+    let hdr = match r.u8()? {
+        0 => None,
+        1 => Some(Hdr::Pq),
+        2 => Some(Hdr::Hlg),
+        3 => Some(Hdr::GainMap),
+        _ => return None,
+    };
+    let camera = r.opt_str()?;
+    let lens = r.opt_str()?;
+    let focal = r.opt_f32()?;
+    let flag = match r.u8()? {
+        0 => None,
+        1 => Some(1),
+        2 => Some(-1),
+        3 => Some(0),
+        _ => return None,
+    };
+    let subj_len = r.u32()? as usize;
+    if subj_len > 4096 {
+        return None;
+    }
+    let mut subjects = Vec::with_capacity(subj_len);
+    for _ in 0..subj_len {
+        subjects.push(r.str()?);
+    }
+    let series_camera = r.opt_str()?;
+    let time_ms = r.opt_i64()?;
+    let series_id = r.opt_u32()?;
+    let seq = r.opt_u32()?;
+    let pixel_shift = r.u8()? != 0;
+    let bracket = r.u8()? != 0;
+    let merged = r.u8()? != 0;
+    let continuous = match r.u8()? {
+        0 => None,
+        1 => Some(false),
+        2 => Some(true),
+        _ => return None,
+    };
+    let series = stack::Hint { camera: series_camera, time_ms, series: series_id, seq, pixel_shift, bracket, merged, continuous };
+    let jpeg = r.u8()? != 0;
+    let xmp = match r.u8()? {
+        0 => None,
+        1 => Some((r.u64()?, r.u64()? as usize)),
+        _ => return None,
+    };
+    let sony = match r.u8()? {
+        0 => None,
+        1 => Some((r.u64()?, r.u8()? != 0)),
+        _ => return None,
+    };
+    let places = rating::Places::from_raw(jpeg, xmp, sony);
+    Some((name, Entry { file, rating, date, hdr, camera, lens, focal, flag, subjects, series, places }))
+}
+
+fn load_folder(file: &Path) -> FolderCache {
+    let Ok(bytes) = fs::read(file) else { return FolderCache::default() };
+    if bytes.len() < MAGIC.len() || &bytes[..MAGIC.len()] != MAGIC {
+        return FolderCache::default();
+    }
+    let mut at = MAGIC.len();
+    let mut entries = HashMap::new();
+    let mut disk_records = 0usize;
+    while at + 4 <= bytes.len() {
+        let len = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        at += 4;
+        if at + len > bytes.len() {
+            break;
+        }
+        if let Some((name, entry)) = decode_record(&bytes[at..at + len]) {
+            entries.insert(name, entry);
+            disk_records += 1;
+        } else {
+            break;
+        }
+        at += len;
+    }
+    FolderCache { entries, disk_records }
+}
+
+fn write_compacted(file: &Path, folder: &mut FolderCache) {
+    let mut out = Vec::with_capacity(MAGIC.len() + folder.entries.len() * 96);
+    out.extend_from_slice(MAGIC);
+    for (name, entry) in &folder.entries {
+        encode_record(name, entry, &mut out);
+    }
+    crate::state::put_whole(file, &out);
+    folder.disk_records = folder.entries.len();
+}
+
+fn persist_changes(file: &Path, folder: &mut FolderCache, delta: &[(String, Entry)]) {
+    let should_compact = !file.is_file() || folder.disk_records + delta.len() > folder.entries.len() * 2 + 64;
+    if should_compact {
+        write_compacted(file, folder);
+        return;
+    }
+    let mut chunk = Vec::with_capacity(delta.len() * 96);
+    for (name, entry) in delta {
+        encode_record(name, entry, &mut chunk);
+    }
+    if let Some(dir) = file.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let appended = OpenOptions::new().append(true).open(file).and_then(|mut f| f.write_all(&chunk)).is_ok();
+    if appended {
+        folder.disk_records += delta.len();
+    } else {
+        write_compacted(file, folder);
+    }
 }
 
 /// What sits beside the photos of one folder: Nikon's sidecars, Capture One
@@ -139,8 +475,8 @@ fn known_of(state: &AppState, dirs: &[PathBuf]) -> HashMap<PathBuf, HashMap<Stri
     let mut kept = state.briefs.0.lock().unwrap();
     dirs.iter()
         .map(|dir| {
-            let folder = kept.entry(dir.clone()).or_insert_with(|| fs::read(kept_file(&state.cache_dir, dir)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default());
-            (dir.clone(), folder.clone())
+            let folder = kept.entry(dir.clone()).or_insert_with(|| load_folder(&kept_file(&state.cache_dir, dir)));
+            (dir.clone(), folder.entries.clone())
         })
         .collect()
 }
@@ -162,7 +498,7 @@ fn note_series<'a>(state: &AppState, read: impl Iterator<Item = (&'a String, &'a
 
 /// Briefs as they were read before, of the files that have not changed
 /// since, without opening any: what a folder opened again is laid out by
-/// at once, before [`briefs_of`] reads the stars again. `None` for a file
+/// at once, before [`briefs_of`] reads the stars/XMP again. `None` for a file
 /// that has to be read.
 pub fn kept_of(state: &AppState, paths: &[String]) -> Vec<Option<meta::Brief>> {
     let files: Vec<Option<PathBuf>> = paths.iter().map(|p| state.check(p).ok()).collect();
@@ -171,14 +507,23 @@ pub fn kept_of(state: &AppState, paths: &[String]) -> Vec<Option<meta::Brief>> {
         let f = f.as_ref()?;
         let (dir, name) = split(f)?;
         let e = known.get(dir)?.get(&name)?;
-        (stamp(&fs::metadata(f).ok()?) == e.file).then(|| e.brief())
+        let md = fs::metadata(f).ok()?;
+        state.remember_stat(f, FileStamp::from_meta(&md));
+        (stamp(&md) == e.file).then(|| {
+            // Do not hand back cached XMP labels/tags before live sidecars are checked:
+            // an externally edited or deleted `.xmp` would otherwise poison `.sift.json`.
+            let mut b = e.brief();
+            b.flag = None;
+            b.subjects.clear();
+            b
+        })
     });
     note_series(state, paths.iter().zip(&out).filter_map(|(p, b)| Some((p, b.as_ref()?))));
     out
 }
 
-/// Rating and capture time for many files at once, in input order. `fresh`
-/// reads every file whole again, as a refresh that was asked for does.
+/// Rating, XMP label/tags, EXIF filter fields, and capture time for many files
+/// at once, in input order. `fresh` reads every file whole again.
 pub fn briefs_of(state: &AppState, paths: &[String], fresh: bool) -> Vec<meta::Brief> {
     let files: Vec<Option<PathBuf>> = paths.iter().map(|p| state.check(p).ok()).collect();
     let dirs = dirs_of(&files);
@@ -190,13 +535,20 @@ pub fn briefs_of(state: &AppState, paths: &[String], fresh: bool) -> Vec<meta::B
         let around = beside.get(dir)?;
         // The size and time come with opening the file, where asking for them costs a round trip of their own.
         let open = fs::File::open(f).ok()?;
-        let file = stamp(&open.metadata().ok()?);
+        let md = open.metadata().ok()?;
+        let file = stamp(&md);
+        state.remember_stat(f, FileStamp::from_meta(&md));
         let src = Src::file(open, file.0);
         let sidecar = around.sidecar(f);
         let was = known.get(dir).and_then(|k| k.get(&name)).filter(|e| !fresh && e.file == file);
-        let again = was.and_then(|e| Some((e, rating::read_at(&src, &e.places, sidecar)?)));
-        let mut brief = match again {
-            Some((e, rating)) => meta::Brief { rating, ..e.brief() },
+        let again = was.and_then(|e| Some((e, rating::read_xmp_at(&src, &e.places, sidecar)?)));
+        let mut brief = match &again {
+            Some((e, xmp)) => meta::Brief {
+                rating: xmp.rating,
+                flag: xmp.flag,
+                subjects: xmp.subjects.clone(),
+                ..e.brief()
+            },
             None => meta::brief_beside(&src, f, sidecar),
         };
         // Stars given in Nikon's software are only in its sidecar, so they are the newer word.
@@ -208,8 +560,8 @@ pub fn briefs_of(state: &AppState, paths: &[String], fresh: bool) -> Vec<meta::B
             }
         }
         let entry = match again {
-            Some((e, _)) if e.rating == brief.rating => None,
-            _ => Some(Entry { file, rating: brief.rating, date: brief.date.clone(), hdr: brief.hdr, series: brief.series.clone(), places: brief.places }),
+            Some((e, _)) if e.rating == brief.rating && e.flag == brief.flag && e.subjects == brief.subjects => None,
+            _ => Some(Entry::from_brief(file, &brief)),
         };
         Some((brief, entry))
     });
@@ -226,17 +578,14 @@ pub fn briefs_of(state: &AppState, paths: &[String], fresh: bool) -> Vec<meta::B
         let mut kept = state.briefs.0.lock().unwrap();
         for (dir, entries) in changed {
             let folder = kept.entry(dir.clone()).or_default();
-            folder.extend(entries);
-            store(&kept_file(&state.cache_dir, &dir), folder);
+            for (name, e) in &entries {
+                folder.entries.insert(name.clone(), e.clone());
+            }
+            persist_changes(&kept_file(&state.cache_dir, &dir), folder, &entries);
         }
     }
     note_series(state, paths.iter().zip(&out));
     out
-}
-
-fn store(file: &Path, folder: &HashMap<String, Entry>) {
-    let Ok(data) = serde_json::to_vec(folder) else { return };
-    crate::state::put_whole(file, &data);
 }
 
 #[cfg(test)]
@@ -248,7 +597,7 @@ mod tests {
     }
 
     #[test]
-    fn what_is_kept_is_read_again_only_for_the_stars() {
+    fn what_is_kept_is_read_again_only_for_xmp_and_appends_incrementally() {
         let root = std::env::temp_dir().join(format!("sift-briefs-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let (dir, cache) = (root.join("photos"), root.join("cache"));
@@ -260,6 +609,8 @@ mod tests {
         let heic = dir.join("b.heic");
         fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/sift-core/assets/pq.heic"), &heic).unwrap();
         rating::write(&jpg, 2).unwrap();
+        rating::write_flag(&jpg, 1).unwrap();
+        rating::write_subjects(&jpg, &["人像".to_string()]).unwrap();
         let opened = || {
             let state = AppState::new(cache.clone(), root.join("data"));
             state.allow(&dir);
@@ -267,25 +618,27 @@ mod tests {
         };
 
         let state = opened();
-        assert_eq!((brief(&state, &jpg, false).rating, brief(&state, &heic, false).hdr), (2, Some(Hdr::Pq)));
+        let a0 = brief(&state, &jpg, false);
+        let b0 = brief(&state, &heic, false);
+        assert_eq!((a0.rating, a0.flag, a0.subjects.as_slice(), b0.hdr), (2, Some(1), &["人像".to_string()][..], Some(Hdr::Pq)));
         let kept = kept_file(&cache, &dir);
         assert!(kept.is_file());
+        let len_after_initial = fs::metadata(&kept).unwrap().len();
 
-        // What is kept is taken as it is: here it says something the file does not.
-        let text = fs::read_to_string(&kept).unwrap().replace("\"pq\"", "\"hlg\"");
-        fs::write(&kept, text).unwrap();
-        // Stars written in place keep the file's size and time, and are still seen.
+        // Update rating in place (same file size & mtime); incremental append writes only the delta.
         let size = fs::metadata(&jpg).unwrap().len();
         rating::write(&jpg, 5).unwrap();
         rating::write(&heic, 3).unwrap();
         assert_eq!(fs::metadata(&jpg).unwrap().len(), size);
         let state = opened();
         let (a, b) = (brief(&state, &jpg, false), brief(&state, &heic, false));
-        assert_eq!((a.rating, b.rating, b.hdr), (5, 3, Some(Hdr::Hlg)));
+        assert_eq!((a.rating, a.flag, a.subjects.as_slice(), b.rating, b.hdr), (5, Some(1), &["人像".to_string()][..], 3, Some(Hdr::Pq)));
+        assert!(fs::metadata(&kept).unwrap().len() > len_after_initial, "incremental update should append to binary log");
+
         let state = opened();
         let paths = [&jpg, &heic, &dir.join("c.jpg")].map(|p| p.to_string_lossy().into_owned());
-        let kept: Vec<_> = kept_of(&state, &paths).into_iter().map(|b| b.map(|b| (b.rating, b.hdr))).collect();
-        assert_eq!(kept, [Some((5, None)), Some((3, Some(Hdr::Hlg))), None], "as last read, without opening the files");
+        let kept_list: Vec<_> = kept_of(&state, &paths).into_iter().map(|b| b.map(|b| (b.rating, b.flag, b.subjects.is_empty(), b.hdr))).collect();
+        assert_eq!(kept_list, [Some((5, None, true, None)), Some((3, None, true, Some(Hdr::Pq))), None], "kept briefs return layout fields without stale XMP flags/tags");
         assert_eq!(brief(&state, &heic, true).hdr, Some(Hdr::Pq), "a refresh that was asked for reads the file whole");
         fs::remove_dir_all(&root).unwrap();
     }

@@ -1,6 +1,6 @@
 //! Tonal distribution of an image, for the viewer's histogram.
 
-use image::{RgbImage, Rgba, RgbaImage};
+use image::{RgbImage, RgbaImage};
 use serde::Serialize;
 
 const BINS: usize = 256;
@@ -56,16 +56,28 @@ pub const CLIP_LOW_COLOR: [u8; 4] = [40, 120, 255, 255];
 /// A transparent image of the same size that marks the pixels the histogram
 /// counts as clipped, to lay over the photo.
 pub fn clipping_mask(img: &RgbImage) -> RgbaImage {
-    RgbaImage::from_fn(img.width(), img.height(), |x, y| {
-        let [r, g, b] = img.get_pixel(x, y).0;
-        if r.min(g).min(b) >= CLIP_HIGH {
-            Rgba(CLIP_HIGH_COLOR)
-        } else if r.max(g).max(b) <= CLIP_LOW {
-            Rgba(CLIP_LOW_COLOR)
-        } else {
-            Rgba([0; 4])
+    use rayon::prelude::*;
+    let src = img.as_raw();
+    let pixels = (img.width() as usize) * (img.height() as usize);
+    let mut dst = vec![0u8; pixels * 4];
+    let fill = |sc: &[u8], dc: &mut [u8]| {
+        for (p, o) in sc.as_chunks::<3>().0.iter().zip(dc.as_chunks_mut::<4>().0.iter_mut()) {
+            let (r, g, b) = (p[0], p[1], p[2]);
+            if r.min(g).min(b) >= CLIP_HIGH {
+                o.copy_from_slice(&CLIP_HIGH_COLOR);
+            } else if r.max(g).max(b) <= CLIP_LOW {
+                o.copy_from_slice(&CLIP_LOW_COLOR);
+            }
         }
-    })
+    };
+    if pixels >= 65_536 {
+        src.par_chunks(3 * 16_384)
+            .zip(dst.par_chunks_mut(4 * 16_384))
+            .for_each(|(sc, dc)| fill(sc, dc));
+    } else {
+        fill(src, &mut dst);
+    }
+    RgbaImage::from_raw(img.width(), img.height(), dst).expect("same dimensions")
 }
 
 #[cfg(test)]
