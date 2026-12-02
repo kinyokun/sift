@@ -391,12 +391,20 @@ export function Library() {
   const last = Math.min(rows, row + Math.ceil(box.height / pitch) + 1 + OVERSCAN_ROWS);
   const shown = items.slice(first * cols, last * cols);
 
-  // Scrolling finds the thumbnails ready: they are made ahead, top to bottom, for the whole folder.
+  // Scrolling finds the thumbnails ready: warm outward from the visible viewport
+  // first so cold large folders feel instant wherever the user jumps.
   const order = useMemo(() => items.map((e) => e.item.id).join("\n"), [items]);
   const edge = thumbEdge(size);
+  const warmAnchor = useRef(0);
+  warmAnchor.current = first * cols;
   useEffect(() => {
     if (s.loading || !order) return;
-    const timer = setTimeout(() => void api.warmThumbs(order.split("\n"), edge).catch(() => {}), WARM_DELAY_MS);
+    const timer = setTimeout(() => {
+      const list = order.split("\n");
+      const start = Math.min(list.length, Math.max(0, warmAnchor.current));
+      const prioritized = start > 0 ? [...list.slice(start), ...list.slice(0, start).reverse()] : list;
+      void api.warmThumbs(prioritized, edge).catch(() => {});
+    }, WARM_DELAY_MS);
     return () => {
       clearTimeout(timer);
       void api.warmThumbs([], edge).catch(() => {});

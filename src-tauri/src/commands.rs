@@ -466,7 +466,7 @@ pub async fn delete_photos(app: AppHandle, shots: Vec<Vec<String>>, for_good: bo
     blocking(move || delete_shots(&app.state::<AppState>(), &shots, for_good)).await
 }
 
-#[derive(Serialize, Clone, Copy)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct EyeTarget {
     /// Point to centre on, in normalised display coordinates.
     pub x: f32,
@@ -474,7 +474,12 @@ pub struct EyeTarget {
     /// The face, or the whole animal.
     pub face: [f32; 4],
     /// "face" for a person, otherwise the animal ("cat", "bird", ...).
-    pub kind: &'static str,
+    pub kind: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedEye {
+    target: Option<EyeTarget>,
 }
 
 /// Finds the eyes of the main subject: a person's, or failing that an
@@ -482,20 +487,31 @@ pub struct EyeTarget {
 pub fn eyes_of(state: &AppState, path: String, af: &[AfBox]) -> CmdResult<Option<EyeTarget>> {
     let file = state.check(&path)?;
     if let Some(hit) = state.eyes.lock().unwrap().get(&path) {
-        return Ok(*hit);
+        return Ok(hit.clone());
+    }
+    let disk = crate::state::cache_file(&state.cache_dir, "eyes1", &file, 0).with_extension("json");
+    if let Ok(raw) = fs::read(&disk) {
+        if let Ok(cached) = serde_json::from_slice::<CachedEye>(&raw) {
+            let mut map = state.eyes.lock().unwrap();
+            if map.len() >= 8192 {
+                map.clear();
+            }
+            map.insert(path, cached.target.clone());
+            return Ok(cached.target);
+        }
     }
     let detector = state.detector().ok_or("face model failed to load")?;
     let img = protocol::pixels(state, &file, EYE_SEARCH_EDGE).map_err(err)?;
-    let faces = detector.detect(&img).map_err(err)?;
+    let faces = detector.detect_with_af(&img, af).map_err(err)?;
     let focus: Vec<(f32, f32)> = af.iter().filter(|b| b.focused).map(|b| (b.x + b.w / 2.0, b.y + b.h / 2.0)).collect();
     let inside = |b: [f32; 4], p: &(f32, f32)| p.0 >= b[0] && p.0 <= b[0] + b[2] && p.1 >= b[1] && p.1 <= b[1] + b[3];
     let person = face::subject(&faces, af).map(|f| {
         let (x, y) = f.eye_center();
-        EyeTarget { x, y, face: [f.x, f.y, f.w, f.h], kind: "face" }
+        EyeTarget { x, y, face: [f.x, f.y, f.w, f.h], kind: "face".into() }
     });
     // People come first, unless the camera focused somewhere that is no face:
     // then the pet beside them may be the subject.
-    let elsewhere = !focus.is_empty() && person.is_some_and(|t| !focus.iter().any(|p| inside(t.face, p)));
+    let elsewhere = !focus.is_empty() && person.as_ref().is_some_and(|t| !focus.iter().any(|p| inside(t.face, p)));
     let animal = if person.is_none() || elsewhere {
         let found = state.animals().and_then(|d| d.subject(&img, af).ok().flatten());
         found.and_then(|a| {
@@ -504,13 +520,20 @@ pub fn eyes_of(state: &AppState, path: String, af: &[AfBox]) -> CmdResult<Option
             // Without eyes the network is sure of, a focus point on the animal
             // is the next best thing: subject-detection AF aims for the eye.
             let (x, y) = a.eye_center().or(focused)?;
-            (person.is_none() || focused.is_some()).then_some(EyeTarget { x, y, face: whole, kind: a.kind })
+            (person.is_none() || focused.is_some()).then(|| EyeTarget { x, y, face: whole, kind: a.kind.into() })
         })
     } else {
         None
     };
     let target = animal.or(person);
-    state.eyes.lock().unwrap().insert(path, target);
+    if let Ok(bytes) = serde_json::to_vec(&CachedEye { target: target.clone() }) {
+        crate::state::put_whole(&disk, &bytes);
+    }
+    let mut map = state.eyes.lock().unwrap();
+    if map.len() >= 8192 {
+        map.clear();
+    }
+    map.insert(path, target.clone());
     Ok(target)
 }
 
@@ -1451,6 +1474,8 @@ pub async fn clear_cache(app: AppHandle) -> CmdResult<()> {
     blocking(move || {
         let state = app.state::<AppState>();
         state.briefs.clear();
+    state.look_base.lock().unwrap().clear();
+    state.eyes.lock().unwrap().clear();
         let _ = fs::remove_dir_all(&state.cache_dir);
         fs::create_dir_all(&state.cache_dir).map_err(err)
     })

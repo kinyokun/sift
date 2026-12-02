@@ -48,48 +48,63 @@ impl Lut3 {
         Lut3 { size, data }
     }
 
-    fn at(&self, r: usize, g: usize, b: usize) -> [f32; 3] {
-        self.data[(b * self.size + g) * self.size + r]
-    }
-
-    /// Trilinear lookup of one 8-bit pixel.
+    /// Trilinear lookup of one 8-bit pixel (unrolled 8-corner interpolation).
+    #[inline(always)]
     fn map(&self, px: [u8; 3]) -> [u8; 3] {
-        let top = (self.size - 1) as f32;
-        let pos = px.map(|v| v as f32 / 255.0 * top);
-        let lo = pos.map(|p| (p as usize).min(self.size - 2));
-        let f = [pos[0] - lo[0] as f32, pos[1] - lo[1] as f32, pos[2] - lo[2] as f32];
-        let mut out = [0f32; 3];
-        for (db, wb) in [(0, 1.0 - f[2]), (1, f[2])] {
-            for (dg, wg) in [(0, 1.0 - f[1]), (1, f[1])] {
-                for (dr, wr) in [(0, 1.0 - f[0]), (1, f[0])] {
-                    let v = self.at(lo[0] + dr, lo[1] + dg, lo[2] + db);
-                    let w = wr * wg * wb;
-                    for c in 0..3 {
-                        out[c] += v[c] * w;
-                    }
-                }
-            }
-        }
-        out.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
+        let s = self.size;
+        let max_i = s - 2;
+        let scale = (s - 1) as f32 / 255.0;
+        let pr = px[0] as f32 * scale;
+        let pg = px[1] as f32 * scale;
+        let pb = px[2] as f32 * scale;
+        let r0 = (pr as usize).min(max_i);
+        let g0 = (pg as usize).min(max_i);
+        let b0 = (pb as usize).min(max_i);
+        let fr = pr - r0 as f32;
+        let fg = pg - g0 as f32;
+        let fb = pb - b0 as f32;
+        let stride_b = s * s;
+        let base = b0 * stride_b + g0 * s + r0;
+        let d = &self.data;
+        let c000 = d[base];
+        let c100 = d[base + 1];
+        let c010 = d[base + s];
+        let c110 = d[base + s + 1];
+        let b1 = base + stride_b;
+        let c001 = d[b1];
+        let c101 = d[b1 + 1];
+        let c011 = d[b1 + s];
+        let c111 = d[b1 + s + 1];
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        [0, 1, 2].map(|c| {
+            let c00 = lerp(c000[c], c100[c], fr);
+            let c10 = lerp(c010[c], c110[c], fr);
+            let c01 = lerp(c001[c], c101[c], fr);
+            let c11 = lerp(c011[c], c111[c], fr);
+            let c0 = lerp(c00, c10, fg);
+            let c1 = lerp(c01, c11, fg);
+            (lerp(c0, c1, fb).clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+        })
     }
 
-    /// Applies the look to every pixel, using all CPU cores.
+    /// Applies the look to every pixel, using rayon's thread pool for large images.
     pub fn apply(&self, img: &mut RgbImage) {
-        let row = img.width() as usize * 3;
-        if row == 0 {
+        use rayon::prelude::*;
+        let samples = img.as_flat_samples_mut().samples;
+        if samples.is_empty() {
             return;
         }
-        let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let rows_per_part = (img.height() as usize).div_ceil(workers).max(1);
-        std::thread::scope(|s| {
-            for part in img.as_flat_samples_mut().samples.chunks_mut(rows_per_part * row) {
-                s.spawn(move || {
-                    for px in part.as_chunks_mut::<3>().0 {
-                        *px = self.map(*px);
-                    }
-                });
+        if samples.len() < (3 << 16) {
+            for px in samples.as_chunks_mut::<3>().0 {
+                *px = self.map(*px);
             }
-        });
+        } else {
+            samples.par_chunks_mut(3 << 15).for_each(|part| {
+                for px in part.as_chunks_mut::<3>().0 {
+                    *px = self.map(*px);
+                }
+            });
+        }
     }
 }
 

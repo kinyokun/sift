@@ -98,7 +98,7 @@ pub fn shrink(img: RgbImage, edge: u32) -> RgbImage {
     }
     let k = edge as f32 / long as f32;
     let (w, h) = (((img.width() as f32 * k).round() as u32).max(1), ((img.height() as f32 * k).round() as u32).max(1));
-    imageops::resize(&img, w, h, imageops::FilterType::Lanczos3)
+    crate::preview::resize_rgb(&img, w, h, crate::preview::ResizeFilter::Lanczos3)
 }
 
 /// The header segments of a JPEG, then where its picture starts and ends.

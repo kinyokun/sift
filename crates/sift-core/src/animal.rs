@@ -113,14 +113,26 @@ impl Detector {
         let (iw, ih) = (img.width() as f32, img.height() as f32);
         let scale = FIND_INPUT as f32 / iw.max(ih);
         let (sw, sh) = (((iw * scale) as u32).clamp(1, FIND_INPUT as u32), ((ih * scale) as u32).clamp(1, FIND_INPUT as u32));
-        let small = imageops::thumbnail(img, sw, sh);
+        let small = crate::preview::resize_rgb(img, sw, sh, crate::preview::ResizeFilter::Box);
         // Letterboxed from the top left on grey, BGR, values 0..255: YOLOX's own preprocessing.
-        let mut input = tract_ndarray::Array4::<f32>::from_elem((1, 3, FIND_INPUT, FIND_INPUT), 114.0);
-        for (x, y, px) in small.enumerate_pixels() {
-            for c in 0..3 {
-                input[[0, c, y as usize, x as usize]] = px[2 - c] as f32;
+        let plane = FIND_INPUT * FIND_INPUT;
+        let mut buf = vec![114.0f32; 3 * plane];
+        let (b_plane, rest) = buf.split_at_mut(plane);
+        let (g_plane, r_plane) = rest.split_at_mut(plane);
+        let raw = small.as_raw();
+        let (sw_u, sh_u) = (sw as usize, sh as usize);
+        for y in 0..sh_u {
+            let row_dst = y * FIND_INPUT;
+            let row_src = y * sw_u * 3;
+            for x in 0..sw_u {
+                let s = row_src + x * 3;
+                let d = row_dst + x;
+                r_plane[d] = raw[s] as f32;
+                g_plane[d] = raw[s + 1] as f32;
+                b_plane[d] = raw[s + 2] as f32;
             }
         }
+        let input = tract_ndarray::Array4::from_shape_vec((1, 3, FIND_INPUT, FIND_INPUT), buf).map_err(failed)?;
         let tensor: Tensor = input.into();
         let res = self.finder.run(tvec!(tensor.into())).map_err(failed)?;
         let out = res[0].to_plain_array_view::<f32>().map_err(failed)?;
@@ -171,20 +183,28 @@ impl Detector {
             return Ok(());
         }
         let k = POSE_SIZE as f32 / side;
-        let part = imageops::resize(
-            &*imageops::crop_imm(img, x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32),
+        let part = crate::preview::resize_rgb_crop(
+            img,
+            Some((x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32)),
             (((x1 - x0) * k).round() as u32).clamp(1, POSE_SIZE as u32),
             (((y1 - y0) * k).round() as u32).clamp(1, POSE_SIZE as u32),
-            imageops::FilterType::Triangle,
+            crate::preview::ResizeFilter::Bilinear,
         );
         let mut canvas = RgbImage::from_pixel(POSE_SIZE as u32, POSE_SIZE as u32, Rgb([0, 0, 0]));
         imageops::replace(&mut canvas, &part, ((x0 - left) * k).round() as i64, ((y0 - top) * k).round() as i64);
-        let mut input = tract_ndarray::Array4::<f32>::zeros((1, 3, POSE_SIZE, POSE_SIZE));
-        for (x, y, px) in canvas.enumerate_pixels() {
-            for c in 0..3 {
-                input[[0, c, y as usize, x as usize]] = (px[c] as f32 - MEAN[c]) / STD[c];
-            }
+        let plane = POSE_SIZE * POSE_SIZE;
+        let mut buf = vec![0.0f32; 3 * plane];
+        let (r_plane, rest) = buf.split_at_mut(plane);
+        let (g_plane, b_plane) = rest.split_at_mut(plane);
+        let inv = [1.0 / STD[0], 1.0 / STD[1], 1.0 / STD[2]];
+        let raw = canvas.as_raw();
+        for i in 0..plane {
+            let s = i * 3;
+            r_plane[i] = (raw[s] as f32 - MEAN[0]) * inv[0];
+            g_plane[i] = (raw[s + 1] as f32 - MEAN[1]) * inv[1];
+            b_plane[i] = (raw[s + 2] as f32 - MEAN[2]) * inv[2];
         }
+        let input = tract_ndarray::Array4::from_shape_vec((1, 3, POSE_SIZE, POSE_SIZE), buf).map_err(failed)?;
         let tensor: Tensor = input.into();
         let res = self.pose.run(tvec!(tensor.into())).map_err(failed)?;
         if res.len() < 2 {

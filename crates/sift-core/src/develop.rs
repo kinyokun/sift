@@ -70,15 +70,36 @@ fn bin(v: u16) -> usize {
 }
 
 /// Maps 16-bit pixels to 8 bits through one lookup table per channel.
+/// Precomputes a 65536-entry `u8` table per channel so each pixel is 3 direct
+/// table lookups, parallelised across cores with rayon.
 fn apply(data: &[u16], luts: &[Vec<f32>]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len());
-    for px in data.as_chunks::<3>().0 {
-        for c in 0..3 {
-            let pos = px[c] as f32 * (BINS - 1) as f32 / 65535.0;
-            let (i, frac) = (pos as usize, pos.fract());
-            let (a, b) = (luts[c][i], luts[c][(i + 1).min(BINS - 1)]);
-            out.push((a + (b - a) * frac).round().clamp(0.0, 255.0) as u8);
+    use rayon::prelude::*;
+    let tables: Vec<Vec<u8>> = (0..3)
+        .map(|c| {
+            let lut = &luts[c];
+            (0..=65535u32)
+                .map(|v| {
+                    let pos = v as f32 * (BINS - 1) as f32 / 65535.0;
+                    let (i, frac) = (pos as usize, pos.fract());
+                    let (a, b) = (lut[i], lut[(i + 1).min(BINS - 1)]);
+                    (a + (b - a) * frac).round().clamp(0.0, 255.0) as u8
+                })
+                .collect()
+        })
+        .collect();
+    let (t0, t1, t2) = (&tables[0], &tables[1], &tables[2]);
+    let mut out = vec![0u8; data.len()];
+    let run = |(src, dst): (&[u16], &mut [u8])| {
+        for (px, o) in src.as_chunks::<3>().0.iter().zip(dst.as_chunks_mut::<3>().0) {
+            o[0] = t0[px[0] as usize];
+            o[1] = t1[px[1] as usize];
+            o[2] = t2[px[2] as usize];
         }
+    };
+    if data.len() < (3 << 16) {
+        run((data, &mut out));
+    } else {
+        data.par_chunks(3 << 16).zip(out.par_chunks_mut(3 << 16)).for_each(run);
     }
     out
 }

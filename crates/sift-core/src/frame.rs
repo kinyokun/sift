@@ -255,8 +255,8 @@ pub fn render(photo: &RgbImage, exif: &Exif, opt: &FrameOptions) -> RgbImage {
     let (cw, ch) = (w + 2 * margin as u32, h + margin as u32 + foot as u32);
     let mut canvas = if opt.style == Style::Glass {
         // A tiny copy scaled back up is a cheap, wide blur.
-        let tiny = imageops::thumbnail(photo, 24, 24 * ch / cw.max(1));
-        let mut blurred = imageops::resize(&tiny, cw, ch, imageops::FilterType::CatmullRom);
+        let tiny = crate::preview::resize_rgb(photo, 24, (24 * ch / cw.max(1)).max(1), crate::preview::ResizeFilter::Box);
+        let mut blurred = crate::preview::resize_rgb(&tiny, cw, ch, crate::preview::ResizeFilter::CatmullRom);
         for p in blurred.pixels_mut() {
             for c in 0..3 {
                 p[c] = (p[c] as f32 * 0.62) as u8;

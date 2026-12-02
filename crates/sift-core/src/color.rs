@@ -216,6 +216,7 @@ impl Space {
 
     /// Turns an ordinary picture's values into sRGB in place.
     pub fn to_srgb(&self, img: &mut RgbImage) {
+        use rayon::prelude::*;
         let Transfer::Sdr(curve) = &self.transfer else { return };
         if self.is_srgb() {
             return;
@@ -225,18 +226,12 @@ impl Space {
                 *p = apply(&self.matrix, p.map(|v| curve[v as usize])).map(encode);
             }
         };
-        // A full-size photo is converted on every core; a thumbnail is not worth a thread.
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let data: &mut [u8] = img;
-        let chunk = (data.len() / 3).div_ceil(threads).max(1 << 18) * 3;
-        std::thread::scope(|s| {
-            let mut parts = data.chunks_mut(chunk);
-            let first = parts.next();
-            for part in parts {
-                s.spawn(move || convert(part));
-            }
-            first.map(convert);
-        });
+        if data.len() < (3 << 18) {
+            convert(data);
+        } else {
+            data.par_chunks_mut(3 << 16).for_each(convert);
+        }
     }
 
     /// Brings HDR values (16 bits a channel) into sRGB as macOS does when
@@ -244,6 +239,7 @@ impl Space {
     /// the same everywhere: each channel goes through [`shown`], then
     /// the colours are brought to sRGB and what lies outside is clipped.
     pub fn tone_map(&self, deep: &[u16]) -> Vec<u8> {
+        use rayon::prelude::*;
         const STEPS: usize = 4095;
         let hlg = matches!(self.transfer, Transfer::Hlg);
         // What a coded value stands for: with PQ the light on a screen, so it is
@@ -268,14 +264,21 @@ impl Space {
         // HLG as a 1000 cd/m² screen shows it (ITU-R BT.2100): the brighter
         // a part of the scene, the more light it gets (system gamma 1.2).
         let (gain, screen) = if hlg { (table(&|scene| scene.powf(0.2)), table(&|light| shown(light * 1000.0))) } else { (Vec::new(), Vec::new()) };
-        let mut out = Vec::with_capacity(deep.len());
-        for p in deep.as_chunks::<3>().0 {
-            let mut rgb = p.map(|v| coded[(v as usize * STEPS + 32767) / 65535]);
-            if hlg {
-                let gain = look_up(&gain, 0.2627 * rgb[0] + 0.678 * rgb[1] + 0.0593 * rgb[2]);
-                rgb = rgb.map(|v| look_up(&screen, v * gain));
+        let mut out = vec![0u8; deep.len()];
+        let run = |(src, dst): (&[u16], &mut [u8])| {
+            for (p, o) in src.as_chunks::<3>().0.iter().zip(dst.as_chunks_mut::<3>().0) {
+                let mut rgb = p.map(|v| coded[(v as usize * STEPS + 32767) / 65535]);
+                if hlg {
+                    let g = look_up(&gain, 0.2627 * rgb[0] + 0.678 * rgb[1] + 0.0593 * rgb[2]);
+                    rgb = rgb.map(|v| look_up(&screen, v * g));
+                }
+                *o = apply(&self.matrix, rgb).map(encode);
             }
-            out.extend(apply(&self.matrix, rgb).map(encode));
+        };
+        if deep.len() < (3 << 16) {
+            run((deep, &mut out));
+        } else {
+            deep.par_chunks(3 << 15).zip(out.par_chunks_mut(3 << 15)).for_each(run);
         }
         out
     }
@@ -286,17 +289,35 @@ impl Space {
     /// as on a 1000 cd/m² screen, as in [`Space::tone_map`]. Colours sRGB
     /// cannot hold come out below 0.
     pub fn light(&self, deep: &[u16]) -> Vec<f32> {
+        use rayon::prelude::*;
         const STEPS: usize = 4095;
         let hlg = matches!(self.transfer, Transfer::Hlg);
         let coded: Vec<f32> = (0..=STEPS).map(|i| if hlg { hlg_scene(i as f32 / STEPS as f32) } else { pq_nits(i as f32 / STEPS as f32) / PAPER }).collect();
-        let mut out = Vec::with_capacity(deep.len());
-        for p in deep.as_chunks::<3>().0 {
-            let mut rgb = p.map(|v| coded[(v as usize * STEPS + 32767) / 65535]);
-            if hlg {
-                let gain = (0.2627 * rgb[0] + 0.678 * rgb[1] + 0.0593 * rgb[2]).max(0.0).powf(0.2) * 1000.0 / PAPER;
-                rgb = rgb.map(|v| v * gain);
+        let gain_tbl: Vec<f32> = if hlg {
+            (0..=STEPS).map(|i| (i as f32 / STEPS as f32).powi(4).powf(0.2) * (1000.0 / PAPER)).collect()
+        } else {
+            Vec::new()
+        };
+        let look_up = |v: f32| {
+            let x = v.clamp(0.0, 1.0).sqrt().sqrt() * STEPS as f32;
+            let i = (x as usize).min(STEPS - 1);
+            gain_tbl[i] + (gain_tbl[i + 1] - gain_tbl[i]) * (x - i as f32)
+        };
+        let mut out = vec![0f32; deep.len()];
+        let run = |(src, dst): (&[u16], &mut [f32])| {
+            for (p, o) in src.as_chunks::<3>().0.iter().zip(dst.as_chunks_mut::<3>().0) {
+                let mut rgb = p.map(|v| coded[(v as usize * STEPS + 32767) / 65535]);
+                if hlg {
+                    let g = look_up(0.2627 * rgb[0] + 0.678 * rgb[1] + 0.0593 * rgb[2]);
+                    rgb = rgb.map(|v| v * g);
+                }
+                *o = apply(&self.matrix, rgb);
             }
-            out.extend(apply(&self.matrix, rgb));
+        };
+        if deep.len() < (3 << 16) {
+            run((deep, &mut out));
+        } else {
+            deep.par_chunks(3 << 15).zip(out.par_chunks_mut(3 << 15)).for_each(run);
         }
         out
     }

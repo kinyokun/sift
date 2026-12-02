@@ -139,7 +139,7 @@ fn enough(frames: &[PathBuf]) -> Result<()> {
 /// quarter turns, and `width` x `height`.
 #[cfg(any(target_vendor = "apple", windows))]
 fn frame(path: &Path, size: Option<(u32, u32)>, turn: u8) -> Result<image::RgbImage> {
-    use image::imageops;
+    use crate::preview::ResizeFilter;
     let img = match crate::preview::pixels(path, MOVIE_EDGE) {
         Err(Error::NoPreview) if crate::formats::is_raw(path) => {
             crate::preview::fit(crate::preview::decode_upright_at(&crate::render::matched(path, 95)?, MOVIE_EDGE)?, MOVIE_EDGE)
@@ -152,7 +152,7 @@ fn frame(path: &Path, size: Option<(u32, u32)>, turn: u8) -> Result<image::RgbIm
     if w < 2 || h < 2 {
         return Err(Error::Malformed);
     }
-    Ok(if (img.width(), img.height()) == (w, h) { img } else { imageops::resize(&img, w, h, imageops::FilterType::Triangle) })
+    Ok(if (img.width(), img.height()) == (w, h) { img } else { crate::preview::resize_rgb(&img, w, h, ResizeFilter::Bilinear) })
 }
 
 /// Has `make` write the still and the movie of `<stem>` at the two paths it

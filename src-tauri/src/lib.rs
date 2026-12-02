@@ -80,6 +80,11 @@ pub fn run() {
             let data = app.path().app_data_dir()?;
             std::fs::create_dir_all(&cache)?;
             std::fs::create_dir_all(&data)?;
+            let prune_dir = cache.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                state::prune_cache(&prune_dir, state::DEFAULT_CACHE_CAP);
+            });
             app.manage(AppState::new(cache, data));
             menu::restore(app.handle());
             #[cfg(desktop)]
@@ -99,9 +104,15 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("sift", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
+                let uri = request.uri().clone();
+                let fast_app = app.clone();
+                let fast_uri = uri.clone();
+                if let Ok(Some(hit)) = tauri::async_runtime::spawn_blocking(move || protocol::fast_hit(&fast_app.state::<AppState>(), &fast_uri)).await {
+                    responder.respond(hit);
+                    return;
+                }
                 let slots = app.state::<AppState>().image_slots.clone();
                 let _permit = slots.acquire_owned().await;
-                let uri = request.uri().clone();
                 let worker = app.clone();
                 let response = tauri::async_runtime::spawn_blocking(move || protocol::respond(&worker.state::<AppState>(), &uri)).await;
                 if let Ok(response) = response {

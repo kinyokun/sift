@@ -18,6 +18,10 @@ serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "tiff", "gif"] }
 jpeg-decoder = "0.3"
+zune-jpeg = "0.5"
+jpeg-encoder = { version = "=0.6.0", features = ["simd"] }
+fast_image_resize = "=6.2.0"
+rayon = "1"
 filetime = "0.2"
 ab_glyph = { version = "0.2", features = ["variable-fonts"] }
 tract-onnx = { version = "=0.23.9", optional = true }

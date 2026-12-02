@@ -53,8 +53,8 @@ enum Bundled {
 
 #[cfg(feature = "heif")]
 fn bundled_decode(path: &Path, edge: u32) -> Result<Bundled> {
+    use crate::preview::{self, ResizeFilter};
     use heic_decoder::{ColorInfo, RgbOptions};
-    use image::imageops;
     let failed = |e: heic_decoder::HeifError| Error::Decode(e.to_string());
     let picture = heic_decoder::decode(&std::fs::read(path)?).map_err(failed)?;
     // A file that does not name its YCbCr matrix is read as BT.601, as the
@@ -72,7 +72,7 @@ fn bundled_decode(path: &Path, edge: u32) -> Result<Bundled> {
         drop(picture);
         let mut img = RgbImage::from_raw(w, h, rgb.data).ok_or(Error::Malformed)?;
         if (fw, fh) != (w, h) {
-            img = imageops::thumbnail(&img, fw, fh);
+            img = preview::resize_rgb(&img, fw, fh, ResizeFilter::Box);
         }
         space.to_srgb(&mut img);
         return Ok(Bundled::Sdr(img));
@@ -82,7 +82,7 @@ fn bundled_decode(path: &Path, edge: u32) -> Result<Bundled> {
     drop(picture);
     let mut deep = image::ImageBuffer::<image::Rgb<u16>, Vec<u16>>::from_raw(w, h, rgb.data).ok_or(Error::Malformed)?;
     if (fw, fh) != (w, h) {
-        deep = imageops::thumbnail(&deep, fw, fh);
+        deep = preview::resize_rgb16(&deep, fw, fh, ResizeFilter::Box);
     }
     Ok(Bundled::Hdr(space, deep))
 }
@@ -102,7 +102,7 @@ pub fn bundled_hdr(path: &Path, edge: u32) -> Result<Option<Picture>> {
     let Bundled::Hdr(space, deep) = bundled_decode(path, edge)? else { return Ok(None) };
     let base = RgbImage::from_raw(deep.width(), deep.height(), space.tone_map(deep.as_raw())).ok_or(Error::Malformed)?;
     let (w, h) = Picture::gain_size(deep.width(), deep.height());
-    let small = image::imageops::resize(&deep, w, h, image::imageops::FilterType::Triangle);
+    let small = crate::preview::resize_rgb16(&deep, w, h, crate::preview::ResizeFilter::Bilinear);
     Ok(Some(Picture::from_renditions(base, &space.light(small.as_raw()), w, h)))
 }
 

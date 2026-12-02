@@ -504,7 +504,12 @@ export function Viewer() {
   const fetchAhead = (item: Item): Ahead => {
     const url = screenUrlOf(item, useStore.getState().settings.showHdr);
     const known = ahead.current.get(item.id);
-    if (known?.url === url) return known;
+    if (known?.url === url) {
+      // Refresh recency in LRU order.
+      ahead.current.delete(item.id);
+      ahead.current.set(item.id, known);
+      return known;
+    }
     const picture = new Image();
     picture.decoding = "async";
     picture.src = url;
@@ -528,9 +533,15 @@ export function Viewer() {
     const dir = heading.current;
     const beside = (d: number) => byId.get(viewer.ids[at + d]);
     const near = [...Array.from({ length: mobile ? 1 : AHEAD }, (_, i) => beside((i + 1) * dir)), beside(-dir)].filter((it) => !!it);
-    const keep = new Set(near.map((it) => it.id));
-    ahead.current.forEach((_, id) => keep.has(id) || ahead.current.delete(id));
     near.forEach(fetchAhead);
+    // Retain a small LRU of decoded Image objects so rapid back-and-forth A/B
+    // culling never triggers re-decodes while staying bounded in memory.
+    const maxCached = mobile ? 4 : 12;
+    const pinned = new Set([...slotItems.filter((it): it is Item => !!it).map((it) => it.id), ...near.map((it) => it.id)]);
+    for (const id of [...ahead.current.keys()]) {
+      if (ahead.current.size <= maxCached) break;
+      if (!pinned.has(id)) ahead.current.delete(id);
+    }
     // A photo that is looked at rather than passed has the next one decoded at full size too,
     // so stepping on is sharp at once.
     const next = beside(dir);

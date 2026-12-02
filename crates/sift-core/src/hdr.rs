@@ -14,7 +14,7 @@
 use crate::container::{self, Format, Parsed};
 use crate::io::Src;
 use crate::{exif, jpeg, preview, Error, Result};
-use image::{imageops, ImageEncoder, RgbImage};
+use image::RgbImage;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -309,6 +309,22 @@ pub(crate) fn rendered(path: &Path, edge: u32) -> Result<Option<Picture>> {
 }
 /// The values of a JPEG as coded, without any colour conversion (a gain map's).
 fn decode_coded(data: &[u8]) -> Result<RgbImage> {
+    {
+        use zune_jpeg::zune_core::bytestream::ZCursor;
+        use zune_jpeg::zune_core::colorspace::ColorSpace;
+        use zune_jpeg::zune_core::options::DecoderOptions;
+        let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
+        let mut dec = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(data), opts);
+        if dec.decode_headers().is_ok()
+            && dec.input_colorspace().is_some_and(|c| matches!(c, ColorSpace::YCbCr | ColorSpace::RGB | ColorSpace::Luma))
+        {
+            if let (Ok(px), Some(info)) = (dec.decode(), dec.info()) {
+                if let Some(img) = RgbImage::from_raw(info.width as u32, info.height as u32, px) {
+                    return Ok(img);
+                }
+            }
+        }
+    }
     let mut dec = jpeg_decoder::Decoder::new(std::io::Cursor::new(data));
     let px = dec.decode()?;
     let info = dec.info().ok_or(Error::Malformed)?;
@@ -327,7 +343,7 @@ fn resized(img: RgbImage, from: u32, to: (u32, u32)) -> RgbImage {
     }
     let k = to.0 as f64 / from.max(1) as f64;
     let (w, h) = (((img.width() as f64 * k).round() as u32).max(1), ((img.height() as f64 * k).round() as u32).max(1));
-    if (w, h) == img.dimensions() { img } else { imageops::resize(&img, w, h, imageops::FilterType::Triangle) }
+    if (w, h) == img.dimensions() { img } else { preview::resize_rgb(&img, w, h, preview::ResizeFilter::Bilinear) }
 }
 
 impl Picture {
@@ -349,7 +365,7 @@ impl Picture {
     /// without HDR show, and `hdr`, linear sRGB in which 1 is the white of
     /// `sdr`, `width` x `height` (any size; the gain map's).
     pub fn from_renditions(sdr: RgbImage, hdr: &[f32], width: u32, height: u32) -> Picture {
-        let small = imageops::resize(&sdr, width, height, imageops::FilterType::Triangle);
+        let small = preview::resize_rgb(&sdr, width, height, preview::ResizeFilter::Bilinear);
         let linear: [f32; 256] = std::array::from_fn(|i| crate::color::srgb_to_linear(i as f32 / 255.0));
         let stops: Vec<f32> = small.as_raw().iter().zip(hdr).map(|(&s, &h)| ((h.max(0.0) + OFFSET) / (linear[s as usize] + OFFSET)).log2()).collect();
         let (lo, hi) = stops.iter().fold((0f32, 0f32), |(lo, hi), &v| (lo.min(v), hi.max(v)));
@@ -444,12 +460,13 @@ fn after_leading(data: &[u8]) -> Option<usize> {
 /// A gain map as a JPEG of its own, with what it means in both forms.
 fn gain_jpeg(gain: &RgbImage, meaning: &Gain) -> Result<Vec<u8>> {
     let mut data = Vec::new();
-    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, GAIN_QUALITY);
+    let (w, h) = (gain.width() as u16, gain.height() as u16);
+    let enc = jpeg_encoder::Encoder::new(&mut data, GAIN_QUALITY);
     if gain.pixels().all(|p| p[0] == p[1] && p[1] == p[2]) {
         let grey: Vec<u8> = gain.pixels().map(|p| p[0]).collect();
-        encoder.write_image(&grey, gain.width(), gain.height(), image::ExtendedColorType::L8)?;
+        enc.encode(&grey, w, h, jpeg_encoder::ColorType::Luma).map_err(|e| Error::Decode(e.to_string()))?;
     } else {
-        encoder.write_image(gain.as_raw(), gain.width(), gain.height(), image::ExtendedColorType::Rgb8)?;
+        enc.encode(gain.as_raw(), w, h, jpeg_encoder::ColorType::Rgb).map_err(|e| Error::Decode(e.to_string()))?;
     }
     let at = after_leading(&data).ok_or(Error::Malformed)?;
     let segments = [app(0xE1, jpeg::XMP_HEADER, meaning.xmp().as_bytes()), app(0xE2, ISO, &meaning.iso())].concat();

@@ -9,7 +9,7 @@
 use crate::exif::Exif;
 use crate::frame::{self, Fonts, Line};
 use ab_glyph::{Font, PxScale, ScaleFont};
-use image::{imageops, RgbImage, Rgba, RgbaImage};
+use image::{RgbImage, Rgba, RgbaImage};
 use serde::Deserialize;
 
 /// Where a watermark goes: a corner, the middle of a side, or the centre.
@@ -270,7 +270,7 @@ fn resized(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
     if img.dimensions() == (w, h) {
         return img.clone();
     }
-    let mut out = imageops::resize(img, w, h, imageops::FilterType::Lanczos3);
+    let mut out = crate::preview::resize_rgba(img, w, h, crate::preview::ResizeFilter::Lanczos3);
     // Ringing must not leave more colour than cover.
     for p in out.pixels_mut() {
         for k in 0..3 {

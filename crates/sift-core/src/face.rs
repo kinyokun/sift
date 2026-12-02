@@ -1,12 +1,17 @@
 //! Face and eye localisation with YuNet (Wu et al., "YuNet: A Tiny
 //! Millisecond-level Face Detector", 2023), run through the pure-Rust `tract`
-//! inference engine so it works offline on every platform. The ONNX model is
-//! the MIT-licensed `face_detection_yunet_2023mar` from the OpenCV model zoo.
+//! inference engine so it works offline on every platform. On macOS and iOS,
+//! Apple's Vision framework (`VNDetectFaceLandmarksRequest`) is preferred first
+//! for hardware-accelerated Neural Engine / GPU inference, with YuNet kept as a
+//! seamless fallback. The ONNX model is the MIT-licensed
+//! `face_detection_yunet_2023mar` from the OpenCV model zoo.
 
 use crate::af::AfBox;
 use crate::{Error, Result};
-use image::{imageops, RgbImage};
+use image::RgbImage;
+use rayon::prelude::*;
 use serde::Serialize;
+use std::sync::OnceLock;
 use tract_onnx::prelude::*;
 
 static MODEL: &[u8] = include_bytes!("../assets/yunet.onnx");
@@ -14,6 +19,70 @@ const INPUT: usize = 640;
 const STRIDES: [usize; 3] = [8, 16, 32];
 const SCORE_MIN: f32 = 0.6;
 const NMS_IOU: f32 = 0.3;
+
+#[cfg(target_vendor = "apple")]
+mod vision {
+    use super::Face;
+    use image::RgbImage;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct SiftVisionFace {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        score: f32,
+        left_eye_x: f32,
+        left_eye_y: f32,
+        right_eye_x: f32,
+        right_eye_y: f32,
+    }
+
+    unsafe extern "C" {
+        fn sift_vision_detect_faces(
+            rgb: *const u8,
+            width: u32,
+            height: u32,
+            out: *mut SiftVisionFace,
+            max_out: i32,
+        ) -> i32;
+    }
+
+    /// Runs Apple Vision face + eye landmark detection. Returns `None` if
+    /// Vision fails (or `SIFT_FORCE_YUNET=1` is set), allowing YuNet fallback.
+    pub(super) fn detect(img: &RgbImage) -> Option<Vec<Face>> {
+        if std::env::var_os("SIFT_FORCE_YUNET").is_some() {
+            return None;
+        }
+        let mut buf = [SiftVisionFace::default(); 32];
+        let n = unsafe {
+            sift_vision_detect_faces(
+                img.as_raw().as_ptr(),
+                img.width(),
+                img.height(),
+                buf.as_mut_ptr(),
+                buf.len() as i32,
+            )
+        };
+        if n < 0 {
+            return None;
+        }
+        let mut faces: Vec<Face> = buf[..n as usize]
+            .iter()
+            .map(|f| Face {
+                x: f.x,
+                y: f.y,
+                w: f.w,
+                h: f.h,
+                score: f.score,
+                eyes: [(f.left_eye_x, f.left_eye_y), (f.right_eye_x, f.right_eye_y)],
+            })
+            .collect();
+        faces.sort_by(|a, b| b.score.total_cmp(&a.score));
+        Some(faces)
+    }
+}
 
 #[derive(Serialize, Clone, Copy, Debug)]
 pub struct Face {
@@ -55,44 +124,76 @@ impl Face {
 
 type Plan = Arc<TypedRunnableModel>;
 
+fn load_yunet() -> Result<Plan> {
+    let err = |e: TractError| Error::Decode(format!("face model: {e}"));
+    tract_onnx::onnx()
+        .model_for_read(&mut std::io::Cursor::new(MODEL))
+        .map_err(err)?
+        .with_input_fact(0, f32::fact([1, 3, INPUT, INPUT]).into())
+        .map_err(err)?
+        .into_optimized()
+        .map_err(err)?
+        .into_runnable()
+        .map_err(err)
+}
+
 pub struct Detector {
-    plan: Plan,
+    /// Loaded lazily on Apple platforms (Vision handles most calls without
+    /// initialising ONNX) and eagerly on other platforms.
+    plan: OnceLock<std::result::Result<Plan, String>>,
 }
 
 impl Detector {
     pub fn new() -> Result<Detector> {
-        let err = |e: TractError| Error::Decode(format!("face model: {e}"));
-        let plan = tract_onnx::onnx()
-            .model_for_read(&mut std::io::Cursor::new(MODEL))
-            .map_err(err)?
-            .with_input_fact(0, f32::fact([1, 3, INPUT, INPUT]).into())
-            .map_err(err)?
-            .into_optimized()
-            .map_err(err)?
-            .into_runnable()
-            .map_err(err)?;
+        let plan = OnceLock::new();
+        #[cfg(not(target_vendor = "apple"))]
+        {
+            let loaded = load_yunet()?;
+            let _ = plan.set(Ok(loaded));
+        }
         Ok(Detector { plan })
     }
 
-    /// Runs the network on one region `(x, y, w, h)` of `img`, in pixels.
-    fn detect_region(&self, img: &RgbImage, region: (u32, u32, u32, u32), out: &mut Vec<Face>) -> Result<()> {
+    fn yunet(&self) -> Result<&Plan> {
+        self.plan
+            .get_or_init(|| load_yunet().map_err(|e| e.to_string()))
+            .as_ref()
+            .map_err(|e| Error::Decode(e.clone()))
+    }
+
+    /// Runs YuNet on one region `(x, y, w, h)` of `img`, in pixels.
+    fn detect_region(&self, plan: &Plan, img: &RgbImage, region: (u32, u32, u32, u32)) -> Result<Vec<Face>> {
         let (rx, ry, rw, rh) = region;
         let scale = INPUT as f32 / rw.max(rh) as f32;
         let (sw, sh) = (((rw as f32 * scale) as u32).clamp(1, INPUT as u32), ((rh as f32 * scale) as u32).clamp(1, INPUT as u32));
-        let small = imageops::thumbnail(&*imageops::crop_imm(img, rx, ry, rw, rh), sw, sh);
+        let small = crate::preview::resize_rgb_crop(img, Some((rx, ry, rw, rh)), sw, sh, crate::preview::ResizeFilter::Box);
 
         // Letterboxed NCHW input in BGR order, values 0..255 as the model expects.
-        let mut input = tract_ndarray::Array4::<f32>::zeros((1, 3, INPUT, INPUT));
-        for (x, y, px) in small.enumerate_pixels() {
-            for c in 0..3 {
-                input[[0, c, y as usize, x as usize]] = px[2 - c] as f32;
+        let plane = INPUT * INPUT;
+        let mut buf = vec![0.0f32; 3 * plane];
+        let (b_plane, rest) = buf.split_at_mut(plane);
+        let (g_plane, r_plane) = rest.split_at_mut(plane);
+        let raw = small.as_raw();
+        let (sw_u, sh_u) = (sw as usize, sh as usize);
+        for y in 0..sh_u {
+            let row_dst = y * INPUT;
+            let row_src = y * sw_u * 3;
+            for x in 0..sw_u {
+                let s = row_src + x * 3;
+                let d = row_dst + x;
+                r_plane[d] = raw[s] as f32;
+                g_plane[d] = raw[s + 1] as f32;
+                b_plane[d] = raw[s + 2] as f32;
             }
         }
+        let input = tract_ndarray::Array4::from_shape_vec((1, 3, INPUT, INPUT), buf)
+            .map_err(|e| Error::Decode(format!("face model: {e}")))?;
         let tensor: Tensor = input.into();
-        let res = self.plan.run(tvec!(tensor.into())).map_err(|e| Error::Decode(format!("face model: {e}")))?;
+        let res = plan.run(tvec!(tensor.into())).map_err(|e| Error::Decode(format!("face model: {e}")))?;
         if res.len() < 12 {
             return Err(Error::Decode("face model: unexpected outputs".into()));
         }
+        let mut out = Vec::new();
         let (iw, ih) = (img.width() as f32, img.height() as f32);
         for (i, &stride) in STRIDES.iter().enumerate() {
             let view = |k: usize| -> Result<Vec<f32>> {
@@ -123,20 +224,45 @@ impl Detector {
                 });
             }
         }
-        Ok(())
+        Ok(out)
     }
 
-    /// Detects faces in an upright image, best score first. The whole frame is
-    /// tried first; if nothing is found, four overlapping quadrants are
-    /// searched so small faces in full-body shots are still picked up.
+    /// Detects faces in an upright image, best score first.
     pub fn detect(&self, img: &RgbImage) -> Result<Vec<Face>> {
+        self.detect_with_af(img, &[])
+    }
+
+    /// Detects faces in an upright image, optionally using focused AF areas to
+    /// short-circuit the multi-crop fallback when a small face sits under the
+    /// camera's focus point.
+    pub fn detect_with_af(&self, img: &RgbImage, af: &[AfBox]) -> Result<Vec<Face>> {
+        #[cfg(target_vendor = "apple")]
+        if let Some(faces) = vision::detect(img) {
+            return Ok(faces);
+        }
+
+        let plan = self.yunet()?;
         let (w, h) = img.dimensions();
-        let mut found = Vec::new();
-        self.detect_region(img, (0, 0, w, h), &mut found)?;
+        let mut found = self.detect_region(plan, img, (0, 0, w, h))?;
         if found.is_empty() && w.max(h) > INPUT as u32 {
             let (tw, th) = (w * 3 / 5, h * 3 / 5);
-            for (x, y) in [(0, 0), (w - tw, 0), (0, h - th), (w - tw, h - th)] {
-                self.detect_region(img, (x, y, tw, th), &mut found)?;
+            // If the camera reported a focused AF box, try one crop centred on
+            // it first; most full-body portraits find the face in a single pass.
+            if let Some(b) = af.iter().find(|b| b.focused) {
+                let cx = ((b.x + b.w / 2.0) * w as f32) as i64;
+                let cy = ((b.y + b.h / 2.0) * h as f32) as i64;
+                let rx = (cx - tw as i64 / 2).clamp(0, (w - tw) as i64) as u32;
+                let ry = (cy - th as i64 / 2).clamp(0, (h - th) as i64) as u32;
+                found = self.detect_region(plan, img, (rx, ry, tw, th))?;
+            }
+            // Still empty: search the four overlapping quadrants in parallel.
+            if found.is_empty() {
+                let quads = [(0, 0), (w - tw, 0), (0, h - th), (w - tw, h - th)];
+                let results: Result<Vec<Vec<Face>>> =
+                    quads.par_iter().map(|&(x, y)| self.detect_region(plan, img, (x, y, tw, th))).collect();
+                for mut chunk in results? {
+                    found.append(&mut chunk);
+                }
             }
         }
         found.sort_by(|a, b| b.score.total_cmp(&a.score));

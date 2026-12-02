@@ -76,17 +76,22 @@ pub fn look_pixels(state: &AppState, path: &Path, look: &str, edge: u32) -> Resu
     if let Some(engine) = state.nikon_for(path) {
         return nikon_pixels(state, &engine, path, look, edge);
     }
-    let mut img = if formats::is_raw(path) {
-        let full = preview::decode_upright(&original(state, path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        if edge > 0 && full.width().max(full.height()) > edge {
-            let k = edge as f32 / full.width().max(full.height()) as f32;
-            image::imageops::thumbnail(&full, (full.width() as f32 * k) as u32, (full.height() as f32 * k) as u32)
-        } else {
-            full
-        }
+    let base = if let Some(hit) = state.look_base_get(path, edge) {
+        hit
     } else {
-        preview::pixels(path, if edge == 0 { u32::MAX } else { edge }).map_err(|e| e.to_string())?
+        let decoded = if formats::is_raw(path) {
+            let target = if edge == 0 { u32::MAX } else { edge };
+            let img = preview::decode_upright_at(&original(state, path).map_err(|e| e.to_string())?, target)
+                .map_err(|e| e.to_string())?;
+            if edge > 0 { preview::fit(img, edge) } else { img }
+        } else {
+            preview::pixels(path, if edge == 0 { u32::MAX } else { edge }).map_err(|e| e.to_string())?
+        };
+        let arc = std::sync::Arc::new(decoded);
+        state.look_base_put(path, edge, arc.clone());
+        arc
     };
+    let mut img = (*base).clone();
     if look != NO_LOOK {
         state.look(look)?.lut.apply(&mut img);
     }
@@ -151,13 +156,51 @@ fn look_jpeg(state: &AppState, path: &Path, look: &str, edge: u32) -> sift_core:
     })
 }
 
+fn hdr_of(state: &AppState, path: &Path) -> Option<hdr::Hdr> {
+    state.briefs.known_hdr(path).unwrap_or_else(|| hdr::kind(path))
+}
+
+/// Fast path for requests whose rendition is already cached on disk.
+/// Runs without acquiring a heavy CPU `image_slots` permit so cached
+/// thumbnails and revisited photos never queue behind RAW decoding.
+pub fn fast_hit(state: &AppState, uri: &tauri::http::Uri) -> Option<Response<Vec<u8>>> {
+    let path = state.check(&query(uri, "p")?).ok()?;
+    let edge: u32 = query(uri, "e").and_then(|e| e.parse().ok()).unwrap_or(0);
+    let kind = uri.path().trim_matches('/');
+    let file = match kind {
+        "thumb" => cache_file(&state.cache_dir, "thumb3", &path, edge.clamp(64, 1024)),
+        "dev" => cache_file(&state.cache_dir, "dev4", &path, 0),
+        "orig" => cache_file(&state.cache_dir, "orig3", &path, 0),
+        "look" => {
+            let look = query(uri, "l")?;
+            let engine = if state.nikon_for(&path).is_some() { "n" } else { "" };
+            let k = format!("look{LOOK_RENDER_VERSION}{engine}-{}", crate::state::path_hash(Path::new(&look)));
+            cache_file(&state.cache_dir, &k, &path, edge.min(MAX_LOOK_EDGE))
+        }
+        "screen" => {
+            let e = edge.clamp(512, 4096);
+            let sdr = query(uri, "sdr").is_some();
+            let is_hdr = !sdr && hdr_of(state, &path).is_some();
+            cache_file(&state.cache_dir, if is_hdr { "hdr1" } else { "screen3" }, &path, e)
+        }
+        _ => return None,
+    };
+    let data = crate::state::read_cached(&file)?;
+    Response::builder()
+        .header(header::CONTENT_TYPE, preview::mime_of(&data))
+        .header(header::CACHE_CONTROL, "private, max-age=31536000, immutable")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .body(data)
+        .ok()
+}
+
 fn image(state: &AppState, uri: &tauri::http::Uri) -> Result<Vec<u8>, String> {
     let path = state.check(&query(uri, "p").ok_or("missing path")?)?;
     let edge: u32 = query(uri, "e").and_then(|e| e.parse().ok()).unwrap_or(0);
     let kind = uri.path().trim_matches('/');
     // HDR photos are asked for as ordinary pictures when HDR is not to be shown.
     let sdr = query(uri, "sdr").is_some();
-    let hdr = matches!(kind, "screen" | "full").then(|| hdr::kind(&path)).flatten();
+    let hdr = matches!(kind, "screen" | "full").then(|| hdr_of(state, &path)).flatten();
     let out = match kind {
         "thumb" => {
             let edge = edge.clamp(64, 1024);

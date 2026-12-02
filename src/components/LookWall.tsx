@@ -7,9 +7,8 @@ import { IconButton, tipProps } from "../ui/controls";
 
 /** Long edge of a tile's rendition. */
 const TILE_EDGE = 640;
-/** Tiles rendered at a time: looks on a RAW take a moment each, and closing
- * the wall should not leave a long queue behind. */
-const AT_ONCE = 2;
+/** Concurrency for Nikon SDK renders (two helper processes). */
+const NIKON_AT_ONCE = 2;
 /** Width of a tile, which the slider and Ctrl + wheel change. */
 const TILE_MIN = 160;
 /** Tiles wider than this many device pixels are rendered at twice the size. */
@@ -35,6 +34,8 @@ type Props = {
 export function LookWall({ item, source, looks, current, turn, onChoose, onClose }: Props) {
   const t = useT();
   const tileSize = useStore((s) => s.settings.wallTile);
+  const nikonSdk = useStore((s) => !!s.info?.nikon_sdk);
+  const atOnce = nikonSdk && /\.(nef|nrw)$/i.test(source.path) ? NIKON_AT_ONCE : Math.min(8, Math.max(4, navigator.hardwareConcurrency || 4));
   const setTile = (wallTile: number) => useStore.getState().setSettings({ wallTile });
   const grid = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -106,7 +107,7 @@ export function LookWall({ item, source, looks, current, turn, onChoose, onClose
               className={`look-tile-image ${turn ? `turned ${turn % 2 ? "quarter" : ""}` : ""} ${settled[tile.url] ? "" : "loading"}`}
               style={turn ? ({ "--turn": `${turn * 90}deg` } as CSSProperties) : undefined}
             >
-              {i < done + AT_ONCE && <img src={tile.url} alt="" draggable={false} decoding="async" onLoad={() => settle(tile.url)} onError={() => settle(tile.url)} />}
+              {i < done + atOnce && <img src={tile.url} alt="" draggable={false} decoding="async" onLoad={() => settle(tile.url)} onError={() => settle(tile.url)} />}
             </span>
             <span className="look-tile-name">{tile.name}</span>
           </button>

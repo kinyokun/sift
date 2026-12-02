@@ -59,6 +59,14 @@ impl Kept {
     pub fn clear(&self) {
         self.0.lock().unwrap().clear();
     }
+
+    /// Returns the cached HDR kind of `path` if its folder brief is already in memory,
+    /// avoiding a redundant file open on every `sift://screen` / `sift://full` request.
+    pub fn known_hdr(&self, path: &Path) -> Option<Option<Hdr>> {
+        let (dir, name) = split(path)?;
+        let map = self.0.lock().unwrap();
+        map.get(dir)?.get(&name).map(|e| e.hdr)
+    }
 }
 
 fn kept_file(cache_dir: &Path, dir: &Path) -> PathBuf {
@@ -139,6 +147,9 @@ fn split(f: &Path) -> Option<(&Path, String)> {
 /// The series each file belongs to is kept for `stacks_of`, which needs the whole folder at once.
 fn note_series<'a>(state: &AppState, read: impl Iterator<Item = (&'a String, &'a meta::Brief)>) {
     let mut series = state.series.lock().unwrap();
+    if series.len() > 50_000 {
+        series.clear();
+    }
     for (path, brief) in read {
         series.insert(path.clone(), brief.series.clone());
     }

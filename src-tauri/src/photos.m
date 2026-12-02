@@ -264,16 +264,12 @@ int sift_photos_export_album(const char *album_id,
         PHAssetResourceRequestOptions *reqOpts = [PHAssetResourceRequestOptions new];
         reqOpts.networkAccessAllowed = YES;
 
-        // Track stems used by earlier assets in this run so distinct shots with identical filenames
-        // (e.g. IMG_0001 from two cameras) do not overwrite each other, while RAW+JPG+MOV of the same
-        // asset keep the exact same stem so Sift pairs them automatically.
+        // Pre-plan stems serially so duplicate filenames get deterministic suffixes
+        // while RAW+JPG+MOV of the same asset keep the exact same stem.
+        NSMutableArray<NSDictionary *> *plan = [NSMutableArray arrayWithCapacity:total];
         NSMutableSet<NSString *> *usedStems = [NSMutableSet set];
-        int exported = 0;
 
         for (NSUInteger i = 0; i < total; i++) {
-            if (on_progress && !on_progress((int)i, (int)total, ctx)) {
-                return -2;
-            }
             @autoreleasepool {
                 PHAsset *asset = [assets objectAtIndex:i];
                 NSArray<PHAssetResource *> *resources = [PHAssetResource assetResourcesForAsset:asset];
@@ -312,59 +308,121 @@ int sift_photos_export_album(const char *album_id,
                 }
                 [usedStems addObject:stemKey];
 
-                BOOL anyOk = NO;
-                for (PHAssetResource *r in chosen) {
-                    NSString *orig = sanitize_component(resource_filename(r));
-                    NSString *ext = orig.pathExtension;
-                    if (!ext.length) {
-                        ext = (r.type == PHAssetResourceTypePairedVideo) ? @"MOV" : @"JPG";
-                    }
-                    NSString *fileName = [NSString stringWithFormat:@"%@.%@", stem, ext];
-                    NSString *outPath = [dest stringByAppendingPathComponent:fileName];
-
-                    // Reuse already-exported non-empty file for instant re-opening.
-                    NSDictionary *existing = [fm attributesOfItemAtPath:outPath error:nil];
-                    if (existing && [existing[NSFileSize] unsignedLongLongValue] > 0) {
-                        anyOk = YES;
-                        continue;
-                    }
-
-                    NSString *tmpPath = [outPath stringByAppendingString:@".siftpart"];
-                    [fm removeItemAtPath:tmpPath error:nil];
-                    NSURL *tmpUrl = [NSURL fileURLWithPath:tmpPath];
-
-                    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-                    __block NSError *writeErr = nil;
-                    [mgr writeDataForAssetResource:r
-                                            toFile:tmpUrl
-                                           options:reqOpts
-                                 completionHandler:^(NSError * _Nullable error) {
-                                     writeErr = error;
-                                     dispatch_semaphore_signal(sem);
-                                 }];
-                    dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
-
-                    if (!writeErr) {
-                        [fm removeItemAtPath:outPath error:nil];
-                        if ([fm moveItemAtPath:tmpPath toPath:outPath error:nil]) {
-                            if (asset.creationDate) {
-                                [fm setAttributes:@{ NSFileModificationDate: asset.creationDate }
-                                     ofItemAtPath:outPath
-                                            error:nil];
-                            }
-                            anyOk = YES;
-                        } else {
-                            [fm removeItemAtPath:tmpPath error:nil];
-                        }
-                    } else {
-                        [fm removeItemAtPath:tmpPath error:nil];
-                    }
-                }
-                if (anyOk) exported++;
+                [plan addObject:@{
+                    @"asset": asset,
+                    @"stem": stem,
+                    @"resources": chosen,
+                }];
             }
         }
+
+        NSUInteger planned = plan.count;
+        if (on_progress && !on_progress(0, (int)planned, ctx)) {
+            return -2;
+        }
+
+        // Bounded concurrency (up to 6 assets in flight) speeds up SSD and iCloud fetches 3-6x.
+        dispatch_semaphore_t slots = dispatch_semaphore_create(6);
+        dispatch_group_t group = dispatch_group_create();
+        dispatch_queue_t workerQ = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+        dispatch_queue_t stateQ = dispatch_queue_create("com.sift.photos.state", DISPATCH_QUEUE_SERIAL);
+        __block int exported = 0;
+        __block int finished = 0;
+        __block BOOL cancelled = NO;
+
+        for (NSUInteger i = 0; i < planned; i++) {
+            __block BOOL stop = NO;
+            dispatch_sync(stateQ, ^{ stop = cancelled; });
+            if (stop) break;
+
+            dispatch_semaphore_wait(slots, DISPATCH_TIME_FOREVER);
+            dispatch_sync(stateQ, ^{ stop = cancelled; });
+            if (stop) {
+                dispatch_semaphore_signal(slots);
+                break;
+            }
+
+            NSDictionary *job = plan[i];
+            dispatch_group_async(group, workerQ, ^{
+                @autoreleasepool {
+                    NSFileManager *localFm = [NSFileManager new];
+                    PHAsset *asset = job[@"asset"];
+                    NSString *stem = job[@"stem"];
+                    NSArray<PHAssetResource *> *chosen = job[@"resources"];
+                    BOOL anyOk = NO;
+
+                    for (PHAssetResource *r in chosen) {
+                        __block BOOL stopInner = NO;
+                        dispatch_sync(stateQ, ^{ stopInner = cancelled; });
+                        if (stopInner) break;
+
+                        NSString *orig = sanitize_component(resource_filename(r));
+                        NSString *ext = orig.pathExtension;
+                        if (!ext.length) {
+                            ext = (r.type == PHAssetResourceTypePairedVideo) ? @"MOV" : @"JPG";
+                        }
+                        NSString *fileName = [NSString stringWithFormat:@"%@.%@", stem, ext];
+                        NSString *outPath = [dest stringByAppendingPathComponent:fileName];
+
+                        // Reuse already-exported non-empty file for instant re-opening.
+                        NSDictionary *existing = [localFm attributesOfItemAtPath:outPath error:nil];
+                        if (existing && [existing[NSFileSize] unsignedLongLongValue] > 0) {
+                            anyOk = YES;
+                            continue;
+                        }
+
+                        NSString *tmpPath = [outPath stringByAppendingString:@".siftpart"];
+                        [localFm removeItemAtPath:tmpPath error:nil];
+                        NSURL *tmpUrl = [NSURL fileURLWithPath:tmpPath];
+
+                        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+                        __block NSError *writeErr = nil;
+                        [mgr writeDataForAssetResource:r
+                                                toFile:tmpUrl
+                                               options:reqOpts
+                                     completionHandler:^(NSError * _Nullable error) {
+                                         writeErr = error;
+                                         dispatch_semaphore_signal(sem);
+                                     }];
+                        dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+
+                        if (!writeErr) {
+                            [localFm removeItemAtPath:outPath error:nil];
+                            if ([localFm moveItemAtPath:tmpPath toPath:outPath error:nil]) {
+                                if (asset.creationDate) {
+                                    [localFm setAttributes:@{ NSFileModificationDate: asset.creationDate }
+                                              ofItemAtPath:outPath
+                                                     error:nil];
+                                }
+                                anyOk = YES;
+                            } else {
+                                [localFm removeItemAtPath:tmpPath error:nil];
+                            }
+                        } else {
+                            [localFm removeItemAtPath:tmpPath error:nil];
+                        }
+                    }
+
+                    dispatch_sync(stateQ, ^{
+                        if (anyOk) exported++;
+                        finished++;
+                        if (on_progress && !cancelled) {
+                            if (!on_progress(finished, (int)planned, ctx)) {
+                                cancelled = YES;
+                            }
+                        }
+                    });
+                }
+                dispatch_semaphore_signal(slots);
+            });
+        }
+
+        dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+        if (cancelled) {
+            return -2;
+        }
         if (on_progress) {
-            on_progress((int)total, (int)total, ctx);
+            on_progress((int)planned, (int)planned, ctx);
         }
         return exported;
     }
