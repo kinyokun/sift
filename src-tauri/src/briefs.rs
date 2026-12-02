@@ -8,7 +8,7 @@ use crate::state::{path_hash, AppState};
 use serde::{Deserialize, Serialize};
 use sift_core::hdr::Hdr;
 use sift_core::io::Src;
-use sift_core::{meta, nksc, rating, stack};
+use sift_core::{meta, nksc, rating, sidecar, stack};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,7 +22,7 @@ use std::time::UNIX_EPOCH;
 pub const READERS: usize = 64;
 
 /// Bump when what is kept changes, so what was kept earlier is read again.
-const KIND: &str = "briefs1";
+const KIND: &str = "briefs2";
 
 /// Size and modification time (nanoseconds) of a file.
 type Stamp = (u64, u64);
@@ -73,23 +73,28 @@ fn kept_file(cache_dir: &Path, dir: &Path) -> PathBuf {
     cache_dir.join(KIND).join(format!("{}.json", path_hash(dir)))
 }
 
-/// What sits beside the photos of one folder: Nikon's sidecars and `.xmp` files, from one listing each.
+/// What sits beside the photos of one folder: Nikon's sidecars, Capture One
+/// `.cos`, DxO `.dop`, and `.xmp` files, from one listing of `dir`.
 struct Beside {
     nksc: Option<nksc::Sidecars>,
+    sidecars: sidecar::Sidecars,
     /// `.xmp` files by name.
     xmp: HashMap<String, PathBuf>,
 }
 
 impl Beside {
     fn of(dir: &Path) -> Beside {
-        let xmp = fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| Path::new(&e.file_name()).extension().is_some_and(|x| x.eq_ignore_ascii_case("xmp")))
-            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-            .collect();
-        Beside { nksc: nksc::Sidecars::of(dir), xmp }
+        let mut xmp = HashMap::new();
+        let mut dop = HashMap::new();
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if Path::new(&name).extension().is_some_and(|x| x.eq_ignore_ascii_case("xmp")) {
+                xmp.insert(name, e.path());
+            } else if let Some(photo) = name.to_lowercase().strip_suffix(".dop") {
+                dop.insert(photo.to_string(), e.path());
+            }
+        }
+        Beside { nksc: nksc::Sidecars::of(dir), sidecars: sidecar::Sidecars::of(dir, dop), xmp }
     }
 
     /// The `.xmp` sidecar of `photo`, as `rating::sidecar_path` finds it.
@@ -197,6 +202,10 @@ pub fn briefs_of(state: &AppState, paths: &[String], fresh: bool) -> Vec<meta::B
         // Stars given in Nikon's software are only in its sidecar, so they are the newer word.
         if let Some(given) = around.nksc.as_ref().and_then(|n| n.rating(f)) {
             brief.rating = given;
+        } else if brief.rating == 0 {
+            if let Some(given) = around.sidecars.rating(f) {
+                brief.rating = given;
+            }
         }
         let entry = match again {
             Some((e, _)) if e.rating == brief.rating => None,
@@ -279,6 +288,41 @@ mod tests {
         assert_eq!(kept, [Some((5, None)), Some((3, Some(Hdr::Hlg))), None], "as last read, without opening the files");
         assert_eq!(brief(&state, &heic, true).hdr, Some(Hdr::Pq), "a refresh that was asked for reads the file whole");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn briefs_reads_and_syncs_capture_one_cos_and_dxo_dop_ratings() {
+        let root = std::env::temp_dir().join(format!("sift-briefs-sidecars-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (dir, cache) = (root.join("photos"), root.join("cache"));
+        let c1 = dir.join("CaptureOne/Settings160");
+        fs::create_dir_all(&c1).unwrap();
+
+        let mut jpg_bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpg_bytes)
+            .encode(&[128u8; 16 * 16 * 3], 16, 16, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let a = dir.join("a.jpg");
+        let b = dir.join("b.jpg");
+        fs::write(&a, &jpg_bytes).unwrap();
+        fs::write(&b, &jpg_bytes).unwrap();
+        fs::write(c1.join("a.jpg.cos"), "<IMG><VAR><MD><AL><E K=\"Rating\" V=\"4\" /></AL></MD></VAR></IMG>").unwrap();
+        fs::write(dir.join("b.jpg.dop"), "Sidecar = {\n\tSource = {\n\t\tItems = {\n\t\t\t{\n\t\t\t\tRank = 2,\n\t\t\t},\n\t\t},\n\t},\n}\n").unwrap();
+
+        let state = AppState::new(cache, root.join("data"));
+        state.allow(&dir);
+        assert_eq!(brief(&state, &a, false).rating, 4);
+        assert_eq!(brief(&state, &b, false).rating, 2);
+
+        // Writing a new rating updates embedded XMP AND syncs .cos / .dop sidecars.
+        rating::write(&a, 5).unwrap();
+        rating::write(&b, 0).unwrap();
+        assert_eq!(sift_core::sidecar::read_rating(&a), Some(5));
+        assert_eq!(sift_core::sidecar::read_rating(&b), None);
+        assert_eq!(brief(&state, &a, false).rating, 5);
+        assert_eq!(brief(&state, &b, false).rating, 0);
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

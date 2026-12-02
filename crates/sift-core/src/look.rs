@@ -1,6 +1,6 @@
 //! Colour looks that can be applied to a photo: lookup tables (Adobe
-//! `.cube`, Autodesk `.3dl`, HaldCLUT `.png`) and Nikon Picture Controls
-//! (`.NP3`, the format of Imaging Cloud recipes).
+//! `.cube`, Autodesk `.3dl`, Panasonic `.vlt`, HaldCLUT `.png`) and Nikon
+//! Picture Controls (`.NP3`, the format of Imaging Cloud recipes).
 //!
 //! Every look becomes one sRGB -> sRGB 3D lookup table. Lookup-table files
 //! are applied exactly. NP3 files only store slider values; Nikon's own maths is
@@ -185,6 +185,69 @@ pub fn parse_3dl(text: &str) -> Result<Lut3> {
     };
     // Reorder from blue-fastest to our red-fastest layout.
     Ok(Lut3::from_fn_index(size, |r, g, b| rows[(r * size + g) * size + b].map(|v| v / max)))
+}
+
+/// Parses a Panasonic Varicam / LUMIX Real Time LUT `.vlt` file: ASCII header
+/// (`LUT_3D_SIZE N`, optional `LUT_3D_INPUT_RANGE` / `DOMAIN_MIN` / `DOMAIN_MAX`),
+/// followed by `N^3` RGB triples (12-bit 0..4095 integers, 10-bit 0..1023, or
+/// normalized 0..1 floats) with red varying fastest.
+pub fn parse_vlt(text: &str) -> Result<Lut3> {
+    let bad = || Error::Decode("not a valid .vlt lookup table".into());
+    let mut size3 = 0usize;
+    let (mut lo, mut hi) = ([0f32; 3], [1f32; 3]);
+    let mut has_domain = false;
+    let mut rows: Vec<[f32; 3]> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with("TITLE") {
+            continue;
+        }
+        let mut words = line.split_whitespace();
+        let first = words.next().unwrap_or("");
+        let nums: Vec<f32> = words.filter_map(|w| w.parse().ok()).collect();
+        match first {
+            "LUT_3D_SIZE" => size3 = *nums.first().ok_or_else(bad)? as usize,
+            "DOMAIN_MIN" if nums.len() == 3 => {
+                lo = [nums[0], nums[1], nums[2]];
+                has_domain = true;
+            }
+            "DOMAIN_MAX" if nums.len() == 3 => {
+                hi = [nums[0], nums[1], nums[2]];
+                has_domain = true;
+            }
+            "LUT_3D_INPUT_RANGE" | "LUT_3D_OUTPUT_RANGE" | "VLT_VERSION" => {}
+            _ => {
+                if let (Ok(r), 2) = (first.parse::<f32>(), nums.len()) {
+                    rows.push([r, nums[0], nums[1]]);
+                }
+            }
+        }
+    }
+    let size = if size3 > 0 {
+        size3
+    } else {
+        (rows.len() as f64).cbrt().round() as usize
+    };
+    if !(2..=256).contains(&size) || rows.len() != size * size * size {
+        return Err(bad());
+    }
+    let data: Vec<[f32; 3]> = if has_domain {
+        rows.into_iter().map(|v| [0, 1, 2].map(|c| (v[c] - lo[c]) / (hi[c] - lo[c]).max(1e-6))).collect()
+    } else {
+        let peak = rows.iter().flatten().fold(0f32, |m, v| m.max(*v));
+        let scale = if peak <= 1.0001 {
+            1.0
+        } else if peak <= 4095.0 {
+            // Standard Panasonic Varicam / LUMIX Real Time LUT uses 12-bit 0..=4095.
+            4095.0
+        } else if peak <= 65535.0 {
+            65535.0
+        } else {
+            return Err(bad());
+        };
+        rows.into_iter().map(|v| v.map(|c| c / scale)).collect()
+    };
+    Ok(Lut3 { size, data })
 }
 
 /// Largest HaldCLUT level accepted (level 12 is a 144-point cube).
@@ -541,7 +604,7 @@ pub struct Look {
 }
 
 pub fn is_look_file(path: &Path) -> bool {
-    matches!(crate::formats::ext_of(path).as_str(), "cube" | "3dl" | "png" | "np3")
+    matches!(crate::formats::ext_of(path).as_str(), "cube" | "3dl" | "vlt" | "png" | "np3")
 }
 
 pub fn load(path: &Path) -> Result<Look> {
@@ -553,8 +616,9 @@ pub fn load(path: &Path) -> Result<Look> {
             Ok(Look { name: if np3.name.is_empty() { stem } else { np3.name.clone() }, lut: np3.to_lut(), approximate: true, np3: Some(np3) })
         }
         "3dl" => Ok(Look { name: stem, lut: parse_3dl(&String::from_utf8_lossy(&std::fs::read(path)?))?, approximate: false, np3: None }),
+        "vlt" => Ok(Look { name: stem, lut: parse_vlt(&String::from_utf8_lossy(&std::fs::read(path)?))?, approximate: false, np3: None }),
         "png" => Ok(Look { name: stem, lut: parse_hald(&std::fs::read(path)?)?, approximate: false, np3: None }),
-        _ => Err(Error::Unsupported("looks are .cube, .3dl, HaldCLUT .png or .NP3 files")),
+        _ => Err(Error::Unsupported("looks are .cube, .3dl, .vlt, HaldCLUT .png or .NP3 files")),
     }
 }
 
@@ -710,5 +774,35 @@ mod tests {
         lut.apply(&mut img);
         assert!(img.pixels().all(|p| p.0 == [10, 100, 250]));
         assert!(parse_cube("LUT_3D_SIZE 4\n0 0 0\n").is_err());
+    }
+
+    #[test]
+    fn panasonic_vlt_files_parse_12bit_and_float_tables() {
+        // 4-point 12-bit Panasonic VLT: swap R and B, halve G, red varying fastest.
+        let mut text = String::from("# Panasonic VLT\nLUT_3D_SIZE 4\nLUT_3D_INPUT_RANGE 0.0 1.0\n\n");
+        for b in 0..4 {
+            for g in 0..4 {
+                for r in 0..4 {
+                    let out = [b as f32 / 3.0, g as f32 / 6.0, r as f32 / 3.0].map(|v| (v * 4095.0).round() as u32);
+                    text.push_str(&format!("{} {} {}\n", out[0], out[1], out[2]));
+                }
+            }
+        }
+        let lut = parse_vlt(&text).unwrap();
+        assert_eq!(lut.map([255, 200, 0]), [0, 100, 255]);
+        assert!(is_look_file(Path::new("cine.vlt")));
+        assert!(is_look_file(Path::new("CINE.VLT")));
+
+        // Float variant with implicit size inference.
+        let mut ftxt = String::from("# float VLT\n");
+        for b in 0..2 {
+            for g in 0..2 {
+                for r in 0..2 {
+                    ftxt.push_str(&format!("{r}.0 {g}.0 {b}.0\n"));
+                }
+            }
+        }
+        assert_eq!(parse_vlt(&ftxt).unwrap().map([120, 80, 40]), [120, 80, 40]);
+        assert!(parse_vlt("LUT_3D_SIZE 17\n0 0 0\n").is_err());
     }
 }

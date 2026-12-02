@@ -5,7 +5,7 @@ import { useStore } from "./store";
 /** Asks for look files and adds them to the library, saying how many came in. */
 export async function importLooks(): Promise<void> {
   const st = useStore.getState();
-  const picked = await open({ multiple: true, filters: [{ name: "Looks", extensions: ["cube", "CUBE", "3dl", "3DL", "png", "PNG", "np3", "NP3"] }] });
+  const picked = await open({ multiple: true, filters: [{ name: "Looks", extensions: ["cube", "CUBE", "3dl", "3DL", "vlt", "VLT", "png", "PNG", "np3", "NP3"] }] });
   const sources = Array.isArray(picked) ? picked : picked ? [picked] : [];
   if (!sources.length) return;
   try {

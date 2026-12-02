@@ -35,6 +35,7 @@ pub mod rating;
 pub mod remove;
 pub mod rename;
 pub mod render;
+pub mod sidecar;
 pub mod stack;
 pub mod tiff;
 pub mod xmp;

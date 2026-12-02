@@ -142,3 +142,16 @@ pub fn continuous(p: &Parsed) -> Option<bool> {
         }
     }
 }
+
+/// Pentax PixelShiftInfo (MakerNote 0x0243): byte 0 is 1 when Pixel Shift
+/// Resolution was active.
+pub fn pixel_shift(p: &Parsed) -> bool {
+    let Some((Kind::Pentax, t, ifd)) = pentax_ifd(p) else { return false };
+    ifd.get(0x0243).and_then(|e| t.data(e)).and_then(|d| d.first().copied()) == Some(1)
+}
+
+/// Pentax AutoBracketing (MakerNote 0x0018): non-zero EV step or extended bracket.
+pub fn bracket(p: &Parsed) -> bool {
+    let Some((Kind::Pentax, t, ifd)) = pentax_ifd(p) else { return false };
+    ifd.get(0x0018).is_some_and(|e| t.uints(e).iter().any(|&v| v != 0))
+}

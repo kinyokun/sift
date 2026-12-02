@@ -2028,6 +2028,10 @@ kbd {
   background: color-mix(in srgb, var(--tint) 82%, #000);
 }
 
+.cell-stack.bracket {
+  background: color-mix(in srgb, #c98a2e 78%, #000);
+}
+
 .cell-stack:hover {
   background: var(--tint);
 }

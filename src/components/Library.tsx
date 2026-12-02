@@ -1378,7 +1378,7 @@ export function Library() {
                   stackOpen={!!stack?.open}
                   stackIndex={stack?.index ?? 0}
                   stackTotal={stack?.total ?? 0}
-                  stackLabel={!stack ? "" : `${stack.kind === "pixelshift" ? t.pixelShift : t.burst} · ${stack.open ? t.stackFold : t.stackOpen(stack.total)}`}
+                  stackLabel={!stack ? "" : `${stack.kind === "pixelshift" ? t.pixelShift : stack.kind === "bracket" ? t.bracket : t.burst} · ${stack.open ? t.stackFold : t.stackOpen(stack.total)}`}
                   rating={s.ratings[item.id] || 0}
                   flag={flagOf(s.flags, item)}
                   look={lookLabel(lookOf(s.looks, item))}

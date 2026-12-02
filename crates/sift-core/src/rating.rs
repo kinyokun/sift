@@ -46,7 +46,8 @@ fn sony_rating_pos(p: &Parsed) -> Option<(u64, bool)> {
 }
 
 pub fn read(src: &Src, p: &Parsed, path: &Path) -> u8 {
-    read_beside(src, p, existing_sidecar(path).as_deref())
+    let r = read_beside(src, p, existing_sidecar(path).as_deref());
+    if r > 0 { r } else { crate::sidecar::read_rating(path).unwrap_or(0) }
 }
 
 /// [`read`] with the sidecar already found (`None`: there is none), as one
@@ -207,9 +208,10 @@ pub fn write(path: &Path, rating: u8) -> Result<Stored> {
     }
     let _ = filetime::set_file_mtime(path, mtime);
     if stored.is_ok() {
-        // The rating is in the photo by now; a sidecar of Nikon's that cannot
+        // The rating is in the photo by now; a third-party sidecar that cannot
         // be written is no reason to report the rating as failed.
         let _ = crate::nksc::sync(path, rating);
+        let _ = crate::sidecar::sync(path, rating);
     }
     stored
 }

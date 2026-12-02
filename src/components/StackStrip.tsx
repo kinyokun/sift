@@ -32,11 +32,12 @@ export function StackStrip({ kind, frames, current, marks, onChoose, onLivePhoto
     list.current?.querySelector<HTMLElement>(".on")?.scrollIntoView({ block: "nearest", inline: "center" });
   }, [current, frames.length]);
 
+  const label = kind === "pixelshift" ? t.pixelShift : kind === "bracket" ? t.bracket : t.burst;
   return (
-    <div className="stack-strip glass" role="group" aria-label={kind === "pixelshift" ? t.pixelShift : t.burst}>
+    <div className="stack-strip glass" role="group" aria-label={label}>
       <span className="stack-strip-label">
         <Icon name={kind === "pixelshift" ? "shift" : "stack"} size={14} />
-        {kind === "pixelshift" ? t.pixelShift : t.burst}
+        {label}
         <b>
           {at + 1}/{frames.length}
         </b>

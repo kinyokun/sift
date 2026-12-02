@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::UNIX_EPOCH;
 
+pub type LookBaseEntry = ((PathBuf, u32), Arc<image::RgbImage>);
+
 pub struct AppState {
     pub cache_dir: PathBuf,
     pub data_dir: PathBuf,
@@ -29,7 +31,7 @@ pub struct AppState {
     /// Imported looks, loaded on first use.
     pub looks: Mutex<HashMap<String, Arc<sift_core::look::Look>>>,
     /// Small bounded LRU of decoded base images for Look Wall / rapid look switching.
-    pub look_base: Mutex<VecDeque<((PathBuf, u32), Arc<image::RgbImage>)>>,
+    pub look_base: Mutex<VecDeque<LookBaseEntry>>,
     /// Nikon's own NEF renderer, when the user has installed the SDK.
     pub nikon: RwLock<Option<Arc<sift_core::nikon::Engine>>>,
     /// The results files of the folders beside their photos, as last read or written.

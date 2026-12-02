@@ -365,3 +365,76 @@ fn rating_round_trips_without_moving_image_data() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn multi_brand_looks_match_real_camera_samples() {
+    let mut checked = 0;
+    for f in samples() {
+        let m = meta::read(&f).unwrap();
+        let make = m.exif.make.as_deref().unwrap_or("").to_ascii_uppercase();
+        if make.starts_with("FUJIFILM") {
+            let look = m.look.as_ref().unwrap_or_else(|| panic!("{}: missing Fuji look", name(&f)));
+            assert!(!look.name.is_empty(), "{}", name(&f));
+            if name(&f).contains("X-T3") {
+                assert_eq!(look.name, "Classic Chrome");
+            } else if name(&f).contains("X100V") {
+                assert_eq!(look.name, "Velvia");
+            }
+            checked += 1;
+        } else if make.starts_with("SONY") {
+            let look = m.look.as_ref().unwrap_or_else(|| panic!("{}: missing Sony look", name(&f)));
+            if name(&f).contains("ILCE-7M4") {
+                assert_eq!(look.name, "Vivid");
+            } else if name(&f).contains("ILCE-7CM2") {
+                assert_eq!(look.name, "Standard");
+            } else if name(&f).contains("ILCE-6500") {
+                assert_eq!(look.name, "Neutral");
+            }
+            checked += 1;
+        } else if make.starts_with("CANON") {
+            let look = m.look.as_ref().unwrap_or_else(|| panic!("{}: missing Canon look", name(&f)));
+            if name(&f).contains("EOS_6D") {
+                assert_eq!(look.name, "Neutral");
+            } else if name(&f).contains("EOS_R5__") {
+                assert_eq!(look.name, "Standard");
+            } else if name(&f).contains("EOS_R50__") || name(&f).contains("EOS_5D_Mark_IV") {
+                assert_eq!(look.name, "Auto");
+            }
+            checked += 1;
+        } else if make.starts_with("PANASONIC") || (make.starts_with("LEICA") && formats::ext_of(&f) == "rwl") {
+            let look = m.look.as_ref().unwrap_or_else(|| panic!("{}: missing Panasonic/Leica look", name(&f)));
+            if name(&f).contains("DC-S5") {
+                assert_eq!(look.name, "Natural");
+            }
+            checked += 1;
+        } else if make.starts_with("OLYMPUS") || make.starts_with("OM DIGITAL") || make.starts_with("OM SYSTEM") {
+            let look = m.look.as_ref().unwrap_or_else(|| panic!("{}: missing Olympus/OM look", name(&f)));
+            if name(&f).contains("E-M1MarkIII") {
+                assert_eq!(look.name, "Muted");
+            } else if name(&f).contains("OM-1") || name(&f).contains("OM-3") {
+                assert_eq!(look.name, "Natural");
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 0 || samples().is_empty());
+}
+
+#[test]
+fn olympus_and_pentax_pixel_shift_samples_are_detected() {
+    let mut found_hr = 0;
+    for f in samples() {
+        let n = name(&f);
+        let h = stack::read(&f).unwrap();
+        if n.contains("E-M1MarkIII___3160529") || n.contains("K-1__IMGP8555") || n.contains("K-70__IMGP0771") {
+            assert!(h.pixel_shift, "{n}: expected pixel_shift=true");
+            found_hr += 1;
+        } else if n.contains("OM-1__") || n.contains("OM-3__") || n.contains("K-1__IMGP8551") || n.contains("K-70__IMGP6855") {
+            assert!(!h.pixel_shift, "{n}: expected pixel_shift=false");
+        }
+        if n.contains("K-3_II__20170430") {
+            assert!(h.bracket, "{n}: expected bracket=true (AutoBracketing + ExposureMode=2)");
+        }
+    }
+    assert!(found_hr == 3 || samples().is_empty(), "found {found_hr}");
+}

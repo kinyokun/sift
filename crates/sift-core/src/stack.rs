@@ -27,11 +27,16 @@ const SERIES_GAP_MS: i64 = 60_000;
 const CONTINUOUS_GAP_MS: i64 = 1_200;
 /// The same when the drive mode is unknown: quicker than a finger presses twice.
 const UNKNOWN_GAP_MS: i64 = 500;
+/// Largest pause between frames of an AEB or focus-bracketing sequence
+/// (slow tripod HDR exposures can take several seconds per frame).
+const BRACKET_GAP_MS: i64 = 10_000;
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Burst,
+    /// Auto exposure, focus, white-balance or aperture bracketing sequence.
+    Bracket,
     /// Frames shot with the sensor moved between them, to be merged later.
     PixelShift,
 }
@@ -48,6 +53,9 @@ pub struct Hint {
     /// Position inside the series, from 1.
     pub seq: Option<u32>,
     pub pixel_shift: bool,
+    /// Exposure, focus, WB or aperture bracketing frame.
+    #[serde(default)]
+    pub bracket: bool,
     /// The file is the result of merging a pixel-shift series (`.NEFX`).
     pub merged: bool,
     /// Drive mode, where the file records it.
@@ -113,17 +121,30 @@ fn nikon(p: &Parsed, hint: &mut Hint) -> Option<()> {
     Some(())
 }
 
-/// Canon CameraSettings (MakerNote 0x0001), word 5: ContinuousDrive.
+/// Canon CameraSettings (MakerNote 0x0001 word 5: ContinuousDrive) and
+/// CanonFileInfo (MakerNote 0x0093: BracketMode word 3, BracketShotNumber
+/// word 5, WBBracketMode word 9).
 fn canon(p: &Parsed, hint: &mut Hint) -> Option<()> {
     let mn = p.maker.as_ref()?;
     let t = &mn.parent;
-    let e = t.ifd_at(mn.pos)?;
-    let v = container::u16s(&t.data(e.get(0x0001)?)?, t.le);
-    hint.continuous = match *v.get(5)? {
-        0 | 6 | 9 => Some(false),
-        1 | 3 | 4 | 5 | 8 | 10 => Some(true),
-        _ => None,
-    };
+    let ifd = t.ifd_at(mn.pos)?;
+    if let Some(v) = ifd.get(0x0001).and_then(|e| t.data(e)).map(|d| container::u16s(&d, t.le)) {
+        hint.continuous = match v.get(5).copied() {
+            Some(0 | 6 | 9) => Some(false),
+            Some(1 | 3 | 4 | 5 | 8 | 10) => Some(true),
+            _ => None,
+        };
+    }
+    if let Some(fi) = ifd.get(0x0093).and_then(|e| t.data(e)).map(|d| container::u16s(&d, t.le)) {
+        let bmode = fi.get(3).copied().unwrap_or(0);
+        let wb_bmode = fi.get(9).copied().unwrap_or(0);
+        if (1..=4).contains(&bmode) || (1..=2).contains(&wb_bmode) {
+            hint.bracket = true;
+            if let Some(&n) = fi.get(5).filter(|&&n| n > 0) {
+                hint.seq = Some(n as u32);
+            }
+        }
+    }
     Some(())
 }
 
@@ -133,12 +154,16 @@ fn canon(p: &Parsed, hint: &mut Hint) -> Option<()> {
 fn sony(p: &Parsed, hint: &mut Hint) -> Option<()> {
     let (t, ifd) = container::sony_maker_ifd(p)?;
     let one = |tag: u16| ifd.get(tag).and_then(|e| t.uint(e));
-    hint.continuous = match one(0xB049) {
+    let mode = one(0xB049);
+    hint.continuous = match mode {
         Some(0) => Some(false),
         // Continuous, and exposure, white balance and DRO bracketing.
         Some(2 | 5 | 6 | 8) => Some(true),
         _ => None,
     };
+    if matches!(mode, Some(5 | 6 | 8)) {
+        hint.bracket = true;
+    }
     hint.seq = one(0xB04A).filter(|n| *n > 0 && *n != 0xFFFF);
     if let Some(d) = ifd.get(0x202F).and_then(|e| t.data(e)).filter(|d| d.len() >= 6) {
         let group = u32_at(&d, 0, t.le).unwrap_or(0);
@@ -151,7 +176,7 @@ fn sony(p: &Parsed, hint: &mut Hint) -> Option<()> {
     Some(())
 }
 
-/// FujiFilm AutoBracketing (MakerNote 0x1100; 6 is a pixel-shift series),
+/// FujiFilm AutoBracketing (MakerNote 0x1100; 1/2 bracketing, 6 pixel-shift),
 /// SequenceNumber (0x1101) and DriveSettings (0x1103, the drive mode in its
 /// low byte).
 fn fuji(mn: &MakerNote, hint: &mut Hint) -> Option<()> {
@@ -160,8 +185,11 @@ fn fuji(mn: &MakerNote, hint: &mut Hint) -> Option<()> {
     let bracket = one(0x1100);
     hint.seq = one(0x1101).filter(|n| *n > 0);
     hint.pixel_shift = bracket == Some(6);
+    if matches!(bracket, Some(1 | 2)) {
+        hint.bracket = true;
+    }
     hint.continuous = match (one(0x1103).map(|v| v & 0xFF), bracket) {
-        // Pixel-shift frames are shot in single-frame mode, one by one.
+        // Pixel-shift and bracket frames may be shot in single-frame mode.
         (_, Some(1 | 2 | 6)) => Some(true),
         (Some(0), _) => Some(false),
         (Some(1 | 2), _) => Some(true),
@@ -170,34 +198,61 @@ fn fuji(mn: &MakerNote, hint: &mut Hint) -> Option<()> {
     Some(())
 }
 
-/// Panasonic BurstMode (MakerNote 0x002A) and SequenceNumber (0x002B), also
-/// in Leica's cameras made by Panasonic.
+/// Panasonic BurstMode (MakerNote 0x002A), SequenceNumber (0x002B),
+/// BracketSettings (0x0045), TimerRecording (0x0096) and FocusBracket (0x00BD),
+/// also in Leica's cameras made by Panasonic.
 fn panasonic(mn: &MakerNote, make: &str, hint: &mut Hint) -> Option<()> {
     let (t, ifd) = crate::af::panasonic::maker_ifd(mn, make)?;
     let one = |tag: u16| ifd.get(tag).and_then(|e| t.uint(e));
-    hint.continuous = match one(0x002A) {
+    let burst = one(0x002A);
+    hint.continuous = match burst {
         Some(0) => Some(false),
         // On, exposure, focus, white balance and aperture bracketing, unlimited, on with flash.
         Some(1..=4 | 8 | 17 | 18) => Some(true),
         _ => None,
     };
+    if matches!(burst, Some(2 | 3 | 8 | 18))
+        || one(0x0045).is_some_and(|v| v > 0)
+        || one(0x0096) == Some(3)
+        || one(0x00BD).is_some_and(|v| v != 0)
+    {
+        hint.bracket = true;
+    }
     hint.seq = one(0x002B).filter(|n| *n > 0);
     Some(())
 }
 
-/// Olympus and OM System DriveMode (0x0600 of the CameraSettings IFD,
-/// MakerNote 0x2020): the mode, 0 for a single shot, then the frame's number.
+/// Olympus and OM System DriveMode (0x0600) and StackedImage (0x0804: High-Res,
+/// HDR, Focus-stacked) inside CameraSettings (MakerNote 0x2020).
 fn olympus(mn: &MakerNote, hint: &mut Hint) -> Option<()> {
     let (t, ifd) = container::olympus_maker_ifd(mn)?;
     let settings = t.ifd(t.uint(ifd.get(0x2020)?)?)?;
-    let v = t.uints(settings.get(0x0600)?);
-    hint.continuous = match *v.first()? {
-        0 => Some(false),
-        // Continuous, and exposure, white balance and other bracketing.
-        1..=5 => Some(true),
-        _ => None,
-    };
-    hint.seq = v.get(1).copied().filter(|n| *n > 0);
+    if let Some(e) = settings.get(0x0600) {
+        let v = t.uints(e);
+        if let Some(&mode) = v.first() {
+            hint.continuous = match mode {
+                0 => Some(false),
+                // Continuous, and exposure, white balance and other bracketing.
+                1..=5 => Some(true),
+                _ => None,
+            };
+            if (2..=5).contains(&mode) {
+                hint.bracket = true;
+            }
+        }
+        hint.seq = v.get(1).copied().filter(|n| *n > 0);
+    }
+    if let Some(e) = settings.get(0x0804) {
+        match t.uints(e).first().copied() {
+            // 8 = Tripod high resolution, 11 = Hand-held high resolution.
+            Some(8 | 11) => hint.pixel_shift = true,
+            // 5/6 = HDR1/HDR2, 9 = Focus-stacked.
+            Some(5 | 6 | 9) => {
+                hint.bracket = true;
+            }
+            _ => {}
+        }
+    }
     Some(())
 }
 
@@ -236,17 +291,30 @@ pub fn hint(p: &Parsed, path: &Path) -> Hint {
         Some(m) if m.starts_with("PANASONIC") || m.starts_with("LEICA") => {
             mn.and_then(|mn| panasonic(mn, &m, &mut hint));
         }
-        Some(m) if m.starts_with("OLYMPUS") || m.starts_with("OM DIGITAL") => {
+        Some(m) if m.starts_with("OLYMPUS") || m.starts_with("OM DIGITAL") || m.starts_with("OM SYSTEM") => {
             mn.and_then(|mn| olympus(mn, &mut hint));
         }
         Some(m) if m.starts_with("PENTAX") || m.starts_with("RICOH") => {
             hint.continuous = crate::pentax::continuous(p);
+            hint.pixel_shift = crate::pentax::pixel_shift(p);
+            hint.bracket = crate::pentax::bracket(p);
         }
         Some(m) if m.starts_with("APPLE") => {
             mn.and_then(|mn| apple(mn, &mut hint));
         }
         _ => {}
-    }    hint.camera = match (make, model) {
+    }
+    // EXIF ExposureMode (0xA402) == 2 marks Auto Bracket on any camera brand.
+    if !hint.pixel_shift
+        && [&p.exif, &p.ifd0]
+            .into_iter()
+            .flatten()
+            .find_map(|(t, i)| i.get(0xA402).and_then(|e| t.uint(e)))
+            == Some(2)
+    {
+        hint.bracket = true;
+    }
+    hint.camera = match (make, model) {
         (None, None) => None,
         (make, model) => Some(format!("{} {}", make.unwrap_or_default(), model.unwrap_or_default())),
     };
@@ -260,13 +328,20 @@ pub fn read(path: &Path) -> Result<Hint> {
 
 /// Whether `b`, the next frame the same camera took after `a`, continues its series.
 fn follows(a: &Hint, b: &Hint, gap: i64) -> bool {
-    if a.pixel_shift != b.pixel_shift {
+    if a.pixel_shift != b.pixel_shift || a.bracket != b.bracket {
         return false;
     }
     match (a.series, b.series) {
         (Some(x), Some(y)) => x == y && gap <= SERIES_GAP_MS,
         // A camera that numbers its series left this frame out of every one.
         (Some(_), None) | (None, Some(_)) => false,
+        (None, None) if a.bracket => {
+            if a.seq.is_some() && b.seq.is_some() {
+                b.seq > a.seq && gap <= SERIES_GAP_MS
+            } else {
+                gap <= BRACKET_GAP_MS
+            }
+        }
         (None, None) => match (a.continuous, b.continuous) {
             (Some(false), _) | (_, Some(false)) => false,
             // Frame numbers start again at 1 with every burst; frames culled
@@ -286,7 +361,13 @@ pub fn group(hints: &[Hint]) -> Vec<Stack> {
     let mut run: Vec<usize> = Vec::new();
     let mut close = |run: &mut Vec<usize>| {
         if run.len() > 1 {
-            let kind = if hints[run[0]].pixel_shift { Kind::PixelShift } else { Kind::Burst };
+            let kind = if hints[run[0]].pixel_shift {
+                Kind::PixelShift
+            } else if hints[run[0]].bracket {
+                Kind::Bracket
+            } else {
+                Kind::Burst
+            };
             let mut members = std::mem::take(run);
             members.sort_by_key(|&i| (!hints[i].merged, hints[i].seq.unwrap_or(0), hints[i].time_ms, i));
             stacks.push(Stack { kind, members });
@@ -460,5 +541,23 @@ mod tests {
         // Pixel-shift frames shot seconds apart in single-frame mode.
         let shift = |ms, seq| Hint { pixel_shift: true, ..frame(ms, seq) };
         assert_eq!(group(&[shift(0, 1), shift(4000, 2), shift(8000, 3), frame(8300, 1)]), vec![Stack { kind: Kind::PixelShift, members: vec![0, 1, 2] }]);
+    }
+
+    #[test]
+    fn exposure_and_focus_brackets_group_even_across_slow_exposures() {
+        // Tripod AEB frames 4 seconds apart in single-frame release mode still group as Bracket.
+        let aeb = |ms| Hint { bracket: true, continuous: Some(false), ..shot(ms) };
+        let normal = |ms| Hint { continuous: Some(false), ..shot(ms) };
+        let stacks = group(&[aeb(0), aeb(4_000), aeb(8_500), normal(9_000)]);
+        assert_eq!(stacks, vec![Stack { kind: Kind::Bracket, members: vec![0, 1, 2] }]);
+
+        // EXIF ExposureMode == 2 (Auto bracket) sets bracket on any brand.
+        let exif_aeb = hint_of(file("LEICA CAMERA AG", &[shorts(0xA402, &[2])], |_| Vec::new()));
+        assert!(exif_aeb.bracket);
+
+        // Canon FileInfo 0x0093 BracketMode=1 (AEB) + BracketShotNumber=2.
+        let fi = [20u16, 0, 0, 1, 0, 2, 0, 0, 0, 0];
+        let c = hint_of(file("Canon", &[], |at| ifd(&[shorts(0x0093, &fi)], at)));
+        assert_eq!((c.bracket, c.seq), (true, Some(2)));
     }
 }
