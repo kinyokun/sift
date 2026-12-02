@@ -110,8 +110,14 @@ int sift_vision_detect_faces(
 
         VNDetectFaceLandmarksRequest *req = [[VNDetectFaceLandmarksRequest alloc] init];
 #if defined(__MAC_10_15) || defined(__IPHONE_13_0)
-        if (@available(macOS 10.15, iOS 13.0, *)) {
+        // Avoid `@available(...)`: under MACOSX_DEPLOYMENT_TARGET=10.13, Clang emits a call
+        // to `___isPlatformVersionAtLeast` from libclang_rt, which rustc's `-nodefaultlibs`
+        // link step does not pull in.
+        if ([req respondsToSelector:@selector(setConstellation:)]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
             req.constellation = VNRequestFaceLandmarksConstellation76Points;
+#pragma clang diagnostic pop
         }
 #endif
         VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:cg options:@{}];
