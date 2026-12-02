@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-02
+
+### 性能
+
+- **SIMD 图像管线加速**：缩略图与预览缩放切换至 SIMD `fast_image_resize`、JPEG 编码切换至 SIMD `jpeg-encoder`；嵌入式 JPEG 预览按目标尺寸智能选择全尺寸 SIMD `zune-jpeg` 或 1/2・1/4・1/8 DCT 缩解码；HDR 色调映射、线性 sRGB 转换、RAW 显影与 3D LUT 插值全面 Rayon 并行化并引入查找表加速。78 张真实多品牌 RAW 实测：512px 缩略图 8 线程仅需 0.30 s（3.9 ms/张），2048px 屏幕预览 16.6 ms/张
+- **缓存优先后端与更流畅的前端浏览**：`sift://` 协议新增磁盘缓存命中快路径与 `Brief.hdr` 快速判断；Look 墙加入底图 LRU 缓存与动态并发控制；磁盘与内存缓存改为有界自动清理（3 GiB 上限，保留目录索引与人眼缓存）；macOS 苹果照片（PhotoKit）导出升级为 6 路并发；图库改为视口优先预热缩略图，大图页加入有界 LRU
+- **原生 Apple Vision 人眼检测**：macOS / iOS 启用系统 Vision 框架硬件加速检测人脸与眼部（稳态约 4–5 ms/张）并按需延迟加载 YuNet；跨平台 YuNet 回退路径升级为对焦点引导 + Rayon 四象限并行，并将检测结果持久化到磁盘缓存
+
+### 新增
+
+- **更多相机对焦点与水平仪**：新增 Olympus / OM System（OM-1、OM-3、E-M1 Mark III 等）对焦点解码；新增 Nikon DSLR 11/39/51/153 点相位检测 AF 与 Z50 II / Z5 II 及多款单反（D810、D500、D5、D7500、D850、D780、D6）电子水平仪；扩展 Sony 对焦模式、追踪与旧机身自由点解析；Fujifilm 缺少 FocusPixel 时自动回退到人脸位置
+- **新格式与动态媒体**：新增 JPEG XL（`.jxl`，支持 SDR 与 HDR）与 AVIF（`.avif`）解析与显示；支持 Canon CR3 HDR PQ 模式的 10-bit HEVC 预览与 HDR 增益图解码（含 EOS R8 等真机 `PRVW` 框，Apple 走 ImageIO 硬件解码、其他平台走内置解码器）；跨平台支持 ISO 21496-1 与 Apple 增益图 HEIC HDR 解码；识别并播放 Android / Samsung Motion Photos 内嵌视频；新增 `.fff`、`.x3f`、`.gpr`、`.arq`、`.crm` RAW 扩展名与系统“打开方式”关联
+- **多品牌机内风格与 Panasonic `.vlt` LUT**：读取并展示 Fujifilm（含 Acros / 黑白）、Sony Creative Look（含加密 `0x9416` 区块）、Canon Picture Style（含自定义风格名）、Panasonic / Leica RWL（Photo Style / 实时 LUT）、Olympus / OM System（色彩配置与艺术滤镜）的机内风格信息；滤镜库支持导入松下 `.vlt` 3D LUT
+- **包围曝光与多品牌摇摇乐堆叠**：新增 `bracket` 包围曝光堆叠角标，自动识别 Canon、Sony、Fujifilm、Panasonic / Leica、Olympus / OM System、Pentax 及通用 EXIF 的包围曝光、景深合成与高像素像素偏移系列
+- **Capture One `.cos` 与 DxO `.dop` 星级互通**：在无 XMP 星级时自动读取 Capture One `.cos` 与 DxO PhotoLab `.dop` 中的星级，并在用户打星时同步写回已存在的 `.cos` / `.dop` 文件（不主动新建）
+
+### 修复
+
+- 修复 Olympus / OM System `.ORF` 未提取 MakerNote `CameraSettingsIFD (0x2020)` 内嵌 3200×2400 预览图的问题，预览耗时从慢速 RAW 显影降至 0.1 ms 直出
+
 ## [0.7.0] - 2026-12-01
 
 ### 新增
