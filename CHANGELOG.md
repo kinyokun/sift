@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-02
+
+### 性能
+
+- **macOS 苹果照片 / HEIC / HDR / Live Photo 浏览流畅度大幅提升**：Apple 平台 HEIF 缩放与全尺寸转码改走 `CGImageDestination` 硬件 JPEG 编码；HDR HEIC 改为单次 `CGImageSource` 句柄复用并全程 Rayon 并行计算增益图与编码；实况照片 `.mov` 改为悬停/点击播放时按需懒加载且不占图片解码并发槽；适配屏幕浏览 HEIC / HDR HEIC 时复用 2048px 屏幕预览，放大、裁剪或套用滤镜时再按需拉取全尺寸
+- **`sift://` 协议内存热缓存与并发去重**：在磁盘缓存前加入 96 MiB 内存 LRU、按 cache key 的 single-flight 并发合并，以及基于 URL `mtime` 与内存文件 stamp 的 `stat_cache`，大幅减少重复磁盘读取与 NAS / SMB 上的 `fs::metadata` 往返
+- **解码、滤镜与大目录索引优化**：修正 `preview::decode_embedded` 4× DCT 缩解码阈值并复用 JPEG header 解析；过曝/欠曝警告遮罩改用快速 PNG（`CompressionType::Fast` + `NoFilter`）并 Rayon 并行计算；3D LUT 新增预计算轴查找表与并行 `apply_copy` 免整图 clone；`briefs` 目录索引迁移为紧凑二进制追加日志（`briefs3`）；前端 `store.ts` 维护 `Map<string, Item>` 索引，`Viewer.tsx` 全局 `keydown` 监听改为 ref 托管
+
+### 新增
+
+- **XMP 双向同步**：支持将选中 / 排除映射为标准 `xmp:Label`、标签同步至 `dc:subject`（并在打开目录时自动导入已有 XMP 标记与关键词），与 Lightroom / Photo Mechanic 互通；RAW 文件严禁改写原图，统一写入 `.xmp` 伴随文件（可在“设置 → 照片”中开关）
+- **左侧边栏 EXIF 快捷筛选**：支持按文件类型（RAW / JPG / Live）、焦段（`<35mm` / `35–70` / `70–135` / `≥135mm`）、相机机身与镜头快速筛选
+- **局域网传输按标签或当前筛选选图**：局域网传输面板支持自由切换共享范围（已选 / 所选 / 当前筛选 / 按标签多选），实时更新扫码分享清单
+- **大图对比与检片增强**：双图对比新增单画布左右拖动分割线的“卷帘对比”模式（自动同步缩放与平移，双击分割线居中）；新增非破坏性临时曝光补偿预览滑块（±2 EV，精确 sRGB 档位换算，0 EV 零开销保留 HDR，不改原图）
+
+### 工程
+
+- **统一桌面与移动端版本号同步**：`scripts/version.mjs` 同步并校验 iOS（`Info.plist`、`project.yml`）与 Android（`tauri.properties`）版本号
+- **包管理器与镜像发布流水线**：新增 Homebrew Tap（直连 + 国内镜像 Cask）与 Winget 清单生成脚本及发布自动同步工作流
+
 ## [0.8.0] - 2026-12-02
 
 ### 性能
