@@ -408,6 +408,16 @@ pub struct Brief {
     /// Capture time as "YYYY-MM-DD HH:MM:SS" (sorts as text), when the file records one.
     pub date: Option<String>,
     pub hdr: Option<Hdr>,
+    /// Formatted camera body name (make + model) for EXIF sidebar filtering.
+    pub camera: Option<String>,
+    /// Lens model name for EXIF sidebar filtering.
+    pub lens: Option<String>,
+    /// Focal length in millimetres for EXIF sidebar filtering.
+    pub focal: Option<f32>,
+    /// Pick (1) / Reject (-1) mapped from standard `xmp:Label` (Green / Red), if present.
+    pub flag: Option<i8>,
+    /// Keywords read from XMP `dc:subject` (`<rdf:Bag>`), if present.
+    pub subjects: Vec<String>,
     /// What the file says about the burst or pixel-shift series it belongs to.
     #[serde(skip)]
     pub series: stack::Hint,
@@ -416,16 +426,58 @@ pub struct Brief {
     pub places: rating::Places,
 }
 
+fn non_empty(s: String) -> Option<String> {
+    let t = s.trim();
+    (!t.is_empty()).then(|| t.to_string())
+}
+
 pub fn brief(path: &Path) -> Result<Brief> {
     let src = Src::open(path)?;
     let p = container::parse_metadata(&src);
-    Ok(Brief { rating: rating::read(&src, &p, path), date: exif::read(&p).datetime, hdr: hdr::of(&src, &p), series: stack::hint(&p, path), places: rating::Places::of(&p) })
+    let sidecar = rating::sidecar_path(path);
+    let side = sidecar.is_file().then_some(sidecar.as_path());
+    let mut xmp = rating::read_xmp_beside(&src, &p, side);
+    if xmp.rating == 0 {
+        if let Some(r) = crate::sidecar::read_rating(path) {
+            xmp.rating = r;
+        }
+    }
+    let ex = exif::read(&p);
+    let camera = non_empty(crate::frame::camera_name(&ex));
+    let lens = ex.lens.and_then(non_empty);
+    Ok(Brief {
+        rating: xmp.rating,
+        date: ex.datetime,
+        hdr: hdr::of(&src, &p),
+        camera,
+        lens,
+        focal: ex.focal,
+        flag: xmp.flag,
+        subjects: xmp.subjects,
+        series: stack::hint(&p, path),
+        places: rating::Places::of(&p),
+    })
 }
 
 /// [`brief`] of a photo opened already, whose `.xmp` sidecar is known (`None`: it has none).
 pub fn brief_beside(src: &Src, path: &Path, sidecar: Option<&Path>) -> Brief {
     let p = container::parse_metadata(src);
-    Brief { rating: rating::read_beside(src, &p, sidecar), date: exif::read(&p).datetime, hdr: hdr::of(src, &p), series: stack::hint(&p, path), places: rating::Places::of(&p) }
+    let xmp = rating::read_xmp_beside(src, &p, sidecar);
+    let ex = exif::read(&p);
+    let camera = non_empty(crate::frame::camera_name(&ex));
+    let lens = ex.lens.and_then(non_empty);
+    Brief {
+        rating: xmp.rating,
+        date: ex.datetime,
+        hdr: hdr::of(src, &p),
+        camera,
+        lens,
+        focal: ex.focal,
+        flag: xmp.flag,
+        subjects: xmp.subjects,
+        series: stack::hint(&p, path),
+        places: rating::Places::of(&p),
+    }
 }
 
 pub fn read(path: &Path) -> Result<Meta> {

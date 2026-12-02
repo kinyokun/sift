@@ -50,7 +50,16 @@ export type Histogram = { r: number[]; g: number[]; b: number[]; luma: number[];
 export type Hdr = "pq" | "hlg" | "gainMap";
 
 /** What the grid sorts, filters and stacks by, read from a photo. */
-export type Brief = { rating: number; date: string | null; hdr: Hdr | null };
+export type Brief = {
+  rating: number;
+  date: string | null;
+  hdr: Hdr | null;
+  camera: string | null;
+  lens: string | null;
+  focal: number | null;
+  flag: number | null;
+  subjects: string[];
+};
 
 export type Meta = {
   format: string;
@@ -269,6 +278,10 @@ export const api = {
   /** `turn`: the quarter turns the photos were given, put on every frame. */
   saveLivePhoto: (frames: string[], key: number, turn: number, heif: boolean) => invoke<string>("save_live_photo", { frames, key, turn, heif }),
   setRating: (paths: string[], rating: number) => invoke<"embedded" | "sidecar">("set_rating", { paths, rating }),
+  /** Writes pick (1) / reject (-1) / clear (0) to standard `xmp:Label` (RAW always uses `.xmp` sidecar). */
+  syncXmpFlag: (paths: string[], flag: number) => invoke<"embedded" | "sidecar" | "none">("sync_xmp_flag", { paths, flag }),
+  /** Writes tag names to standard XMP `dc:subject` (RAW always uses `.xmp` sidecar). */
+  syncXmpTags: (paths: string[], tags: string[]) => invoke<"embedded" | "sidecar" | "none">("sync_xmp_tags", { paths, tags }),
   /** Deletes shots, each given as its files: into the trash, or with `forGood` at once. `failed` are the shots,
    * by their place in the list, that are still there, and `reason` is why the first of them is. */
   deletePhotos: (shots: string[][], forGood: boolean) => invoke<{ failed: number[]; reason: string | null }>("delete_photos", { shots, forGood }),

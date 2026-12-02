@@ -50,6 +50,9 @@ const PATHS: Record<string, string> = {
   allPhotos: "M4 4.5h6.5v6.5H4zM13.5 4.5H20v6.5h-6.5zM4 13.5h6.5V20H4zM13.5 13.5H20V20h-6.5z",
   sliders: "M4 7h9M17 7h3M13 5v4M4 17h4M12 17h8M8 15v4",
   chevronRight: "M9 6l6 6-6 6",
+  curtain: "M4 5h16v14H4zM12 3v18M8.5 10l-2 2 2 2M15.5 10l2 2-2 2",
+  exposure: "M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM8 10h3.5M9.75 8.25v3.5M12.8 14.5h3.2M9.5 15.5l5-7",
+  camera: "M4 8.5a2 2 0 0 1 2-2h2l1.4-2h5.2l1.4 2h2a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM12 16a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4z",
 };
 
 type Props = { name: keyof typeof PATHS | string; size?: number; fill?: boolean; className?: string };

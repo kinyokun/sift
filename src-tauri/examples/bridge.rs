@@ -44,7 +44,7 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
                 return Err(format!("not a folder: {}", dir.display()));
             }
             state.allow(&dir);
-            json(&commands::scan(&dir, arg(args, "pair")?, arg(args, "preferRaw")?, arg::<Option<bool>>(args, "deep")?.unwrap_or(false))?)
+            json(&commands::scan_with_state(Some(state), &dir, arg(args, "pair")?, arg(args, "preferRaw")?, arg::<Option<bool>>(args, "deep")?.unwrap_or(false))?)
         }
         "folder_changes" => json(&commands::changes_of(state, &state.check(&arg::<String>(args, "path")?)?, arg(args, "deep")?)?),
         "read_meta" => json(&sift_core::meta::read(&state.check(&arg::<String>(args, "path")?)?).map_err(|e| e.to_string())?),
@@ -59,6 +59,8 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
         "live_photo_pace" => json(&commands::live_pace(state, &arg::<Vec<String>>(args, "frames")?)),
         "save_live_photo" => json(&commands::live_photo(state, &arg::<Vec<String>>(args, "frames")?, arg(args, "key")?, arg::<Option<u8>>(args, "turn")?.unwrap_or(0), arg::<Option<bool>>(args, "heif")?.unwrap_or(false), |_| {})?),
         "set_rating" => json(&commands::rate(state, &arg::<Vec<String>>(args, "paths")?, arg(args, "rating")?)?),
+        "sync_xmp_flag" => json(&commands::write_xmp_flag(state, &arg::<Vec<String>>(args, "paths")?, arg(args, "flag")?)?),
+        "sync_xmp_tags" => json(&commands::write_xmp_tags(state, &arg::<Vec<String>>(args, "paths")?, &arg::<Vec<String>>(args, "tags")?)?),
         "delete_photos" => json(&commands::delete_shots(state, &arg::<Vec<Vec<String>>>(args, "shots")?, arg(args, "forGood")?)?),
         "locate_eyes" => json(&commands::eyes_of(state, arg(args, "path")?, &arg::<Vec<sift_core::af::AfBox>>(args, "af")?)?),
         "load_session" => ok(commands::session_of(state, &arg::<String>(args, "folder")?)),

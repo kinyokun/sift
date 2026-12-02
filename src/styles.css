@@ -1518,6 +1518,53 @@ kbd {
   font-weight: 600;
 }
 
+.sb-sublabel {
+  padding: 6px 8px 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  opacity: 0.78;
+}
+
+.sb-pills-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 4px 4px;
+}
+
+.sb-pills-row button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--fill);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  transition: background 0.12s, color 0.12s;
+}
+
+.sb-pills-row button:hover {
+  background: var(--fill-2);
+  color: var(--text);
+}
+
+.sb-pills-row button.on {
+  background: var(--tint);
+  color: #fff;
+  font-weight: 600;
+}
+
+.sb-pills-row button i {
+  font-style: normal;
+  font-size: 10px;
+  opacity: 0.72;
+}
+
 .sb-footer {
   flex: none;
   padding: 8px 8px 10px;
@@ -2213,11 +2260,77 @@ kbd {
   gap: 2px;
 }
 
+.stage.curtain {
+  display: block;
+}
+
 .slot {
   position: relative;
   display: flex;
   min-width: 0;
   min-height: 0;
+}
+
+.stage.curtain .slot {
+  position: absolute;
+  inset: 0;
+}
+
+.stage.curtain .slot.curtain-left {
+  z-index: 1;
+}
+
+.stage.curtain .slot.curtain-right {
+  z-index: 0;
+}
+
+.curtain-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 4;
+  width: 28px;
+  transform: translateX(-50%);
+  cursor: ew-resize;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.curtain-divider::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 8px rgba(0, 0, 0, 0.72);
+}
+
+.curtain-handle {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--r-full);
+  background: rgba(24, 24, 28, 0.84);
+  border: 1.5px solid rgba(255, 255, 255, 0.9);
+  color: #fff;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+  transition: transform 0.12s, background 0.12s;
+}
+
+.curtain-divider:hover .curtain-handle,
+.curtain-divider.dragging .curtain-handle {
+  transform: scale(1.08);
+  background: var(--tint);
+  border-color: #fff;
 }
 
 .pane {
@@ -2290,8 +2403,19 @@ kbd {
   background: repeating-conic-gradient(#3b3b3d 0 25%, #2c2c2e 0 50%) 0 0 / var(--check) var(--check);
 }
 
-.pane.dimmed .tier {
+.pane.dimmed .tier:not(.clip),
+.pane.dimmed .placeholder {
   filter: brightness(0.62);
+}
+
+.pane.ev-preview .tier:not(.clip),
+.pane.ev-preview .placeholder {
+  filter: brightness(var(--ev-gain, 1));
+}
+
+.pane.dimmed.ev-preview .tier:not(.clip),
+.pane.dimmed.ev-preview .placeholder {
+  filter: brightness(calc(var(--ev-gain, 1) * 0.62));
 }
 
 /* Clipping warning: blown highlights red, crushed shadows blue, pulsing so
@@ -3138,7 +3262,8 @@ kbd {
   border-radius: var(--r-full);
 }
 
-.dock-look-pill > .icon-button {
+.dock-look-pill > .icon-button,
+.dock .icon-button.dock-ev-pill {
   width: auto;
   padding: 0 10px 0 9px;
   gap: 5px;
@@ -3388,7 +3513,7 @@ kbd {
 .slot-bar {
   position: absolute;
   left: 8px;
-  z-index: 3;
+  z-index: 5;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -3399,6 +3524,22 @@ kbd {
   font-size: 12px;
   color: var(--text);
   box-shadow: var(--shadow);
+}
+
+.slot-bar.align-left {
+  left: 10px;
+  max-width: calc(50% - 26px);
+}
+
+.slot-bar.align-right {
+  left: auto;
+  right: 10px;
+  max-width: calc(50% - 26px);
+}
+
+.compare-picker.align-right {
+  left: auto;
+  right: 10px;
 }
 
 .slot-number {
@@ -3590,8 +3731,28 @@ kbd {
   left: 50%;
   bottom: calc(100% + 10px);
   transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
   width: max-content;
   max-width: min(calc(100vw - 24px), 980px);
+}
+
+.ev-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow), var(--specular);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.ev-bar .slider {
+  width: 148px;
 }
 
 .viewer.with-info .stack-strip-holder {
@@ -4525,6 +4686,18 @@ textarea.text {
   align-items: center;
   gap: 14px;
   text-align: center;
+}
+
+.transfer-scope {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.transfer-tags {
+  justify-content: center;
 }
 
 .qr {

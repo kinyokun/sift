@@ -25,18 +25,19 @@ type BarProps = {
   active: boolean;
   picking: boolean;
   top: number;
+  align?: "left" | "right";
   onActivate: () => void;
   onStep: (delta: 1 | -1) => void;
   onPick: () => void;
 };
 
 /** One pane's own controls in compare: which photo it shows, and stepping it alone. */
-export function SlotBar({ number, item, index, total, active, picking, top, onActivate, onStep, onPick }: BarProps) {
+export function SlotBar({ number, item, index, total, active, picking, top, align, onActivate, onStep, onPick }: BarProps) {
   const t = useT();
   const flag = useStore((s) => flagOf(s.flags, item));
   const stars = useStore((s) => s.ratings[item.id] || 0);
   return (
-    <div className={`slot-bar glass ${active ? "active" : ""}`} style={{ top: top + 6 }} onPointerDown={onActivate}>
+    <div className={`slot-bar glass ${active ? "active" : ""} ${align ? `align-${align}` : ""}`} style={{ top: top + 6 }} onPointerDown={onActivate}>
       <b className="slot-number">{number}</b>
       <button className="slot-name" data-picker-toggle {...tipProps(t.compareChoose)} aria-label={t.compareChoose} aria-expanded={picking} onClick={onPick}>
         <span>{item.name}</span>
@@ -65,12 +66,13 @@ type PickerProps = {
   marks: Record<string, number[]>;
   top: number;
   bottom: number;
+  align?: "left" | "right";
   onChoose: (id: string) => void;
   onClose: () => void;
 };
 
 /** Every photo in the viewer as thumbnails, to put any of them in one pane. */
-export function ComparePicker({ items, current, marks, top, bottom, onChoose, onClose }: PickerProps) {
+export function ComparePicker({ items, current, marks, top, bottom, align, onChoose, onClose }: PickerProps) {
   const t = useT();
   const flags = useStore((s) => s.flags);
   const turns = useStore((s) => s.turns);
@@ -91,7 +93,7 @@ export function ComparePicker({ items, current, marks, top, bottom, onChoose, on
   }, [onClose]);
 
   return (
-    <div className="compare-picker solid" ref={root} style={{ top: top + SLOT_BAR + 4, bottom: bottom + 8 }} role="listbox" aria-label={t.compareChoose}>
+    <div className={`compare-picker solid ${align ? `align-${align}` : ""}`} ref={root} style={{ top: top + SLOT_BAR + 4, bottom: bottom + 8 }} role="listbox" aria-label={t.compareChoose}>
       {items.map((it) => {
         const turn = turnOf(turns, it);
         return (

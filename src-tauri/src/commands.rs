@@ -82,11 +82,15 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
+fn stat_full(path: &Path) -> crate::state::FileStamp {
+    fs::metadata(path)
+        .map(|m| crate::state::FileStamp::from_meta(&m))
+        .unwrap_or(crate::state::FileStamp { len: 0, mtime_ns: 0, mtime_ms: 0 })
+}
+
 fn stat(path: &Path) -> (u64, u64) {
-    fs::metadata(path).map_or((0, 0), |m| {
-        let t = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
-        (m.len(), t)
-    })
+    let s = stat_full(path);
+    (s.len, s.mtime_ms)
 }
 
 fn is_movie(path: &Path) -> bool {
@@ -202,6 +206,10 @@ fn folders_of<'a>(root: &Path, file: &'a Path) -> Vec<std::borrow::Cow<'a, str>>
 /// The shots in `dir`, in name order; with `deep` also those in the folders
 /// inside it, each folder's after the one it is in.
 pub fn scan(dir: &Path, pair: bool, prefer_raw: bool, deep: bool) -> CmdResult<Vec<Item>> {
+    scan_with_state(None, dir, pair, prefer_raw, deep)
+}
+
+pub fn scan_with_state(state: Option<&AppState>, dir: &Path, pair: bool, prefer_raw: bool, deep: bool) -> CmdResult<Vec<Item>> {
     let mut found = Listing::default();
     found.read(dir, if deep { MAX_DEPTH } else { 0 }).map_err(err)?;
     let Listing { photos: mut files, mut movies, bundles, .. } = found;
@@ -237,13 +245,24 @@ pub fn scan(dir: &Path, pair: bool, prefer_raw: bool, deep: bool) -> CmdResult<V
     // Live Photo pairs and embedded Android/Samsung Motion Photos in parallel.
     let stats = crate::briefs::each(&groups, crate::briefs::READERS, |g| {
         let primary = &g[0];
-        let (size, mtime) = stat(primary);
+        let stamp = stat_full(primary);
+        if let Some(st) = state {
+            if stamp.len > 0 || stamp.mtime_ns > 0 {
+                st.remember_stat(primary, stamp);
+            }
+            for p in &g[1..] {
+                let s = stat_full(p);
+                if s.len > 0 || s.mtime_ns > 0 {
+                    st.remember_stat(p, s);
+                }
+            }
+        }
         let live = movies
             .get(&shot_key(primary))
             .and_then(|m| sift_core::live::movie_of(primary, m))
             .or_else(|| sift_core::live::motion_photo_range(primary).map(|_| primary.to_path_buf()))
             .map(|m| m.to_string_lossy().into_owned());
-        (size, mtime, live)
+        (stamp.len, stamp.mtime_ms, live)
     });
     Ok(groups
         .into_iter()
@@ -272,8 +291,9 @@ pub async fn scan_folder(app: AppHandle, path: String, pair: bool, prefer_raw: b
         if !dir.is_dir() {
             return Err(format!("not a folder: {path}"));
         }
-        app.state::<AppState>().allow(&dir);
-        scan(&dir, pair, prefer_raw, deep)
+        let state = app.state::<AppState>();
+        state.allow(&dir);
+        scan_with_state(Some(&state), &dir, pair, prefer_raw, deep)
     })
     .await
 }
@@ -446,9 +466,11 @@ pub async fn kept_briefs(app: AppHandle, paths: Vec<String>) -> CmdResult<Vec<Op
 pub fn rate(state: &AppState, paths: &[String], rating: u8) -> CmdResult<rating::Stored> {
     let mut stored = rating::Stored::Embedded;
     for p in paths {
-        if rating::write(&state.check(p)?, rating).map_err(err)? == rating::Stored::Sidecar {
+        let checked = state.check(p)?;
+        if rating::write(&checked, rating).map_err(err)? == rating::Stored::Sidecar {
             stored = rating::Stored::Sidecar;
         }
+        state.invalidate_stat(&checked);
     }
     Ok(stored)
 }
@@ -456,6 +478,45 @@ pub fn rate(state: &AppState, paths: &[String], rating: u8) -> CmdResult<rating:
 #[tauri::command]
 pub async fn set_rating(app: AppHandle, paths: Vec<String>, rating: u8) -> CmdResult<rating::Stored> {
     blocking(move || rate(&app.state::<AppState>(), &paths, rating)).await
+}
+
+/// Syncs pick (1) / reject (-1) / clear (0) to standard XMP `xmp:Label`
+/// (Green / Red) for every file of a shot. RAW files are never rewritten;
+/// they write to a `.xmp` sidecar instead.
+pub fn write_xmp_flag(state: &AppState, paths: &[String], flag: i8) -> CmdResult<rating::Stored> {
+    let mut stored = rating::Stored::Embedded;
+    for p in paths {
+        let checked = state.check(p)?;
+        if rating::write_flag(&checked, flag).map_err(err)? == rating::Stored::Sidecar {
+            stored = rating::Stored::Sidecar;
+        }
+        state.invalidate_stat(&checked);
+    }
+    Ok(stored)
+}
+
+#[tauri::command]
+pub async fn sync_xmp_flag(app: AppHandle, paths: Vec<String>, flag: i8) -> CmdResult<rating::Stored> {
+    blocking(move || write_xmp_flag(&app.state::<AppState>(), &paths, flag)).await
+}
+
+/// Syncs tag names to standard XMP `dc:subject` keywords for every file of a
+/// shot. RAW files are never rewritten; they write to a `.xmp` sidecar.
+pub fn write_xmp_tags(state: &AppState, paths: &[String], tags: &[String]) -> CmdResult<rating::Stored> {
+    let mut stored = rating::Stored::Embedded;
+    for p in paths {
+        let checked = state.check(p)?;
+        if rating::write_subjects(&checked, tags).map_err(err)? == rating::Stored::Sidecar {
+            stored = rating::Stored::Sidecar;
+        }
+        state.invalidate_stat(&checked);
+    }
+    Ok(stored)
+}
+
+#[tauri::command]
+pub async fn sync_xmp_tags(app: AppHandle, paths: Vec<String>, tags: Vec<String>) -> CmdResult<rating::Stored> {
+    blocking(move || write_xmp_tags(&app.state::<AppState>(), &paths, &tags)).await
 }
 
 /// Deletes shots, each given as its files (a Live Photo's movie among them):
@@ -1484,8 +1545,10 @@ pub async fn clear_cache(app: AppHandle) -> CmdResult<()> {
     blocking(move || {
         let state = app.state::<AppState>();
         state.briefs.clear();
-    state.look_base.lock().unwrap().clear();
-    state.eyes.lock().unwrap().clear();
+        state.mem_cache.lock().unwrap().clear();
+        state.stat_cache.write().unwrap().clear();
+        state.look_base.lock().unwrap().clear();
+        state.eyes.lock().unwrap().clear();
         let _ = fs::remove_dir_all(&state.cache_dir);
         fs::create_dir_all(&state.cache_dir).map_err(err)
     })

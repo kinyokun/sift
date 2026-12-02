@@ -409,7 +409,7 @@ type Ahead = { url: string; picture: HTMLImageElement; since: number; done: bool
 export function Viewer() {
   const t = useT();
   const viewer = useStore((s) => s.viewer)!;
-  const items = useStore((s) => s.items);
+  const byId = useStore((s) => s.itemById);
   const metas = useStore((s) => s.metas);
   const ratings = useStore((s) => s.ratings);
   const flags = useStore((s) => s.flags);
@@ -424,7 +424,6 @@ export function Viewer() {
   const stacks = useStore((s) => s.stacks);
   const stackOf = useStore((s) => s.stackOf);
   const mobile = !!info?.mobile;
-  const byId = useMemo(() => new Map(items.map((it) => [it.id, it])), [items]);
 
   const [guides, setGuides] = useState(0);
   const [flip, setFlip] = useState(0);
@@ -440,6 +439,11 @@ export function Viewer() {
       .filter((i) => i >= 0),
   );
   const [link, setLink] = useState(true);
+  const [curtain, setCurtain] = useState(false);
+  const [split, setSplit] = useState(50);
+  const [draggingSplit, setDraggingSplit] = useState(false);
+  const [ev, setEv] = useState(0);
+  const [showEv, setShowEv] = useState(false);
   const [active, setActive] = useState(0);
   const [picking, setPicking] = useState<number | null>(null);
   // A refresh of the folder can take photos out of the viewer: the other panes follow their photos, not their places.
@@ -553,9 +557,13 @@ export function Viewer() {
       const meta = await st.loadMeta(next.id);
       if (passed) return;
       const now = useStore.getState();
+      const nextLook = lookOf(now.looks, next);
+      // Skip pre-decoding full resolution for HEIC / HDR HEIC photos while browsing fitted,
+      // matching Pane's lazy-on-zoom strategy so Apple Photos browsing stays stutter-free.
+      if (!nextLook && (isHeifPath(next.id) || (settings.showHdr && !!meta?.hdr))) return;
       const full = new Image();
       full.decoding = "async";
-      full.src = fullUrlOf(next, meta, { mobile, autoDevelop: settings.autoDevelop, hdr: settings.showHdr, nikon: !!now.info?.nikon_sdk, look: lookOf(now.looks, next) });
+      full.src = fullUrlOf(next, meta, { mobile, autoDevelop: settings.autoDevelop, hdr: settings.showHdr, nikon: !!now.info?.nikon_sdk, look: nextLook });
       full.decode?.().catch(() => {});
       aheadFull.current = full;
     }, hurried ? HURRY_MS : 0);
@@ -588,7 +596,7 @@ export function Viewer() {
     if (dock.current) ro.observe(dock.current);
     if (strip.current) ro.observe(strip.current);
     return () => ro.disconnect();
-  }, [immersive, compare, showInfo, showStrip, showFilmstrip, !!live]);
+  }, [immersive, compare, showInfo, showStrip, showFilmstrip, showEv, !!crop, !!live]);
 
   useLayoutEffect(() => {
     const el = stage.current;
@@ -798,10 +806,13 @@ export function Viewer() {
     if (at !== draft.cover) setLive({ start: Math.min(draft.start, at), end: Math.max(draft.end, at), cover: at });
   }, [currentId, liveSource, copies]);
 
+  const curtainOn = curtain && compare && indices.length === 2;
+
   /** Leaves compare on the photo of the pane in use. */
   const endCompare = () => {
     if (active > 0) useStore.getState().setViewerIndex(indices[active]);
     setExtra([]);
+    setCurtain(false);
     setActive(0);
     setPicking(null);
   };
@@ -810,6 +821,7 @@ export function Viewer() {
    * photos after the last one shown (before the first, near the end of the folder). */
   const setPaneCount = (n: number) => {
     if (n <= 1) return endCompare();
+    if (n !== 2) setCurtain(false);
     const next = indices.slice(0, n);
     const used = new Set(next);
     let after = Math.max(...next) + 1;
@@ -829,6 +841,45 @@ export function Viewer() {
 
   const toggleCompare = () => (compare ? endCompare() : setPaneCount(2));
   const cyclePanes = () => setPaneCount(!compare || indices.length >= MAX_PANES ? 2 : indices.length + 1);
+  const toggleCurtain = () => {
+    if (!compare || indices.length !== 2) return;
+    if (curtainOn) {
+      setCurtain(false);
+    } else {
+      setCurtain(true);
+      setLink(true);
+      setSplit(50);
+      requestAnimationFrame(() => {
+        panes[0].current?.fit(false);
+        panes[1].current?.fit(false);
+      });
+    }
+  };
+  const startSplitDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const handle = e.currentTarget;
+    handle.setPointerCapture(e.pointerId);
+    setDraggingSplit(true);
+    const update = (clientX: number) => {
+      const rect = stage.current?.getBoundingClientRect();
+      if (!rect || rect.width <= 0) return;
+      const pct = ((clientX - rect.left) / rect.width) * 100;
+      setSplit(Math.max(2, Math.min(98, pct)));
+    };
+    update(e.clientX);
+    const onMove = (ev: PointerEvent) => update(ev.clientX);
+    const onUp = () => {
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointercancel", onUp);
+      setDraggingSplit(false);
+    };
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onUp);
+    handle.addEventListener("pointercancel", onUp);
+  };
 
   /** Starts (or, with `null`, abandons) a crop on the current photo. Nothing
    * changes until it is confirmed. Editing always shows the whole frame. */
@@ -1043,8 +1094,9 @@ export function Viewer() {
     return () => clearTimeout(timer);
   }, [slideshow, viewer.index, settings.slideshowSeconds]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
+  // Ref-hosted single global keydown registration so Viewer renders never churn window listeners.
+  const onKeyRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  onKeyRef.current = (e: KeyboardEvent) => {
       const st = useStore.getState();
       if (st.sheet || isTyping(e) || !current) return;
       if (wall) {
@@ -1065,6 +1117,7 @@ export function Viewer() {
         if (slideshow) stopSlideshow();
         else if (crop) chooseCrop(null);
         else if (live) endLive();
+        else if (showEv) setShowEv(false);
         else if (immersive) setImmersive(false);
         else if (picking !== null) setPicking(null);
         else if (compare) endCompare();
@@ -1183,16 +1236,18 @@ export function Viewer() {
           return reveal();
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
+  useEffect(() => {
+    const listener = (e: KeyboardEvent) => onKeyRef.current(e);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
 
   if (!leftItem || !current) return null;
   shown.current.length = indices.length;
   if (placed.current.id !== current.id) placed.current = { id: current.id, at: performance.now() };
 
   const relay = (from: number) => (n: Nudge) => {
-    if (compare && link) panes.forEach((p, i) => i !== from && i < indices.length && p.current?.nudge(n));
+    if (compare && (link || curtainOn)) panes.forEach((p, i) => i !== from && i < indices.length && p.current?.nudge(n));
   };
   const sdk = !!info?.nikon_sdk;
   const paneProps = {
@@ -1210,6 +1265,7 @@ export function Viewer() {
     showAf: settings.focusPoints,
     showLevel: settings.level,
     clip: settings.clipping,
+    ev,
     guides,
     flip,
     crop,
@@ -1239,9 +1295,12 @@ export function Viewer() {
   const closePicker = () => setPicking(null);
   const { cols, rows } = paneGrid(indices.length, stageSize.w, stageSize.h);
   /** The chrome only covers the panes along the top and bottom edges. */
-  const rowOf = (i: number) => Math.floor(i / cols);
-  const barTop = (i: number) => (rowOf(i) === 0 ? insets.top : 0);
-  const insetsOf = (i: number) => ({ top: barTop(i) + (compare ? SLOT_BAR : 0), bottom: rowOf(i) === rows - 1 ? insets.bottom : 0 });
+  const rowOf = (i: number) => (curtainOn ? 0 : Math.floor(i / cols));
+  const barTop = (i: number) => (curtainOn || rowOf(i) === 0 ? insets.top : 0);
+  const insetsOf = (i: number) => ({
+    top: barTop(i) + (compare ? SLOT_BAR : 0),
+    bottom: curtainOn || rowOf(i) === rows - 1 ? insets.bottom : 0,
+  });
   const marks: Record<string, number[]> = {};
   if (compare) slotItems.forEach((it, i) => it && (marks[it.id] ??= []).push(i + 1));
   const reportStatus = (i: number) => (s: PaneStatus) =>
@@ -1314,16 +1373,24 @@ export function Viewer() {
   return (
     <div className={`viewer ${immersive ? "immersive" : ""} ${slideshow ? "slideshow" : ""} ${compare ? "comparing" : ""} ${docked ? "with-info" : ""}`}>
       <div className="viewer-main">
-        <div className={`stage panes-${indices.length}`} ref={stage} style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }}>
+        <div
+          className={`stage ${curtainOn ? "curtain" : `panes-${indices.length}`}`}
+          ref={stage}
+          style={curtainOn ? undefined : { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }}
+        >
           {slotItems.map(
             (item, i) =>
               item && (
-                <div className="slot" key={i}>
+                <div
+                  className={`slot ${curtainOn ? (i === 0 ? "curtain-left" : "curtain-right") : ""}`}
+                  style={curtainOn && i === 0 ? { clipPath: `inset(0 ${100 - split}% 0 0)` } : undefined}
+                  key={i}
+                >
                   <Pane
                     ref={panes[i]}
                     item={item}
                     meta={metas[item.id] ?? null}
-                    active={active === i}
+                    active={!curtainOn && active === i}
                     dimmed={flagOf(flags, item) === -1}
                     look={lookOf(looks, item)}
                     frame={crop ? null : cropOf(crops, item)}
@@ -1342,7 +1409,7 @@ export function Viewer() {
                       pump.current();
                     }}
                   />
-                  {compare && !immersive && (
+                  {compare && !curtainOn && !immersive && (
                     <SlotBar
                       number={i + 1}
                       item={item}
@@ -1356,7 +1423,7 @@ export function Viewer() {
                       onPick={() => setPicking(picking === i ? null : i)}
                     />
                   )}
-                  {compare && picking === i && (
+                  {compare && !curtainOn && picking === i && (
                     <ComparePicker
                       items={viewer.ids.map((id) => byId.get(id)!).filter(Boolean)}
                       current={item.id}
@@ -1373,6 +1440,63 @@ export function Viewer() {
                   )}
                 </div>
               ),
+          )}
+          {curtainOn && (
+            <>
+              <div
+                className={`curtain-divider ${draggingSplit ? "dragging" : ""}`}
+                style={{ left: `${split}%` }}
+                role="slider"
+                aria-label={t.compareCurtain}
+                aria-valuemin={2}
+                aria-valuemax={98}
+                aria-valuenow={Math.round(split)}
+                {...tipProps(t.curtainDragHint)}
+                onPointerDown={startSplitDrag}
+                onDoubleClick={() => setSplit(50)}
+              >
+                <div className="curtain-handle">
+                  <Icon name="back" size={12} />
+                  <Icon name="forward" size={12} />
+                </div>
+              </div>
+              {!immersive &&
+                slotItems.map(
+                  (item, i) =>
+                    item && (
+                      <SlotBar
+                        key={`cbar-${i}`}
+                        number={i + 1}
+                        item={item}
+                        index={indices[i]}
+                        total={viewer.ids.length}
+                        active={active === i}
+                        picking={picking === i}
+                        top={insets.top}
+                        align={i === 0 ? "left" : "right"}
+                        onActivate={() => setActive(i)}
+                        onStep={(d) => setSlot(i, indices[i] + d)}
+                        onPick={() => setPicking(picking === i ? null : i)}
+                      />
+                    ),
+                )}
+              {picking !== null && slotItems[picking] && (
+                <ComparePicker
+                  items={viewer.ids.map((id) => byId.get(id)!).filter(Boolean)}
+                  current={slotItems[picking]!.id}
+                  marks={marks}
+                  top={insets.top}
+                  bottom={insets.bottom}
+                  align={picking === 0 ? "left" : "right"}
+                  onChoose={(id) => {
+                    setSlot(picking, viewer.ids.indexOf(id));
+                    setActive(picking);
+                    setPicking(null);
+                  }}
+                  onClose={closePicker}
+                />
+              )}
+            </>
           )}
         </div>
 
@@ -1393,45 +1517,68 @@ export function Viewer() {
         )}
 
         <div className="dock" ref={dock}>
-          {showStrip && stack && (
+          {((showStrip && stack) || showFilmstrip || (showEv && !crop && !live)) && (
             <div className="stack-strip-holder" ref={strip}>
-              {live ? (
-                <LiveEditor
-                  frames={liveSource}
-                  draft={live}
-                  step={liveStep}
-                  turn={liveTurn}
-                  playing={playing}
-                  ready={liveReady}
-                  saving={saving}
-                  heif={settings.liveHeif}
-                  onHeif={(liveHeif) => useStore.getState().setSettings({ liveHeif })}
-                  onChange={changeLive}
-                  onPeek={peek}
-                  onPlay={() => setPlaying((v) => !v)}
-                  onCancel={endLive}
-                  onSave={saveLive}
-                />
-              ) : (
-                <StackStrip
-                  kind={stack.kind}
-                  frames={stackFrames}
+              {showEv && !crop && !live && (
+                <div className="ev-bar glass" {...tipProps(t.exposureHint)}>
+                  <Icon name="exposure" size={15} />
+                  <span>{t.exposurePreview}</span>
+                  <NumberSlider
+                    label={t.exposurePreview}
+                    min={-2}
+                    max={2}
+                    step={0.1}
+                    digits={1}
+                    unit=" EV"
+                    value={ev}
+                    onChange={(v) => setEv(Math.round(v * 10) / 10)}
+                    onDoubleClick={() => setEv(0)}
+                  />
+                  {ev !== 0 && (
+                    <button className="button" onClick={() => setEv(0)}>
+                      {t.exposureReset}
+                    </button>
+                  )}
+                  <IconButton icon="x" size={14} label={t.cancel} onClick={() => setShowEv(false)} />
+                </div>
+              )}
+              {showStrip && stack && (
+                live ? (
+                  <LiveEditor
+                    frames={liveSource}
+                    draft={live}
+                    step={liveStep}
+                    turn={liveTurn}
+                    playing={playing}
+                    ready={liveReady}
+                    saving={saving}
+                    heif={settings.liveHeif}
+                    onHeif={(liveHeif) => useStore.getState().setSettings({ liveHeif })}
+                    onChange={changeLive}
+                    onPeek={peek}
+                    onPlay={() => setPlaying((v) => !v)}
+                    onCancel={endLive}
+                    onSave={saveLive}
+                  />
+                ) : (
+                  <StackStrip
+                    kind={stack.kind}
+                    frames={stackFrames}
+                    current={current.id}
+                    marks={compare ? marks : undefined}
+                    onChoose={(id) => show(viewer.ids.indexOf(id))}
+                    onLivePhoto={stack.kind === "burst" && liveSource.length >= MIN_LIVE_FRAMES && info?.live_photo && !mobile ? startLive : undefined}
+                  />
+                )
+              )}
+              {showFilmstrip && (
+                <Filmstrip
+                  items={filmstripItems}
                   current={current.id}
                   marks={compare ? marks : undefined}
-                  onChoose={(id) => show(viewer.ids.indexOf(id))}
-                  onLivePhoto={stack.kind === "burst" && liveSource.length >= MIN_LIVE_FRAMES && info?.live_photo && !mobile ? startLive : undefined}
+                  onChoose={(idx) => setSlot(active, idx)}
                 />
               )}
-            </div>
-          )}
-          {showFilmstrip && (
-            <div className="stack-strip-holder" ref={strip}>
-              <Filmstrip
-                items={filmstripItems}
-                current={current.id}
-                marks={compare ? marks : undefined}
-                onChoose={(idx) => setSlot(active, idx)}
-              />
             </div>
           )}
           {crop && (
@@ -1511,11 +1658,24 @@ export function Viewer() {
               }
               keys={[keys.lookPrev, keys.lookNext]}
             />
+            <button
+              className={`icon-button ${showEv || ev !== 0 ? "on" : ""} ${ev !== 0 ? "dock-ev-pill" : ""}`}
+              aria-label={t.exposurePreview}
+              aria-pressed={showEv || ev !== 0}
+              {...tipProps(t.exposureHint)}
+              onClick={() => setShowEv((v) => !v)}
+            >
+              <Icon name="exposure" size={18} />
+              {!mobile && ev !== 0 && <span className="dock-pill-label">{`${ev > 0 ? "+" : ""}${ev.toFixed(1)} EV`}</span>}
+            </button>
             <Menu label={t.crop} up className={cropRatio || savedCrop ? "on" : ""} items={cropItems} button={<Icon name="crop" />} keys={[keys.crop]} />
             <IconButton icon="rotate" label={t.actions.rotateRight} onClick={() => rotate(1)} keys={[keys.rotateRight]} />
             <i className="dock-sep" />
             <IconButton icon="compare" label={t.compare} active={compare} onClick={toggleCompare} keys={[keys.compare]} />
-            {compare && <IconButton icon="link" label={t.link} active={link} onClick={() => setLink(!link)} keys={[keys.link]} />}
+            {compare && indices.length === 2 && (
+              <IconButton icon="curtain" label={curtainOn ? t.compareSideBySide : t.compareCurtain} active={curtainOn} onClick={toggleCurtain} />
+            )}
+            {compare && !curtainOn && <IconButton icon="link" label={t.link} active={link} onClick={() => setLink(!link)} keys={[keys.link]} />}
             {compare && (
               <div className="segmented pane-count" role="group" aria-label={t.actions.panes}>
                 {[2, 3, 4].map((n) => (

@@ -24,8 +24,20 @@ import { DEFAULT_KEYS, OLD_DEFAULT_KEYS, resolveKeys, type Action } from "./shor
 import { quarter, turnRect } from "./turn";
 
 export type FlagFilter = "all" | "picked" | "unflagged" | "rejected";
+/** Focal length bands (in mm) for EXIF sidebar filtering. */
+export type FocalBand = "wide" | "standard" | "midtele" | "tele";
+/** File type filter in the library sidebar. */
+export type TypeFilter = "all" | "raw" | "jpg" | "live";
 /** The star filter that shows only the photos no star was given. */
 export const UNRATED = -1;
+
+export function focalBandOf(mm: number | undefined): FocalBand | null {
+  if (!mm || !Number.isFinite(mm) || mm <= 0) return null;
+  if (mm < 35) return "wide";
+  if (mm < 70) return "standard";
+  if (mm < 135) return "midtele";
+  return "tele";
+}
 /** "custom": the order the photos were dragged into in the grid (`State.order`). */
 export type SortBy = "name" | "time" | "rating" | "size" | "custom";
 export type SheetName = "export" | "rename" | "findraw" | "transfer" | "settings" | "help" | "keys" | "update" | "changelog" | "delete" | "photos";
@@ -112,6 +124,8 @@ export type Settings = {
   /** Keep flags, tags, looks, crops and turns in a `.sift.json` beside the photos too, so another computer
    * opening the same folder finds them (`results.rs`). */
   folderResults: boolean;
+  /** Sync picks/rejects to `xmp:Label` and tags to `dc:subject` (RAW always writes `.xmp` sidecar). */
+  xmpSync: boolean;
   /** Look for a newer release at launch and every few hours, and download it in the background
    * (builds that update themselves). */
   checkUpdates: boolean;
@@ -184,6 +198,7 @@ const defaults: Settings = {
   onboarded: false,
   recents: [],
   folderResults: true,
+  xmpSync: true,
   checkUpdates: true,
   skippedUpdate: null,
   tagNames: [],
@@ -225,6 +240,8 @@ type State = {
   /** Only the photos of this folder inside `folder` are shown ("" is `folder` itself); `null` shows all. */
   subfolder: string | null;
   items: Item[];
+  /** O(1) lookup index kept in lockstep with `items`. */
+  itemById: Map<string, Item>;
   loading: boolean;
   /** While a folder is opened: how many of its photos have been read. */
   reading: { done: number; total: number } | null;
@@ -233,6 +250,12 @@ type State = {
   dates: Record<string, string>;
   /** The HDR photos, and what kind of HDR each is. */
   hdr: Record<string, Hdr>;
+  /** Camera body name per photo id, for EXIF sidebar filtering. */
+  cameras: Record<string, string>;
+  /** Lens model name per photo id, for EXIF sidebar filtering. */
+  lenses: Record<string, string>;
+  /** Focal length (mm) per photo id, for EXIF sidebar filtering. */
+  focals: Record<string, number>;
   /** File name (below a subfolder: its path from the opened folder) -> 1 picked, -1 rejected. Every file of a shot carries the flag. */
   flags: Record<string, number>;
   metas: Record<string, Meta>;
@@ -259,6 +282,11 @@ type State = {
   minStars: number;
   /** Only HDR photos are shown. */
   hdrOnly: boolean;
+  /** EXIF quick filters in the library sidebar. */
+  cameraFilter: string | null;
+  lensFilter: string | null;
+  focalFilter: FocalBand | null;
+  typeFilter: TypeFilter;
   /** Instant filename/subfolder search filter in the library grid. */
   query: string;
   /** Bursts and pixel-shift series of the folder, known once every file has been read. */
@@ -297,6 +325,10 @@ type State = {
   setFilter: (filter: FlagFilter) => void;
   setMinStars: (n: number) => void;
   setHdrOnly: (on: boolean) => void;
+  setCameraFilter: (camera: string | null) => void;
+  setLensFilter: (lens: string | null) => void;
+  setFocalFilter: (focal: FocalBand | null) => void;
+  setTypeFilter: (type: TypeFilter) => void;
   setQuery: (query: string) => void;
   /** Resets every active grid filter at once. */
   clearFilters: () => void;
@@ -448,6 +480,13 @@ export type Entry = {
 type Shown = Pick<State, "items" | "filter" | "minStars" | "hdr" | "hdrOnly" | "flags" | "ratings" | "dates" | "stacks" | "stackOf" | "expanded" | "tagged" | "tagFilter" | "order"> & {
   subfolder?: string | null;
   query?: string;
+  cameras?: Record<string, string>;
+  lenses?: Record<string, string>;
+  focals?: Record<string, number>;
+  cameraFilter?: string | null;
+  lensFilter?: string | null;
+  focalFilter?: FocalBand | null;
+  typeFilter?: TypeFilter;
   settings: Pick<Settings, "sortBy" | "sortDesc" | "stacks">;
 };
 
@@ -472,6 +511,12 @@ export function visibleEntries(s: Shown): Entry[] {
     if (s.filter === "unflagged" && flag !== 0) return false;
     if (s.tagFilter.length && !tagsOf(s.tagged, it).some((id) => s.tagFilter.includes(id))) return false;
     if (s.hdrOnly && !s.hdr[it.id]) return false;
+    if (s.typeFilter === "raw" && !it.raw) return false;
+    if (s.typeFilter === "jpg" && it.raw) return false;
+    if (s.typeFilter === "live" && !it.live) return false;
+    if (s.cameraFilter && s.cameras?.[it.id] !== s.cameraFilter) return false;
+    if (s.lensFilter && s.lenses?.[it.id] !== s.lensFilter) return false;
+    if (s.focalFilter && focalBandOf(s.focals?.[it.id]) !== s.focalFilter) return false;
     const stars = s.ratings[it.id] || 0;
     return s.minStars === UNRATED ? stars === 0 : stars >= s.minStars;
   });
@@ -536,7 +581,7 @@ function rankOf(order: string[]): (it: Item) => number {
 
 /** Every photo of the folder in the order shown, whatever the filters hide and with stacks open. */
 function allInOrder(s: State): Item[] {
-  return visibleItems({ ...s, filter: "all", minStars: 0, hdrOnly: false, tagFilter: [], subfolder: null, query: "", settings: { ...s.settings, stacks: false } });
+  return visibleItems({ ...s, filter: "all", minStars: 0, hdrOnly: false, tagFilter: [], subfolder: null, query: "", cameraFilter: null, lensFilter: null, focalFilter: null, typeFilter: "all", settings: { ...s.settings, stacks: false } });
 }
 
 /** Every photo that passes the filters, in grid order; the frames of a stack stay together. Scans arrive sorted by name. */
@@ -593,19 +638,56 @@ let nextWatch = 0;
 let watching = false;
 /** Refreshes run one after the other: the second finds what the first has already picked up. */
 let refreshing: Promise<void> = Promise.resolve();
-/** Stars are written one after the other, in the order they were given, so the files keep the last.
- * A write can take a moment: it waits for a file that is open elsewhere. */
-let ratingWrites: Promise<unknown> = Promise.resolve();
+/** XMP metadata writes (ratings, pick/reject labels, tag subjects) are serialized in one queue
+ * so concurrent actions on the same photo never race on the file or its `.xmp` sidecar. */
+let metadataWrites: Promise<unknown> = Promise.resolve();
+/** Photos whose flag or tags were explicitly edited in the current session, so background brief
+ * refreshes do not re-import stale values from disk before XMP writes finish. */
+const flagTouched = new Set<string>();
+const tagTouched = new Set<string>();
+const indexOf = (items: Item[]): Map<string, Item> => new Map(items.map((it) => [it.id, it]));
 /** A file changed this recently may not be whole yet. A share's clock can run ahead, hence both ways. */
 const unsettled = (items: Item[]) => items.some((it) => Math.abs(Date.now() - it.mtime) < UNSETTLED_MS);
 
 export const useStore = create<State>((set, get) => {
   /** The photo being looked at, by the name its flags are kept under, which survives re-scans. */
   const position = (): string | null => {
-    const { viewer, cursor, items } = get();
+    const { viewer, cursor, itemById } = get();
     const id = viewer ? viewer.ids[viewer.index] : cursor;
-    const item = items.find((it) => it.id === id);
+    const item = id ? itemById.get(id) : undefined;
     return item ? shotKey(item.dir, item.id) : null;
+  };
+
+  /** Writes pick/reject to `xmp:Label` on the serialized metadata queue when XMP sync is enabled. */
+  const syncFlagXmp = (ids: string[], value: number) => {
+    if (!get().settings.xmpSync) return;
+    const { itemById } = get();
+    const pathsList = ids.map((id) => itemById.get(id)?.paths).filter((p): p is string[] => !!p?.length);
+    if (!pathsList.length) return;
+    metadataWrites = metadataWrites
+      .then(async () => {
+        for (const paths of pathsList) await api.syncXmpFlag(paths, value).catch(() => {});
+      })
+      .catch(() => {});
+  };
+
+  /** Writes current tag names to `dc:subject` on the serialized metadata queue when XMP sync is enabled. */
+  const syncTagsXmp = (ids: string[]) => {
+    if (!get().settings.xmpSync || !ids.length) return;
+    metadataWrites = metadataWrites
+      .then(async () => {
+        const { itemById, tags, tagged } = get();
+        const byTagId = new Map(tags.map((t) => [t.id, t.name]));
+        for (const id of ids) {
+          const item = itemById.get(id);
+          if (!item) continue;
+          const names = tagsOf(tagged, item)
+            .map((tid) => byTagId.get(tid))
+            .filter((n): n is string => !!n);
+          await api.syncXmpTags(item.paths, names).catch(() => {});
+        }
+      })
+      .catch(() => {});
   };
 
   /** The folders the photos are in, when results are kept beside them; on phones the library is the app's own. */
@@ -720,16 +802,38 @@ export const useStore = create<State>((set, get) => {
       part.forEach((k, j) => (values[k] = got[j]));
       onBatch?.(i + part.length, unread.length);
     }
-    return () => {
-      const ratings = { ...get().ratings };
-      const dates = { ...get().dates };
-      const hdr = { ...get().hdr };
+    return (seed?: { flags: Record<string, number>; tags: Tag[]; tagged: Record<string, string[]> }): Partial<State> | null => {
+      const cur = get();
+      const ratings = { ...cur.ratings };
+      const dates = { ...cur.dates };
+      const hdr = { ...cur.hdr };
+      const cameras = { ...cur.cameras };
+      const lenses = { ...cur.lenses };
+      const focals = { ...cur.focals };
+      const flags = { ...(seed?.flags ?? cur.flags) };
+      let tags = [...(seed?.tags ?? cur.tags)];
+      const tagged = { ...(seed?.tagged ?? cur.tagged) };
       let changed = false;
+      let flagsChanged = false;
+      let tagsChanged = false;
+      let taggedChanged = false;
       const put = <T>(map: Record<string, T>, id: string, value: T | undefined) => {
         if (map[id] === value) return;
         changed = true;
         if (value === undefined) delete map[id];
         else map[id] = value;
+      };
+      const ensureTag = (rawName: string): string | null => {
+        const clean = tagName(rawName);
+        if (!clean) return null;
+        const existing = tags.find((t) => sameName(t.name, clean));
+        if (existing) return existing.id;
+        const number = tags.reduce((max, t) => Math.max(max, Number(t.id.slice(1)) || 0), 0) + 1;
+        const free = TAG_COLORS.findIndex((_, i) => !tags.some((t) => t.color === i));
+        const tag: Tag = { id: `t${number}`, name: clean, color: free >= 0 ? free : tags.length % TAG_COLORS.length };
+        tags = [...tags, tag];
+        tagsChanged = true;
+        return tag.id;
       };
       items.forEach((it, k) => {
         const value = values[k];
@@ -741,8 +845,39 @@ export const useStore = create<State>((set, get) => {
         }
         if (value.date) put(dates, it.id, value.date);
         put(hdr, it.id, value.hdr ?? undefined);
+        put(cameras, it.id, value.camera ?? undefined);
+        put(lenses, it.id, value.lens ?? undefined);
+        put(focals, it.id, value.focal ?? undefined);
+        // Import standard XMP `xmp:Label` when bidirectional sync is on and photo has no flag yet in Sift.
+        if (cur.settings.xmpSync && value.flag && !flagTouched.has(it.id) && flagOf(flags, it) === 0) {
+          for (const p of it.paths) flags[shotKey(it.dir, p)] = value.flag;
+          flagsChanged = true;
+        }
+        // Import standard XMP `dc:subject` keywords into session tags when bidirectional sync is on.
+        if (cur.settings.xmpSync && value.subjects?.length && !tagTouched.has(it.id)) {
+          const existingIds = tagsOf(tagged, it);
+          const merged = [...existingIds];
+          let addedAny = false;
+          for (const subj of value.subjects) {
+            const tid = ensureTag(subj);
+            if (tid && !merged.includes(tid)) {
+              merged.push(tid);
+              addedAny = true;
+            }
+          }
+          if (addedAny) {
+            for (const p of it.paths) tagged[shotKey(it.dir, p)] = merged;
+            taggedChanged = true;
+          }
+        }
       });
-      return changed ? { ratings, dates, hdr } : null;
+      if (!changed && !flagsChanged && !tagsChanged && !taggedChanged) return null;
+      return {
+        ...(changed ? { ratings, dates, hdr, cameras, lenses, focals } : {}),
+        ...(flagsChanged ? { flags } : {}),
+        ...(tagsChanged ? { tags } : {}),
+        ...(taggedChanged ? { tagged } : {}),
+      };
     };
   };
 
@@ -775,11 +910,12 @@ export const useStore = create<State>((set, get) => {
 
   /** Reads ratings, capture times and stacks of a folder that has just been listed, and resolves to what to set
    * then, all in one go. Every file has been read by the time the stacks are asked for, so they cost no second pass. */
+  type XmpSeed = { flags: Record<string, number>; tags: Tag[]; tagged: Record<string, string[]> };
   const layoutOf = async (path: string, items: Item[], known: (Brief | null)[], onBatch?: (done: number, total: number) => void) => {
     const briefs = await briefsOf(path, items, { known, onBatch });
     if (!briefs) return null;
     const stacks = await stacksOf(path, items);
-    return stacks && (() => ({ ...briefs(), ...stacks }));
+    return stacks && ((seed?: XmpSeed) => ({ ...briefs(seed), ...stacks }));
   };
 
   /** Reads how the photos of a folder just listed are laid out and calls `show` with it, so the grid is laid out
@@ -789,7 +925,7 @@ export const useStore = create<State>((set, get) => {
   const present = (
     path: string,
     items: Item[],
-    show: (layout?: Partial<State>) => void,
+    show: (layout?: (seed?: XmpSeed) => Partial<State>) => void,
     onBatch?: (done: number, total: number) => void,
     patience = LAYOUT_PATIENCE_MS,
   ) => {
@@ -812,12 +948,12 @@ export const useStore = create<State>((set, get) => {
       if (!layout) return;
       if (!shown) {
         shown = true;
-        show(layout());
+        show(layout);
       } else {
         set(layout());
         settle();
       }
-      // Stars may have been given elsewhere without the file showing it.
+      // Stars and XMP sidecars may have been edited elsewhere without changing the image mtime.
       const kept = items.filter((_, k) => known[k]);
       if (kept.length) void readBriefs(path, kept).catch(() => {});
     })().finally(() => {
@@ -850,7 +986,7 @@ export const useStore = create<State>((set, get) => {
       const i = order.indexOf(id);
       return now.has(id) ? id : (order.slice(i + 1).find((x) => now.has(x)) ?? order.slice(0, Math.max(i, 0)).reverse().find((x) => now.has(x)) ?? null);
     };
-    const { viewer, selection, cursor, ratings, dates, hdr, metas } = get();
+    const { viewer, selection, cursor, ratings, dates, hdr, cameras, lenses, focals, metas } = get();
     const order = visibleEntries(get()).map((e) => e.id);
     const at = cursor && heir(cursor, order);
     const kept = selection.filter((id) => now.has(id));
@@ -863,7 +999,21 @@ export const useStore = create<State>((set, get) => {
     }
     const subfolder = get().subfolder;
     const narrowed = subfolder != null && items.some((it) => it.dir === subfolder) ? subfolder : null;
-    set({ items, subfolder: narrowed, ratings: fresh(ratings), dates: fresh(dates), hdr: fresh(hdr), metas: fresh(metas), viewer: shown, selection: kept.length ? kept : at ? [at] : [], cursor: at });
+    set({
+      items,
+      itemById: indexOf(items),
+      subfolder: narrowed,
+      ratings: fresh(ratings),
+      dates: fresh(dates),
+      hdr: fresh(hdr),
+      cameras: fresh(cameras),
+      lenses: fresh(lenses),
+      focals: fresh(focals),
+      metas: fresh(metas),
+      viewer: shown,
+      selection: kept.length ? kept : at ? [at] : [],
+      cursor: at,
+    });
     return { added, removed, changed, lost: !!viewer && !now.has(viewer.ids[viewer.index]) };
   };
 
@@ -949,6 +1099,7 @@ export const useStore = create<State>((set, get) => {
     const rekey = <T,>(rec: Record<string, T>, names: Map<string, string>) => Object.fromEntries(Object.entries(rec).map(([k, v]) => [names.get(k) ?? k, v]));
     set({
       items,
+      itemById: indexOf(items),
       flags: rekey(s.flags, keys),
       looks: rekey(s.looks, keys),
       crops: rekey(s.crops, keys),
@@ -958,6 +1109,9 @@ export const useStore = create<State>((set, get) => {
       ratings: rekey(s.ratings, to),
       dates: rekey(s.dates, to),
       hdr: rekey(s.hdr, to),
+      cameras: rekey(s.cameras, to),
+      lenses: rekey(s.lenses, to),
+      focals: rekey(s.focals, to),
       metas: rekey(s.metas, to),
       stacks: s.stacks.map((st) => ({ ...st, ids: st.ids.map(p), ...(st.copies ? { copies: Object.fromEntries(Object.entries(st.copies).map(([a, b]) => [p(a), p(b)])) } : {}) })),
       stackOf: rekey(s.stackOf, to),
@@ -980,7 +1134,8 @@ export const useStore = create<State>((set, get) => {
     // A RAW opened from outside is shown as the pair it belongs to; Windows and macOS do not mind the case of a name.
     const item = items.find((it) => it.paths.includes(file)) ?? items.find((it) => it.paths.some((p) => p.toLowerCase() === lower));
     if (!item) return false;
-    if (!visibleItems(get()).some((it) => it.id === item.id)) set({ filter: "all", minStars: 0, hdrOnly: false, tagFilter: [], subfolder: null, query: "" });
+    if (!visibleItems(get()).some((it) => it.id === item.id))
+      set({ filter: "all", minStars: 0, hdrOnly: false, cameraFilter: null, lensFilter: null, focalFilter: null, typeFilter: "all", tagFilter: [], subfolder: null, query: "" });
     const cell = cellOf(item.id);
     set({ selection: [cell], cursor: cell });
     get().openViewer(item.id);
@@ -1003,11 +1158,15 @@ export const useStore = create<State>((set, get) => {
     deep: false,
     subfolder: null,
     items: [],
+    itemById: new Map(),
     loading: false,
     reading: null,
     ratings: {},
     dates: {},
     hdr: {},
+    cameras: {},
+    lenses: {},
+    focals: {},
     flags: {},
     metas: {},
     looks: {},
@@ -1021,6 +1180,10 @@ export const useStore = create<State>((set, get) => {
     filter: "all",
     minStars: 0,
     hdrOnly: false,
+    cameraFilter: null,
+    lensFilter: null,
+    focalFilter: null,
+    typeFilter: "all",
     query: "",
     stacks: [],
     stackOf: {},
@@ -1091,7 +1254,44 @@ export const useStore = create<State>((set, get) => {
         return;
       }
       saveNow();
-      set({ loading: true, reading: null, folder: path, deep: false, subfolder: null, query: "", items: [], ratings: {}, dates: {}, hdr: {}, flags: {}, looks: {}, crops: {}, turns: {}, tags: [], tagged: {}, order: [], renamed: null, tagFilter: [], metas: {}, stacks: [], stackOf: {}, expanded: [], selection: [], cursor: null, viewer: null });
+      flagTouched.clear();
+      tagTouched.clear();
+      set({
+        loading: true,
+        reading: null,
+        folder: path,
+        deep: false,
+        subfolder: null,
+        query: "",
+        items: [],
+        itemById: new Map(),
+        ratings: {},
+        dates: {},
+        hdr: {},
+        cameras: {},
+        lenses: {},
+        focals: {},
+        flags: {},
+        looks: {},
+        crops: {},
+        turns: {},
+        tags: [],
+        tagged: {},
+        order: [],
+        renamed: null,
+        tagFilter: [],
+        cameraFilter: null,
+        lensFilter: null,
+        focalFilter: null,
+        typeFilter: "all",
+        metas: {},
+        stacks: [],
+        stackOf: {},
+        expanded: [],
+        selection: [],
+        cursor: null,
+        viewer: null,
+      });
       try {
         const [{ items, deep, found }, stored] = await Promise.all([scanFolder(path), api.loadSession(path)]);
         if (get().folder !== path) return;
@@ -1116,19 +1316,24 @@ export const useStore = create<State>((set, get) => {
         const subfolder = saved?.subfolder != null && items.some((it) => it.dir === saved.subfolder) ? saved.subfolder : null;
         const tags = saved?.tags ?? [];
         /** Shows the folder, with what it is sorted and stacked by when that has been read. */
-        const show = (layout?: Partial<State>) => {
+        const show = (layout?: (seed?: XmpSeed) => Partial<State>) => {
+          const baseFlags = saved?.flags ?? {};
+          const baseTagged = saved?.tagged ?? {};
+          const patch = layout ? layout({ flags: baseFlags, tags, tagged: baseTagged }) : undefined;
+          const mergedTags = patch?.tags ?? tags;
           set({
             items,
+            itemById: indexOf(items),
             deep,
             subfolder,
-            flags: saved?.flags ?? {},
+            flags: baseFlags,
             looks: saved?.looks ?? {},
             crops: saved?.crops ?? {},
             turns: saved?.turns ?? {},
             tags,
-            tagged: saved?.tagged ?? {},
+            tagged: baseTagged,
             order: saved?.order ?? [],
-            tagFilter: (saved?.tagFilter ?? []).filter((id) => tags.some((tag) => tag.id === id)),
+            tagFilter: (saved?.tagFilter ?? []).filter((id) => mergedTags.some((tag) => tag.id === id)),
             loading: false,
             reading: null,
             filter: (saved?.filter as FlagFilter) ?? "all",
@@ -1136,7 +1341,7 @@ export const useStore = create<State>((set, get) => {
             hdrOnly: saved?.hdrOnly ?? false,
             selection: at ? [at.id] : [],
             cursor: at?.id ?? null,
-            ...layout,
+            ...patch,
           });
           const opened = !!file && showFile(file);
           if (!opened && at && saved?.viewer) get().openViewer(at.id);
@@ -1180,8 +1385,32 @@ export const useStore = create<State>((set, get) => {
 
     closeFolder: () => {
       saveNow();
+      flagTouched.clear();
+      tagTouched.clear();
       api.clearLastSession().catch(() => {});
-      set({ folder: null, loading: false, reading: null, deep: false, subfolder: null, items: [], stacks: [], stackOf: {}, expanded: [], viewer: null, selection: [], cursor: null, renamed: null });
+      set({
+        folder: null,
+        loading: false,
+        reading: null,
+        deep: false,
+        subfolder: null,
+        items: [],
+        itemById: new Map(),
+        cameras: {},
+        lenses: {},
+        focals: {},
+        cameraFilter: null,
+        lensFilter: null,
+        focalFilter: null,
+        typeFilter: "all",
+        stacks: [],
+        stackOf: {},
+        expanded: [],
+        viewer: null,
+        selection: [],
+        cursor: null,
+        renamed: null,
+      });
     },
 
     reload: async () => {
@@ -1194,7 +1423,24 @@ export const useStore = create<State>((set, get) => {
       const subfolder = deep ? get().subfolder : null;
       // The photos shown until then stay, so the grid changes once.
       await present(folder, items, (layout) => {
-        set({ items, deep, subfolder, metas: {}, dates: {}, hdr: {}, stacks: [], stackOf: {}, viewer: null, selection: keep ? [keep.id] : [], cursor: keep?.id ?? null, ...layout });
+        set({
+          items,
+          itemById: indexOf(items),
+          deep,
+          subfolder,
+          metas: {},
+          dates: {},
+          hdr: {},
+          cameras: {},
+          lenses: {},
+          focals: {},
+          stacks: [],
+          stackOf: {},
+          viewer: null,
+          selection: keep ? [keep.id] : [],
+          cursor: keep?.id ?? null,
+          ...(layout ? layout() : undefined),
+        });
         if (layout) settle();
       });
     },
@@ -1224,11 +1470,36 @@ export const useStore = create<State>((set, get) => {
       set({ hdrOnly, selection: [], cursor: null });
       save();
     },
+    setCameraFilter: (cameraFilter) => {
+      set({ cameraFilter, selection: [], cursor: null });
+    },
+    setLensFilter: (lensFilter) => {
+      set({ lensFilter, selection: [], cursor: null });
+    },
+    setFocalFilter: (focalFilter) => {
+      set({ focalFilter, selection: [], cursor: null });
+    },
+    setTypeFilter: (typeFilter) => {
+      set({ typeFilter, selection: [], cursor: null });
+    },
     setQuery: (query) => {
       set({ query, selection: [], cursor: null });
     },
     clearFilters: () => {
-      set({ filter: "all", minStars: 0, hdrOnly: false, subfolder: null, tagFilter: [], query: "", selection: [], cursor: null });
+      set({
+        filter: "all",
+        minStars: 0,
+        hdrOnly: false,
+        cameraFilter: null,
+        lensFilter: null,
+        focalFilter: null,
+        typeFilter: "all",
+        subfolder: null,
+        tagFilter: [],
+        query: "",
+        selection: [],
+        cursor: null,
+      });
       const first = visibleEntries(get())[0];
       if (first) set({ selection: [first.id], cursor: first.id });
       save();
@@ -1266,9 +1537,8 @@ export const useStore = create<State>((set, get) => {
       save();
     },
     renamePhotos: async (ids, rule) => {
-      const { folder, items } = get();
-      const byId = new Map(items.map((it) => [it.id, it]));
-      const shots = ids.flatMap((id) => byId.get(id) ?? []);
+      const { folder, itemById } = get();
+      const shots = ids.flatMap((id) => itemById.get(id) ?? []);
       if (!folder || !shots.length) return false;
       let moves: [string, string][];
       try {
@@ -1331,20 +1601,20 @@ export const useStore = create<State>((set, get) => {
     },
 
     rate: async (ids, stars) => {
-      const { items, ratings } = get();
+      const { itemById, ratings } = get();
       const previous = { ...ratings };
       const next = { ...ratings };
       ids.forEach((id) => (next[id] = stars));
       set({ ratings: next });
-      const write = ratingWrites.then(async () => {
+      const write = metadataWrites.then(async () => {
         let sidecar = false;
         for (const id of ids) {
-          const item = items.find((it) => it.id === id);
+          const item = itemById.get(id);
           if (item && (await api.setRating(item.paths, stars)) === "sidecar") sidecar = true;
         }
         return sidecar;
       });
-      ratingWrites = write.catch(() => {});
+      metadataWrites = write.catch(() => {});
       try {
         if ((await write) && stars > 0) get().notify("sidecar");
       } catch (e) {
@@ -1361,10 +1631,11 @@ export const useStore = create<State>((set, get) => {
     },
 
     flag: (ids, value) => {
-      const { items, flags } = get();
+      const { itemById, flags } = get();
       const next = { ...flags };
       for (const id of ids) {
-        const item = items.find((it) => it.id === id);
+        flagTouched.add(id);
+        const item = itemById.get(id);
         for (const p of item?.paths ?? []) {
           if (value === 0) delete next[shotKey(item!.dir, p)];
           else next[shotKey(item!.dir, p)] = value;
@@ -1372,13 +1643,13 @@ export const useStore = create<State>((set, get) => {
       }
       set({ flags: next });
       save();
+      syncFlagXmp(ids, value);
     },
 
     deletePhotos: (ids, ask) => {
-      const { info, items, doomed } = get();
+      const { info, itemById, doomed } = get();
       if (doomed?.busy) return;
-      const known = new Set(items.map((it) => it.id));
-      ids = ids.filter((id) => known.has(id));
+      ids = ids.filter((id) => itemById.has(id));
       if (!ids.length) return get().notify("selectFirst");
       const forGood = !info?.trash;
       if (!forGood && !(ask ?? ids.length > 1)) return void erase(ids, false);
@@ -1422,11 +1693,14 @@ export const useStore = create<State>((set, get) => {
 
     renameTag: (id, name) => {
       const clean = tagName(name);
-      const { tags } = get();
+      const { tags, items, tagged } = get();
       if (!clean || tags.some((tag) => tag.id !== id && sameName(tag.name, clean))) return false;
+      const affected = items.filter((it) => tagsOf(tagged, it).includes(id)).map((it) => it.id);
+      affected.forEach((itemId) => tagTouched.add(itemId));
       set({ tags: tags.map((tag) => (tag.id === id ? { ...tag, name: clean } : tag)) });
       remember(clean);
       save();
+      syncTagsXmp(affected);
       return true;
     },
 
@@ -1436,7 +1710,9 @@ export const useStore = create<State>((set, get) => {
     },
 
     removeTag: (id) => {
-      const { tags, tagged, tagFilter } = get();
+      const { tags, tagged, tagFilter, items } = get();
+      const affected = items.filter((it) => tagsOf(tagged, it).includes(id)).map((it) => it.id);
+      affected.forEach((itemId) => tagTouched.add(itemId));
       const next: Record<string, string[]> = {};
       for (const [key, ids] of Object.entries(tagged)) {
         const kept = ids.filter((t) => t !== id);
@@ -1444,16 +1720,24 @@ export const useStore = create<State>((set, get) => {
       }
       set({ tags: tags.filter((tag) => tag.id !== id), tagged: next, tagFilter: tagFilter.filter((t) => t !== id) });
       save();
+      syncTagsXmp(affected);
     },
 
     tag: (ids, tagId, on) => {
-      const { items, tagged, tags } = get();
-      const wanted = new Set(ids);
-      const targets = items.filter((it) => wanted.has(it.id));
+      const { itemById, tagged, tags } = get();
+      const targets: Item[] = [];
+      const seenIds = new Set<string>();
+      for (const id of ids) {
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        const item = itemById.get(id);
+        if (item) targets.push(item);
+      }
       if (!targets.length || !tags.some((tag) => tag.id === tagId)) return false;
       const add = on ?? !targets.every((it) => tagsOf(tagged, it).includes(tagId));
       const next = { ...tagged };
       for (const item of targets) {
+        tagTouched.add(item.id);
         const now = tagsOf(tagged, item).filter((t) => t !== tagId);
         if (add) now.push(tagId);
         for (const p of item.paths) {
@@ -1463,6 +1747,7 @@ export const useStore = create<State>((set, get) => {
       }
       set({ tagged: next });
       save();
+      syncTagsXmp(targets.map((it) => it.id));
       return add;
     },
 
@@ -1472,10 +1757,10 @@ export const useStore = create<State>((set, get) => {
     },
 
     setLook: (ids, look) => {
-      const { items, looks } = get();
+      const { itemById, looks } = get();
       const next = { ...looks };
       for (const id of ids) {
-        const item = items.find((it) => it.id === id);
+        const item = itemById.get(id);
         for (const p of item?.paths ?? []) {
           if (look) next[shotKey(item!.dir, p)] = look;
           else delete next[shotKey(item!.dir, p)];
@@ -1487,10 +1772,10 @@ export const useStore = create<State>((set, get) => {
     setLibrary: (library) => set({ library }),
 
     setCrop: (ids, crop) => {
-      const { items, crops } = get();
+      const { itemById, crops } = get();
       const next = { ...crops };
       for (const id of ids) {
-        const item = items.find((it) => it.id === id);
+        const item = itemById.get(id);
         for (const p of item?.paths ?? []) {
           if (crop) next[shotKey(item!.dir, p)] = crop;
           else delete next[shotKey(item!.dir, p)];
@@ -1501,11 +1786,14 @@ export const useStore = create<State>((set, get) => {
     },
 
     turn: (ids, by) => {
-      const { items, crops, turns } = get();
+      const { itemById, crops, turns } = get();
       const [nextTurns, nextCrops] = [{ ...turns }, { ...crops }];
-      const wanted = new Set(ids);
-      for (const item of items) {
-        if (!wanted.has(item.id)) continue;
+      const seenIds = new Set<string>();
+      for (const id of ids) {
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        const item = itemById.get(id);
+        if (!item) continue;
         const q = quarter(turnOf(turns, item) + by);
         const crop = cropOf(crops, item);
         // The crop was drawn on the photo as it was turned, and stays on the same part of it.
@@ -1530,7 +1818,7 @@ export const useStore = create<State>((set, get) => {
           .readMeta(id)
           .then(async (meta) => {
             // An edited or re-saved JPEG may have lost its maker notes; the paired RAW still has them.
-            const raw = get().items.find((it) => it.id === id)?.paths.find((p) => p !== id);
+            const raw = get().itemById.get(id)?.paths.find((p) => p !== id);
             if ((!meta.af || !meta.look) && raw) {
               const other = await api.readMeta(raw).catch(() => null);
               meta = { ...meta, af: meta.af ?? other?.af ?? null, look: meta.look ?? other?.look ?? null };

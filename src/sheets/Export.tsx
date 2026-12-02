@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useMemo, useState, type PointerEvent } from "react";
 import { api, isRawPath, type CropBox, type CopyReport, type ExportKind, type FrameOptions, type FrameStyle, type Item, type Output, type Progress, type Rename, type TagFolder } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { cropOf, flagOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries } from "../lib/store";
@@ -46,7 +46,34 @@ export function useScopes(): { scopes: Record<Scope, Item[]>; initial: Scope } {
     const selection = framesOf(cells, s.selection);
     const initial: Scope = selection.length > 1 ? "selection" : picked.length ? "picked" : "shown";
     return { scopes: { picked, selection, shown }, initial };
-  }, [s.items, s.flags, s.selection, s.filter, s.minStars, s.hdrOnly, s.hdr, s.ratings, s.stacks, s.expanded, s.settings.stacks, s.settings.sortBy, s.settings.sortDesc, s.tagged, s.tagFilter, s.order, s.dates]);
+  }, [
+    s.items,
+    s.flags,
+    s.selection,
+    s.filter,
+    s.minStars,
+    s.hdrOnly,
+    s.hdr,
+    s.typeFilter,
+    s.cameraFilter,
+    s.cameras,
+    s.lensFilter,
+    s.lenses,
+    s.focalFilter,
+    s.focals,
+    s.subfolder,
+    s.query,
+    s.ratings,
+    s.stacks,
+    s.expanded,
+    s.settings.stacks,
+    s.settings.sortBy,
+    s.settings.sortDesc,
+    s.tagged,
+    s.tagFilter,
+    s.order,
+    s.dates,
+  ]);
 }
 
 function useProgress(): Progress | null {
@@ -574,33 +601,104 @@ export function FindRawSheet({ onClose }: { onClose: () => void }) {
   );
 }
 
+type TransferScope = Scope | "tag";
+
 export function TransferSheet({ onClose }: { onClose: () => void }) {
   const t = useT();
   const folder = useStore((s) => s.folder)!;
+  const allItems = useStore((s) => s.items);
+  const tags = useStore((s) => s.tags);
+  const tagged = useStore((s) => s.tagged);
+  const activeTagFilter = useStore((s) => s.tagFilter);
   const { scopes, initial } = useScopes();
+
+  const tagCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const it of allItems) for (const tid of tagsOf(tagged, it)) counts.set(tid, (counts.get(tid) ?? 0) + 1);
+    return counts;
+  }, [allItems, tagged]);
+
+  const [scope, setScope] = useState<TransferScope>(initial);
+  const [chosenTags, setChosenTags] = useState<string[]>(() => {
+    if (activeTagFilter.length) return activeTagFilter;
+    const first = tags.find((tag) => (tagCounts.get(tag.id) ?? 0) > 0) ?? tags[0];
+    return first ? [first.id] : [];
+  });
   const [info, setInfo] = useState<Awaited<ReturnType<typeof api.transferStart>> | null>(null);
   const [received, setReceived] = useState(0);
   const [error, setError] = useState("");
-  const files = useRef(scopes[initial].flatMap((it) => (it.live && !it.paths.includes(it.live) ? [...it.paths, it.live] : it.paths)));
+
+  const selectedItems = useMemo(() => {
+    if (scope === "tag") {
+      if (!chosenTags.length) return [];
+      const wanted = new Set(chosenTags);
+      return allItems.filter((it) => tagsOf(tagged, it).some((tid) => wanted.has(tid)));
+    }
+    return scopes[scope];
+  }, [scope, chosenTags, allItems, tagged, scopes]);
+
+  const files = useMemo(
+    () => selectedItems.flatMap((it) => (it.live && !it.paths.includes(it.live) ? [...it.paths, it.live] : it.paths)),
+    [selectedItems],
+  );
+  const filesKey = useMemo(() => files.join("\n"), [files]);
 
   useEffect(() => {
-    let closed = false;
-    api
-      .transferStart(folder, files.current)
-      .then((i) => !closed && setInfo(i))
-      .catch((e) => setError(String(e)));
     const off = listen("transfer-received", () => setReceived((n) => n + 1));
     return () => {
-      closed = true;
       api.transferStop();
       off.then((f) => f());
     };
-  }, [folder]);
+  }, []);
+
+  useEffect(() => {
+    let stale = false;
+    setError("");
+    api
+      .transferStart(folder, files)
+      .then((i) => !stale && setInfo(i))
+      .catch((e) => !stale && setError(String(e)));
+    return () => {
+      stale = true;
+    };
+  }, [folder, filesKey]);
+
+  const scopeOptions = (
+    [
+      ["picked", t.scopePicked(scopes.picked.length)],
+      ["selection", t.scopeSelection(scopes.selection.length)],
+      ["shown", t.scopeShown(scopes.shown.length)],
+      ...(tags.length > 0 ? [["tag", t.scopeByTag]] : []),
+    ] as [TransferScope, string][]
+  )
+    .filter(([id]) => id === "shown" || id === "tag" || scopes[id].length > 0)
+    .map(([value, label]) => ({ value, label }));
+
+  const toggleTag = (id: string) =>
+    setChosenTags((prev) => (prev.includes(id) ? prev.filter((tid) => tid !== id) : [...prev, id]));
 
   return (
     <Sheet title={t.transferTitle} onClose={onClose} footer={<><span className="spacer" /><button className="primary" onClick={onClose}>{t.done}</button></>}>
       <div className="transfer">
         <p className="note lead">{t.transferIntro}</p>
+        <div className="transfer-scope">
+          <Segmented value={scope} options={scopeOptions} onChange={setScope} />
+          {scope === "tag" && tags.length > 0 && (
+            <div className="chips transfer-tags">
+              {tags.map((tag) => {
+                const on = chosenTags.includes(tag.id);
+                return (
+                  <button key={tag.id} className={on ? "on" : ""} aria-pressed={on} onClick={() => toggleTag(tag.id)}>
+                    <TagDot color={tag.color} />
+                    {tag.name}
+                    <i>{tagCounts.get(tag.id) ?? 0}</i>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {scope === "tag" && chosenTags.length === 0 && <p className="note">{t.transferNoTagSelected}</p>}
+        </div>
         {error && <p className="note bad">{error}</p>}
         {info && (
           <>

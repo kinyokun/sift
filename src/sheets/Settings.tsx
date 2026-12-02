@@ -168,6 +168,9 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
                 <Toggle checked={settings.folderResults} onChange={(folderResults) => setSettings({ folderResults })} />
               </Row>
             )}
+            <Row label={t.xmpSync} hint={t.xmpSyncHint}>
+              <Toggle checked={settings.xmpSync} onChange={(xmpSync) => setSettings({ xmpSync })} />
+            </Row>
           </div>
 
           <h4>{t.viewing}</h4>

@@ -6,7 +6,7 @@ import { importLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { actionFor, isTyping, keyOf, ratingOf, tagOf } from "../lib/shortcuts";
 import { useShallow } from "zustand/react/shallow";
-import { flagOf, folderName, framesOf, lookOf, tagsOf, turnOf, UNRATED, useStore, visibleEntries, type Entry, type FlagFilter, type SortBy } from "../lib/store";
+import { flagOf, focalBandOf, folderName, framesOf, lookOf, tagsOf, turnOf, UNRATED, useStore, visibleEntries, type Entry, type FlagFilter, type FocalBand, type SortBy, type TypeFilter } from "../lib/store";
 import { ContextMenu, IconButton, Menu, Segmented, Stars, tipProps, type MenuItem } from "../ui/controls";
 import { Icon } from "../ui/Icon";
 import { useWheelSize } from "../lib/wheelSize";
@@ -279,6 +279,13 @@ export function Library() {
       minStars: st.minStars,
       hdr: st.hdr,
       hdrOnly: st.hdrOnly,
+      cameras: st.cameras,
+      lenses: st.lenses,
+      focals: st.focals,
+      cameraFilter: st.cameraFilter,
+      lensFilter: st.lensFilter,
+      focalFilter: st.focalFilter,
+      typeFilter: st.typeFilter,
       query: st.query,
       stacks: st.stacks,
       stackOf: st.stackOf,
@@ -303,8 +310,34 @@ export function Library() {
   // The cells of the grid; a folded stack is one of them.
   const items: Entry[] = useMemo(
     () => visibleEntries({ ...s, settings: { sortBy: s.sortBy, sortDesc: s.sortDesc, stacks: s.stacking } }),
-    // Capture times only matter when sorting by them, tags when narrowing to some.
-    [s.items, s.subfolder, s.query, s.filter, s.minStars, s.hdrOnly, s.hdrOnly ? s.hdr : null, s.flags, s.ratings, s.sortBy, s.sortDesc, s.sortBy === "time" ? s.dates : null, s.sortBy === "custom" ? s.order : null, s.stacks, s.expanded, s.stacking, s.tagFilter, s.tagFilter.length ? s.tagged : null],
+    // Capture times only matter when sorting by them, tags and EXIF maps when narrowing to them.
+    [
+      s.items,
+      s.subfolder,
+      s.query,
+      s.filter,
+      s.minStars,
+      s.hdrOnly,
+      s.hdrOnly ? s.hdr : null,
+      s.typeFilter,
+      s.cameraFilter,
+      s.cameraFilter ? s.cameras : null,
+      s.lensFilter,
+      s.lensFilter ? s.lenses : null,
+      s.focalFilter,
+      s.focalFilter ? s.focals : null,
+      s.flags,
+      s.ratings,
+      s.sortBy,
+      s.sortDesc,
+      s.sortBy === "time" ? s.dates : null,
+      s.sortBy === "custom" ? s.order : null,
+      s.stacks,
+      s.expanded,
+      s.stacking,
+      s.tagFilter,
+      s.tagFilter.length ? s.tagged : null,
+    ],
   );
   const photoCount = useMemo(() => items.reduce((n, e) => n + e.members.length, 0), [items]);
   /** The photos an action on these cells reaches: every frame of a folded stack. */
@@ -904,6 +937,36 @@ export function Library() {
   ];
 
   const hdrCount = useMemo(() => s.items.filter((it) => (s.subfolder == null || it.dir === s.subfolder) && s.hdr[it.id]).length, [s.items, s.hdr, s.subfolder]);
+  const exifFacets = useMemo(() => {
+    const typeCounts = { all: 0, raw: 0, jpg: 0, live: 0 };
+    const focalCounts: Record<FocalBand, number> = { wide: 0, standard: 0, midtele: 0, tele: 0 };
+    const camMap = new Map<string, number>();
+    const lensMap = new Map<string, number>();
+    for (const it of s.items) {
+      if (s.subfolder != null && it.dir !== s.subfolder) continue;
+      typeCounts.all++;
+      if (it.raw) typeCounts.raw++;
+      else typeCounts.jpg++;
+      if (it.live) typeCounts.live++;
+      const cam = s.cameras[it.id];
+      if (cam) camMap.set(cam, (camMap.get(cam) ?? 0) + 1);
+      const lens = s.lenses[it.id];
+      if (lens) lensMap.set(lens, (lensMap.get(lens) ?? 0) + 1);
+      const band = focalBandOf(s.focals[it.id]);
+      if (band) focalCounts[band]++;
+    }
+    const sortEntries = (m: Map<string, number>) => [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    return {
+      typeCounts,
+      focalCounts,
+      cameras: sortEntries(camMap),
+      lenses: sortEntries(lensMap),
+      hasFocal: focalCounts.wide + focalCounts.standard + focalCounts.midtele + focalCounts.tele > 0,
+    };
+  }, [s.items, s.subfolder, s.cameras, s.lenses, s.focals]);
+  const exifFiltering = s.typeFilter !== "all" || s.cameraFilter !== null || s.lensFilter !== null || s.focalFilter !== null;
+  const showExifTypes = (exifFacets.typeCounts.raw > 0 && exifFacets.typeCounts.jpg > 0) || exifFacets.typeCounts.live > 0 || s.typeFilter !== "all";
+  const showExifSection = showExifTypes || exifFacets.hasFocal || exifFacets.cameras.length > 0 || exifFacets.lenses.length > 0 || exifFiltering;
   const starItems: MenuItem[] = [
     ...[0, UNRATED, 1, 2, 3, 4, 5].map((n) => ({
       label: n === 0 ? t.anyStars : n === UNRATED ? t.unrated : t.starsAtLeast(n),
@@ -1011,7 +1074,14 @@ export function Library() {
   const flagAll = (value: number) => chosen.length && act.flag(chosen, value);
   // Like a look from the toolbar, a tag goes on what is selected, or on the photo the keys act on.
   const tagTargets = useMemo(() => frames(s.selection.length ? s.selection : s.cursor ? [s.cursor] : []), [frames, s.selection, s.cursor]);
-  const anyFilter = s.filter !== "all" || s.minStars !== 0 || s.hdrOnly || s.subfolder != null || s.tagFilter.length > 0 || s.query.trim().length > 0;
+  const anyFilter =
+    s.filter !== "all" ||
+    s.minStars !== 0 ||
+    s.hdrOnly ||
+    exifFiltering ||
+    s.subfolder != null ||
+    s.tagFilter.length > 0 ||
+    s.query.trim().length > 0;
   const customSort = s.sortBy !== "name" || s.sortDesc;
 
   const ctxItems: MenuItem[] = useMemo(() => {
@@ -1209,6 +1279,116 @@ export function Library() {
                 </button>
               )}
             </section>
+
+            {showExifSection && (
+              <section className="sb-section sb-exif">
+                <header>
+                  <span>{t.sidebarExif}</span>
+                  {exifFiltering && (
+                    <button
+                      className="sb-clear"
+                      onClick={() => {
+                        act.setTypeFilter("all");
+                        act.setCameraFilter(null);
+                        act.setLensFilter(null);
+                        act.setFocalFilter(null);
+                      }}
+                    >
+                      {t.tagFilterClear}
+                    </button>
+                  )}
+                </header>
+
+                {showExifTypes && (
+                  <div className="sb-pills-row" role="group" aria-label={t.filterType}>
+                    {(
+                      [
+                        ["all", t.typeAll, exifFacets.typeCounts.all],
+                        ...(exifFacets.typeCounts.raw > 0 || s.typeFilter === "raw" ? [["raw", t.typeRaw, exifFacets.typeCounts.raw]] : []),
+                        ...(exifFacets.typeCounts.jpg > 0 || s.typeFilter === "jpg" ? [["jpg", t.typeJpg, exifFacets.typeCounts.jpg]] : []),
+                        ...(exifFacets.typeCounts.live > 0 || s.typeFilter === "live" ? [["live", t.typeLive, exifFacets.typeCounts.live]] : []),
+                      ] as [TypeFilter, string, number][]
+                    ).map(([kind, label, count]) => (
+                      <button
+                        key={kind}
+                        className={s.typeFilter === kind ? "on" : ""}
+                        aria-pressed={s.typeFilter === kind}
+                        onClick={() => act.setTypeFilter(s.typeFilter === kind && kind !== "all" ? "all" : kind)}
+                      >
+                        {label}
+                        {kind !== "all" && <i>{count}</i>}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {(exifFacets.hasFocal || s.focalFilter !== null) && (
+                  <>
+                    <div className="sb-sublabel">{t.filterFocal}</div>
+                    <div className="sb-pills-row" role="group" aria-label={t.filterFocal}>
+                      {(
+                        [
+                          ["wide", t.focalWide],
+                          ["standard", t.focalStandard],
+                          ["midtele", t.focalMidTele],
+                          ["tele", t.focalTele],
+                        ] as [FocalBand, string][]
+                      )
+                        .filter(([band]) => exifFacets.focalCounts[band] > 0 || s.focalFilter === band)
+                        .map(([band, label]) => (
+                          <button
+                            key={band}
+                            className={s.focalFilter === band ? "on" : ""}
+                            aria-pressed={s.focalFilter === band}
+                            onClick={() => act.setFocalFilter(s.focalFilter === band ? null : band)}
+                          >
+                            {label}
+                            <i>{exifFacets.focalCounts[band]}</i>
+                          </button>
+                        ))}
+                    </div>
+                  </>
+                )}
+
+                {(exifFacets.cameras.length > 0 || s.cameraFilter !== null) && (
+                  <>
+                    <div className="sb-sublabel">{t.filterCamera}</div>
+                    {exifFacets.cameras.map(([name, count]) => (
+                      <button
+                        key={name}
+                        className={`sb-item ${s.cameraFilter === name ? "on" : ""}`}
+                        aria-pressed={s.cameraFilter === name}
+                        {...tipProps(name)}
+                        onClick={() => act.setCameraFilter(s.cameraFilter === name ? null : name)}
+                      >
+                        <Icon name="camera" size={14} />
+                        <span>{name}</span>
+                        <b>{count}</b>
+                      </button>
+                    ))}
+                  </>
+                )}
+
+                {(exifFacets.lenses.length > 0 || s.lensFilter !== null) && (
+                  <>
+                    <div className="sb-sublabel">{t.filterLens}</div>
+                    {exifFacets.lenses.map(([name, count]) => (
+                      <button
+                        key={name}
+                        className={`sb-item ${s.lensFilter === name ? "on" : ""}`}
+                        aria-pressed={s.lensFilter === name}
+                        {...tipProps(name)}
+                        onClick={() => act.setLensFilter(s.lensFilter === name ? null : name)}
+                      >
+                        <Icon name="sliders" size={14} />
+                        <span>{name}</span>
+                        <b>{count}</b>
+                      </button>
+                    ))}
+                  </>
+                )}
+              </section>
+            )}
           </div>
 
           {counts.rejected > 0 && (
