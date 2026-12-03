@@ -6,12 +6,14 @@ import { importLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { actionFor, isTyping, keyOf, ratingOf, tagOf } from "../lib/shortcuts";
 import { useShallow } from "zustand/react/shallow";
-import { flagOf, focalBandOf, folderName, framesOf, lookOf, tagsOf, turnOf, UNRATED, useStore, visibleEntries, type Entry, type FlagFilter, type FocalBand, type SortBy, type TypeFilter } from "../lib/store";
+import { cropOf, flagOf, focalBandOf, folderName, framesOf, lookOf, tagsOf, turnOf, UNRATED, useStore, visibleEntries, type Entry, type FlagFilter, type FocalBand, type SortBy, type TypeFilter } from "../lib/store";
+import { turnRect } from "../lib/turn";
 import { ContextMenu, IconButton, Menu, Segmented, Stars, tipProps, type MenuItem } from "../ui/controls";
 import { Icon } from "../ui/Icon";
 import { useWheelSize } from "../lib/wheelSize";
 import { chooseFolder, importPhotos, openFile } from "./Welcome";
 import { MAX_PANES } from "./Compare";
+import { BatchInspector, PhotoInspector } from "./Inspector";
 import { TagDot, TagMenu, tagsOn, type TagMenuHandle } from "./Tags";
 
 const GAP = 6;
@@ -73,6 +75,8 @@ const Cell = memo(function Cell(props: {
   turn: number;
   /** The file name written under the photo; empty, none is. */
   name: string;
+  /** Apple Photos style full-bleed square crop vs original aspect ratio. */
+  square: boolean;
   selected: boolean;
   /** Being dragged to another place. */
   lifted: boolean;
@@ -82,9 +86,13 @@ const Cell = memo(function Cell(props: {
   left: number;
   top: number;
   checkLabel: string;
+  pickLabel: string;
+  rejectLabel: string;
   onPress: (id: string, shown: string, e: React.MouseEvent) => void;
   onCheck: (id: string, e: React.MouseEvent) => void;
   onOpen: (id: string, shown: string, e: React.MouseEvent) => void;
+  /** Desktop: inline hover quick pick/reject. */
+  onQuickFlag?: (id: string, value: number) => void;
   /** Desktop: right-click context menu. */
   onContext?: (id: string, shown: string, e: React.MouseEvent) => void;
   /** Opens or folds the stack. */
@@ -92,7 +100,7 @@ const Cell = memo(function Cell(props: {
   /** Touch screens: a long press. */
   onHold?: (id: string) => void;
 }) {
-  const { id, item, rating, flag, selected, size } = props;
+  const { id, item, rating, flag, selected, size, square } = props;
   const folded = !!props.stack && !props.stackOpen;
   const seen = ratios.has(item.id);
   const [ratio, setRatio] = useState(ratios.get(item.id) ?? 0);
@@ -114,13 +122,15 @@ const Cell = memo(function Cell(props: {
   // `ratio` is the upright thumbnail's; a photo turned a quarter is the other way round.
   const turn = props.turn;
   const shown = ratio && turn % 2 ? 1 / ratio : ratio;
-  const wide = shown ? Math.min(inner, tall * shown) : inner;
-  const frame: React.CSSProperties = { width: wide, height: shown ? wide / shown : tall, ...(room ? { top: `calc(50% - ${room / 2}px)` } : null) };
+  const wide = square ? inner : shown ? Math.min(inner, tall * shown) : inner;
+  const frameH = square ? tall : shown ? wide / shown : tall;
+  const frame: React.CSSProperties = { width: wide, height: frameH, ...(room ? { top: `calc(50% - ${room / 2}px)` } : null) };
   const turned: React.CSSProperties | undefined = !turn
     ? undefined
     : turn % 2
-      ? { position: "absolute", left: "50%", top: "50%", width: frame.height as number, height: frame.width as number, transform: `translate(-50%, -50%) rotate(${turn * 90}deg)` }
+      ? { position: "absolute", left: "50%", top: "50%", width: frameH, height: wide, transform: `translate(-50%, -50%) rotate(${turn * 90}deg)` }
       : { transform: "rotate(180deg)" };
+  const showQuickCull = !!props.onQuickFlag && size >= 132;
   const { onHold } = props;
   const touch = onHold && {
     onPointerDown: (e: React.PointerEvent) => {
@@ -139,7 +149,7 @@ const Cell = memo(function Cell(props: {
   return (
     <div
       data-id={id}
-      className={`cell ${selected ? "selected" : ""} ${props.cursor && !selected ? "cursor" : ""} ${flag === -1 ? "rejected" : ""} ${folded ? "stacked" : ""} ${props.lifted ? "lifted" : ""}`}
+      className={`cell ${square ? "square" : "fit"} ${selected ? "selected" : ""} ${props.cursor && !selected ? "cursor" : ""} ${flag === -1 ? "rejected" : ""} ${folded ? "stacked" : ""} ${props.lifted ? "lifted" : ""}`}
       style={{ width: size, height: size, transform: `translate(${props.left}px, ${props.top}px)` }}
       onClick={(e) => {
         // The click that ends a long press has already been acted on.
@@ -233,6 +243,30 @@ const Cell = memo(function Cell(props: {
             <Icon name="x" size={12} />
           </span>
         )}
+        {showQuickCull && (
+          <div className="cell-quick-cull" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+            <button
+              className={`cq-btn pick ${flag === 1 ? "on" : ""}`}
+              aria-label={props.pickLabel}
+              aria-pressed={flag === 1}
+              tabIndex={-1}
+              {...tipProps(props.pickLabel)}
+              onClick={() => props.onQuickFlag!(id, flag === 1 ? 0 : 1)}
+            >
+              <Icon name="check" size={11} />
+            </button>
+            <button
+              className={`cq-btn reject ${flag === -1 ? "on" : ""}`}
+              aria-label={props.rejectLabel}
+              aria-pressed={flag === -1}
+              tabIndex={-1}
+              {...tipProps(props.rejectLabel)}
+              onClick={() => props.onQuickFlag!(id, flag === -1 ? 0 : -1)}
+            >
+              <Icon name="x" size={11} />
+            </button>
+          </div>
+        )}
       </div>
       <button
         className="cell-check"
@@ -269,7 +303,9 @@ export function Library() {
       dates: st.dates,
       flags: st.flags,
       looks: st.looks,
+      crops: st.crops,
       turns: st.turns,
+      metas: st.metas,
       library: st.library,
       tags: st.tags,
       tagged: st.tagged,
@@ -293,6 +329,8 @@ export function Library() {
       stacking: st.settings.stacks,
       sidebar: st.settings.sidebar,
       sidebarWidth: st.settings.sidebarWidth,
+      gridAspect: st.settings.gridAspect,
+      libInspector: st.settings.libInspector,
       selection: st.selection,
       cursor: st.cursor,
       thumb: st.settings.thumb,
@@ -355,6 +393,9 @@ export function Library() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
   const showSidebar = !mobile && !narrowWin && s.sidebar;
+  const showInspector = !mobile && !narrowWin && s.libInspector;
+  const [folded, setFolded] = useState<Record<string, boolean>>({});
+  const toggleSection = (key: string) => setFolded((f) => ({ ...f, [key]: !f[key] }));
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const startSidebarResize = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -585,6 +626,13 @@ export function Library() {
     useStore.getState().select([id]);
   }, []);
   const onStack = useCallback((key: string) => useStore.getState().toggleStack(key), []);
+  const onQuickFlag = useCallback(
+    (cellId: string, value: number) => {
+      const ids = frames([cellId]).map((m) => m.id);
+      if (ids.length) useStore.getState().flag(ids, value);
+    },
+    [frames],
+  );
 
   const clearSelection = useCallback(() => {
     const st = useStore.getState();
@@ -768,8 +816,13 @@ export function Library() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const st = useStore.getState();
-      if (st.viewer || st.sheet || isTyping(e)) return;
+      if (st.viewer || st.sheet || st.paletteOpen || isTyping(e)) return;
       const mod = e.metaKey || e.ctrlKey;
+      if (e.key === "Tab" && !mod && !e.shiftKey && !e.altKey && !mobile && !narrowWin) {
+        e.preventDefault();
+        st.setSettings({ libInspector: !st.settings.libInspector });
+        return;
+      }
       if (mod && !e.shiftKey && !e.altKey && (e.code === "Backslash" || e.key === "\\") && !mobile && !narrowWin) {
         e.preventDefault();
         st.setSettings({ sidebar: !st.settings.sidebar });
@@ -872,11 +925,24 @@ export function Library() {
         return st.notify(`${st.tag(targets, tag.id) ? "tagOn" : "tagOff"}:${tag.name}`);
       }
       const stars = ratingOf(action);
-      if (stars !== null) return void st.rate(targets, stars);
+      if (stars !== null) {
+        void st.rate(targets, stars);
+        st.flashHud(stars > 0 ? { stars, label: `${stars} ★`, tone: "gold" } : { icon: "star", label: t.ratingCleared, tone: "neutral" });
+        return;
+      }
       const allFlagged = (v: number) => members.every((m) => flagOf(st.flags, m) === v);
-      if (action === "pick") st.flag(targets, allFlagged(1) ? 0 : 1);
-      else if (action === "reject") st.flag(targets, allFlagged(-1) ? 0 : -1);
-      else if (action === "unflag") st.flag(targets, 0);
+      if (action === "pick") {
+        const next = allFlagged(1) ? 0 : 1;
+        st.flag(targets, next);
+        st.flashHud(next === 1 ? { icon: "check", label: t.pick, tone: "pick" } : { icon: "flagOff", label: t.actions.unflag, tone: "neutral" });
+      } else if (action === "reject") {
+        const next = allFlagged(-1) ? 0 : -1;
+        st.flag(targets, next);
+        st.flashHud(next === -1 ? { icon: "x", label: t.reject, tone: "reject" } : { icon: "flagOff", label: t.actions.unflag, tone: "neutral" });
+      } else if (action === "unflag") {
+        st.flag(targets, 0);
+        st.flashHud({ icon: "flagOff", label: t.actions.unflag, tone: "neutral" });
+      }
       else if (action === "next") move(1);
       else if (action === "prev") move(-1);
       else if (action === "stackNext") move(cols);
@@ -1154,11 +1220,58 @@ export function Library() {
 
   const pickedPct = counts.total ? (counts.picked / counts.total) * 100 : 0;
   const rejectedPct = counts.total ? (counts.rejected / counts.total) * 100 : 0;
+  const culledPct = counts.total ? Math.round(((counts.picked + counts.rejected) / counts.total) * 100) : 0;
+
+  // Library Quick Inspector target: selected items (or cursor item when none selected).
+  const inspectedMembers = useMemo(() => frames(s.selection.length ? s.selection : s.cursor ? [s.cursor] : []), [frames, s.selection, s.cursor]);
+  const inspectedSingle = inspectedMembers.length === 1 ? inspectedMembers[0] : null;
+  const inspectedId = inspectedSingle?.id ?? null;
+  useEffect(() => {
+    if (showInspector && inspectedId && !s.viewing) void act.loadMeta(inspectedId);
+  }, [showInspector, inspectedId, s.viewing]);
+
+  const inspectedMeta = inspectedSingle ? s.metas[inspectedSingle.id] ?? null : null;
+  const inspectedCrop = inspectedSingle ? cropOf(s.crops, inspectedSingle) : null;
+  const inspectedUprightCrop: [number, number, number, number] | null = useMemo(() => {
+    if (!inspectedSingle || !inspectedCrop) return null;
+    const u = turnRect({ x: inspectedCrop[0], y: inspectedCrop[1], w: inspectedCrop[2], h: inspectedCrop[3] }, -turnOf(s.turns, inspectedSingle));
+    return [u.x, u.y, u.w, u.h];
+  }, [inspectedSingle, inspectedCrop, s.turns]);
+
+  // Active filter chips for clear multi-facet visibility and one-click dismissal.
+  const activeChips = useMemo(() => {
+    const chips: { key: string; label: string; dot?: number; clear: () => void }[] = [];
+    if (s.filter !== "all") {
+      const lbl = s.filter === "picked" ? t.filterPicked : s.filter === "rejected" ? t.filterRejected : t.filterUnflagged;
+      chips.push({ key: "flag", label: lbl, clear: () => act.setFilter("all") });
+    }
+    if (s.minStars !== 0) {
+      chips.push({ key: "stars", label: s.minStars === UNRATED ? t.unrated : `${s.minStars}★+`, clear: () => act.setMinStars(0) });
+    }
+    if (s.hdrOnly) chips.push({ key: "hdr", label: "HDR", clear: () => act.setHdrOnly(false) });
+    if (s.typeFilter !== "all") {
+      const lbl = s.typeFilter === "raw" ? t.typeRaw : s.typeFilter === "jpg" ? t.typeJpg : t.typeLive;
+      chips.push({ key: "type", label: lbl, clear: () => act.setTypeFilter("all") });
+    }
+    if (s.focalFilter) {
+      const map: Record<FocalBand, string> = { wide: t.focalWide, standard: t.focalStandard, midtele: t.focalMidTele, tele: t.focalTele };
+      chips.push({ key: "focal", label: map[s.focalFilter], clear: () => act.setFocalFilter(null) });
+    }
+    if (s.cameraFilter) chips.push({ key: "cam", label: s.cameraFilter, clear: () => act.setCameraFilter(null) });
+    if (s.lensFilter) chips.push({ key: "lens", label: s.lensFilter, clear: () => act.setLensFilter(null) });
+    if (s.subfolder != null) chips.push({ key: "sub", label: s.subfolder || here, clear: () => act.setSubfolder(null) });
+    for (const tid of s.tagFilter) {
+      const tag = s.tags.find((x) => x.id === tid);
+      if (tag) chips.push({ key: `tag-${tid}`, label: tag.name, dot: tag.color, clear: () => toggleTagFilter(tid) });
+    }
+    if (s.query.trim()) chips.push({ key: "q", label: `“${s.query.trim()}”`, clear: () => act.setQuery("") });
+    return chips;
+  }, [s.filter, s.minStars, s.hdrOnly, s.typeFilter, s.focalFilter, s.cameraFilter, s.lensFilter, s.subfolder, s.tagFilter, s.tags, s.query, here, t]);
 
   return (
-    <div className={`library ${showSidebar ? "with-sidebar" : ""}`}>
+    <div className={`library ${showSidebar ? "with-sidebar" : ""} ${showInspector ? "with-inspector" : ""}`}>
       {showSidebar && (
-        <aside className="lib-sidebar" aria-label={t.sidebar} style={{ width: dragWidth ?? s.sidebarWidth }} data-tauri-drag-region>
+        <aside className="lib-sidebar glass" aria-label={t.sidebar} style={{ width: dragWidth ?? s.sidebarWidth }} data-tauri-drag-region>
           <div className="sb-top" data-tauri-drag-region>
             <IconButton icon="back" size={17} label={t.back} onClick={act.closeFolder} />
             <div className="sb-folder-title" data-tauri-drag-region>
@@ -1170,11 +1283,14 @@ export function Library() {
 
           {counts.total > 0 && (
             <div className="sb-progress">
+              <div className="sb-progress-head">
+                <span>{t.progressSummary(counts.picked, counts.rejected)}</span>
+                <b>{t.culledPct(culledPct)}</b>
+              </div>
               <div className="sb-progress-track" aria-hidden="true">
                 {pickedPct > 0 && <i className="picked" style={{ width: `${pickedPct}%` }} />}
                 {rejectedPct > 0 && <i className="rejected" style={{ width: `${rejectedPct}%` }} />}
               </div>
-              <small>{t.progressSummary(counts.picked, counts.rejected)}</small>
             </div>
           )}
 
@@ -1233,57 +1349,73 @@ export function Library() {
             </section>
 
             {s.deep && folders.length > 1 && (
-              <section className="sb-section">
-                <header>{t.sidebarFolders}</header>
-                <button className={`sb-item ${s.subfolder == null ? "on" : ""}`} onClick={() => act.setSubfolder(null)}>
-                  <Icon name="tree" size={15} />
-                  <span>{t.allFolders}</span>
-                  <b>{s.items.length}</b>
-                </button>
-                {folders.map(([dir, n]) => (
-                  <button key={dir} className={`sb-item ${s.subfolder === dir ? "on" : ""}`} onClick={() => act.setSubfolder(dir)}>
-                    <Icon name="folder" size={15} />
-                    <span>{dir || here}</span>
-                    <b>{n}</b>
+              <section className={`sb-section ${folded.folders ? "folded" : ""}`}>
+                <header>
+                  <button className="sb-fold" onClick={() => toggleSection("folders")} aria-expanded={!folded.folders}>
+                    <Icon name={folded.folders ? "chevronRight" : "chevronDown"} size={11} />
+                    <span>{t.sidebarFolders}</span>
                   </button>
-                ))}
+                </header>
+                {!folded.folders && (
+                  <>
+                    <button className={`sb-item ${s.subfolder == null ? "on" : ""}`} onClick={() => act.setSubfolder(null)}>
+                      <Icon name="tree" size={15} />
+                      <span>{t.allFolders}</span>
+                      <b>{s.items.length}</b>
+                    </button>
+                    {folders.map(([dir, n]) => (
+                      <button key={dir} className={`sb-item ${s.subfolder === dir ? "on" : ""}`} onClick={() => act.setSubfolder(dir)}>
+                        <Icon name="folder" size={15} />
+                        <span>{dir || here}</span>
+                        <b>{n}</b>
+                      </button>
+                    ))}
+                  </>
+                )}
               </section>
             )}
 
-            <section className="sb-section">
+            <section className={`sb-section ${folded.tags ? "folded" : ""}`}>
               <header>
-                <span>{t.tags}</span>
+                <button className="sb-fold" onClick={() => toggleSection("tags")} aria-expanded={!folded.tags}>
+                  <Icon name={folded.tags ? "chevronRight" : "chevronDown"} size={11} />
+                  <span>{t.tags}</span>
+                </button>
                 {s.tagFilter.length > 0 && (
                   <button className="sb-clear" onClick={() => act.setTagFilter([])}>
                     {t.tagFilterClear}
                   </button>
                 )}
               </header>
-              {s.tags.length > 0 ? (
-                s.tags.map((tag) => (
-                  <button
-                    key={tag.id}
-                    className={`sb-item ${s.tagFilter.includes(tag.id) ? "on" : ""}`}
-                    aria-pressed={s.tagFilter.includes(tag.id)}
-                    onClick={() => toggleTagFilter(tag.id)}
-                  >
-                    <TagDot color={tag.color} />
-                    <span>{tag.name}</span>
-                    <b>{tagCounts.get(tag.id) ?? 0}</b>
+              {!folded.tags &&
+                (s.tags.length > 0 ? (
+                  s.tags.map((tag) => (
+                    <button
+                      key={tag.id}
+                      className={`sb-item ${s.tagFilter.includes(tag.id) ? "on" : ""}`}
+                      aria-pressed={s.tagFilter.includes(tag.id)}
+                      onClick={() => toggleTagFilter(tag.id)}
+                    >
+                      <TagDot color={tag.color} />
+                      <span>{tag.name}</span>
+                      <b>{tagCounts.get(tag.id) ?? 0}</b>
+                    </button>
+                  ))
+                ) : (
+                  <button className="sb-item dim" onClick={() => tagMenu.current?.open()}>
+                    <Icon name="plus" size={14} />
+                    <span>{t.tagNew}</span>
                   </button>
-                ))
-              ) : (
-                <button className="sb-item dim" onClick={() => tagMenu.current?.open()}>
-                  <Icon name="plus" size={14} />
-                  <span>{t.tagNew}</span>
-                </button>
-              )}
+                ))}
             </section>
 
             {showExifSection && (
-              <section className="sb-section sb-exif">
+              <section className={`sb-section sb-exif ${folded.exif ? "folded" : ""}`}>
                 <header>
-                  <span>{t.sidebarExif}</span>
+                  <button className="sb-fold" onClick={() => toggleSection("exif")} aria-expanded={!folded.exif}>
+                    <Icon name={folded.exif ? "chevronRight" : "chevronDown"} size={11} />
+                    <span>{t.sidebarExif}</span>
+                  </button>
                   {exifFiltering && (
                     <button
                       className="sb-clear"
@@ -1299,106 +1431,120 @@ export function Library() {
                   )}
                 </header>
 
-                {showExifTypes && (
-                  <div className="sb-pills-row" role="group" aria-label={t.filterType}>
-                    {(
-                      [
-                        ["all", t.typeAll, exifFacets.typeCounts.all],
-                        ...(exifFacets.typeCounts.raw > 0 || s.typeFilter === "raw" ? [["raw", t.typeRaw, exifFacets.typeCounts.raw]] : []),
-                        ...(exifFacets.typeCounts.jpg > 0 || s.typeFilter === "jpg" ? [["jpg", t.typeJpg, exifFacets.typeCounts.jpg]] : []),
-                        ...(exifFacets.typeCounts.live > 0 || s.typeFilter === "live" ? [["live", t.typeLive, exifFacets.typeCounts.live]] : []),
-                      ] as [TypeFilter, string, number][]
-                    ).map(([kind, label, count]) => (
-                      <button
-                        key={kind}
-                        className={s.typeFilter === kind ? "on" : ""}
-                        aria-pressed={s.typeFilter === kind}
-                        onClick={() => act.setTypeFilter(s.typeFilter === kind && kind !== "all" ? "all" : kind)}
-                      >
-                        {label}
-                        {kind !== "all" && <i>{count}</i>}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {(exifFacets.hasFocal || s.focalFilter !== null) && (
+                {!folded.exif && (
                   <>
-                    <div className="sb-sublabel">{t.filterFocal}</div>
-                    <div className="sb-pills-row" role="group" aria-label={t.filterFocal}>
-                      {(
-                        [
-                          ["wide", t.focalWide],
-                          ["standard", t.focalStandard],
-                          ["midtele", t.focalMidTele],
-                          ["tele", t.focalTele],
-                        ] as [FocalBand, string][]
-                      )
-                        .filter(([band]) => exifFacets.focalCounts[band] > 0 || s.focalFilter === band)
-                        .map(([band, label]) => (
+                    {showExifTypes && (
+                      <div className="sb-pills-row" role="group" aria-label={t.filterType}>
+                        {(
+                          [
+                            ["all", t.typeAll, exifFacets.typeCounts.all],
+                            ...(exifFacets.typeCounts.raw > 0 || s.typeFilter === "raw" ? [["raw", t.typeRaw, exifFacets.typeCounts.raw]] : []),
+                            ...(exifFacets.typeCounts.jpg > 0 || s.typeFilter === "jpg" ? [["jpg", t.typeJpg, exifFacets.typeCounts.jpg]] : []),
+                            ...(exifFacets.typeCounts.live > 0 || s.typeFilter === "live" ? [["live", t.typeLive, exifFacets.typeCounts.live]] : []),
+                          ] as [TypeFilter, string, number][]
+                        ).map(([kind, label, count]) => (
                           <button
-                            key={band}
-                            className={s.focalFilter === band ? "on" : ""}
-                            aria-pressed={s.focalFilter === band}
-                            onClick={() => act.setFocalFilter(s.focalFilter === band ? null : band)}
+                            key={kind}
+                            className={s.typeFilter === kind ? "on" : ""}
+                            aria-pressed={s.typeFilter === kind}
+                            onClick={() => act.setTypeFilter(s.typeFilter === kind && kind !== "all" ? "all" : kind)}
                           >
                             {label}
-                            <i>{exifFacets.focalCounts[band]}</i>
+                            {kind !== "all" && <i>{count}</i>}
                           </button>
                         ))}
-                    </div>
-                  </>
-                )}
+                      </div>
+                    )}
 
-                {(exifFacets.cameras.length > 0 || s.cameraFilter !== null) && (
-                  <>
-                    <div className="sb-sublabel">{t.filterCamera}</div>
-                    {exifFacets.cameras.map(([name, count]) => (
-                      <button
-                        key={name}
-                        className={`sb-item ${s.cameraFilter === name ? "on" : ""}`}
-                        aria-pressed={s.cameraFilter === name}
-                        {...tipProps(name)}
-                        onClick={() => act.setCameraFilter(s.cameraFilter === name ? null : name)}
-                      >
-                        <Icon name="camera" size={14} />
-                        <span>{name}</span>
-                        <b>{count}</b>
-                      </button>
-                    ))}
-                  </>
-                )}
+                    {(exifFacets.hasFocal || s.focalFilter !== null) && (
+                      <>
+                        <div className="sb-sublabel">{t.filterFocal}</div>
+                        <div className="sb-pills-row" role="group" aria-label={t.filterFocal}>
+                          {(
+                            [
+                              ["wide", t.focalWide],
+                              ["standard", t.focalStandard],
+                              ["midtele", t.focalMidTele],
+                              ["tele", t.focalTele],
+                            ] as [FocalBand, string][]
+                          )
+                            .filter(([band]) => exifFacets.focalCounts[band] > 0 || s.focalFilter === band)
+                            .map(([band, label]) => (
+                              <button
+                                key={band}
+                                className={s.focalFilter === band ? "on" : ""}
+                                aria-pressed={s.focalFilter === band}
+                                onClick={() => act.setFocalFilter(s.focalFilter === band ? null : band)}
+                              >
+                                {label}
+                                <i>{exifFacets.focalCounts[band]}</i>
+                              </button>
+                            ))}
+                        </div>
+                      </>
+                    )}
 
-                {(exifFacets.lenses.length > 0 || s.lensFilter !== null) && (
-                  <>
-                    <div className="sb-sublabel">{t.filterLens}</div>
-                    {exifFacets.lenses.map(([name, count]) => (
-                      <button
-                        key={name}
-                        className={`sb-item ${s.lensFilter === name ? "on" : ""}`}
-                        aria-pressed={s.lensFilter === name}
-                        {...tipProps(name)}
-                        onClick={() => act.setLensFilter(s.lensFilter === name ? null : name)}
-                      >
-                        <Icon name="sliders" size={14} />
-                        <span>{name}</span>
-                        <b>{count}</b>
-                      </button>
-                    ))}
+                    {(exifFacets.cameras.length > 0 || s.cameraFilter !== null) && (
+                      <>
+                        <div className="sb-sublabel">{t.filterCamera}</div>
+                        {exifFacets.cameras.map(([name, count]) => (
+                          <button
+                            key={name}
+                            className={`sb-item ${s.cameraFilter === name ? "on" : ""}`}
+                            aria-pressed={s.cameraFilter === name}
+                            {...tipProps(name)}
+                            onClick={() => act.setCameraFilter(s.cameraFilter === name ? null : name)}
+                          >
+                            <Icon name="camera" size={14} />
+                            <span>{name}</span>
+                            <b>{count}</b>
+                          </button>
+                        ))}
+                      </>
+                    )}
+
+                    {(exifFacets.lenses.length > 0 || s.lensFilter !== null) && (
+                      <>
+                        <div className="sb-sublabel">{t.filterLens}</div>
+                        {exifFacets.lenses.map(([name, count]) => (
+                          <button
+                            key={name}
+                            className={`sb-item ${s.lensFilter === name ? "on" : ""}`}
+                            aria-pressed={s.lensFilter === name}
+                            {...tipProps(name)}
+                            onClick={() => act.setLensFilter(s.lensFilter === name ? null : name)}
+                          >
+                            <Icon name="aperture" size={14} />
+                            <span>{name}</span>
+                            <b>{count}</b>
+                          </button>
+                        ))}
+                      </>
+                    )}
                   </>
                 )}
               </section>
             )}
           </div>
 
-          {counts.rejected > 0 && (
-            <div className="sb-footer">
+          <div className="sb-footer">
+            {counts.rejected > 0 && (
               <button className="sb-danger" onClick={deleteRejected}>
                 <Icon name="trash" size={14} />
                 <span>{t.deleteRejected(counts.rejected)}</span>
               </button>
+            )}
+            <div className="sb-tools">
+              <button className="sb-tool" onClick={() => act.setPaletteOpen(true)} {...tipProps(t.commandPalette, ["Mod+K"])}>
+                <Icon name="command" size={13} />
+                <span>{t.commandPalette}</span>
+              </button>
+              <button className="sb-tool" onClick={() => act.setSheet("settings")} {...tipProps(t.settings, ["Mod+,"])}>
+                <Icon name="gear" size={13} />
+                <span>{t.settings}</span>
+              </button>
             </div>
-          )}
+          </div>
           <div
             className={`sb-resizer ${dragWidth !== null ? "dragging" : ""}`}
             role="separator"
@@ -1411,115 +1557,155 @@ export function Library() {
 
       <div className="lib-main">
         <header className="toolbar glass" ref={header} data-tauri-drag-region>
-          <div className="toolbar-side" data-tauri-drag-region>
-            {!mobile && !narrowWin && (
-              <IconButton
-                icon="sidebar"
-                size={18}
-                label={showSidebar ? t.sidebarHide : t.sidebarShow}
-                active={showSidebar}
-                keys={["Mod+\\"]}
-                onClick={() => act.setSettings({ sidebar: !s.sidebar })}
-              />
-            )}
-            {!showSidebar && <IconButton icon="back" label={t.back} onClick={act.closeFolder} />}
-            <div className="toolbar-title" data-tauri-drag-region>
-              <strong data-tauri-drag-region>
-                {showSidebar
-                  ? s.subfolder
+          <div className="toolbar-row" data-tauri-drag-region>
+            <div className="toolbar-side" data-tauri-drag-region>
+              {!mobile && !narrowWin && (
+                <IconButton
+                  icon="sidebar"
+                  size={17}
+                  label={showSidebar ? t.sidebarHide : t.sidebarShow}
+                  active={showSidebar}
+                  keys={["Mod+\\"]}
+                  onClick={() => act.setSettings({ sidebar: !s.sidebar })}
+                />
+              )}
+              {!showSidebar && <IconButton icon="back" label={t.back} onClick={act.closeFolder} />}
+              <div className="toolbar-title" data-tauri-drag-region>
+                <strong data-tauri-drag-region>
+                  {showSidebar
                     ? s.subfolder
-                    : s.filter === "picked"
-                      ? t.filterPicked
-                      : s.filter === "unflagged"
-                        ? t.filterUnflagged
-                        : s.filter === "rejected"
-                          ? t.filterRejected
-                          : t.allPhotos
-                  : here}
-              </strong>
-              <span data-tauri-drag-region>
-                {s.loading
-                  ? readingNote
-                  : `${!showSidebar && s.subfolder ? `${s.subfolder} · ` : ""}${t.photos(photoCount)}${anyFilter && photoCount !== s.items.length ? ` / ${s.items.length}` : ""}`}
-              </span>
+                      ? s.subfolder
+                      : s.filter === "picked"
+                        ? t.filterPicked
+                        : s.filter === "unflagged"
+                          ? t.filterUnflagged
+                          : s.filter === "rejected"
+                            ? t.filterRejected
+                            : t.allPhotos
+                    : here}
+                </strong>
+                <span data-tauri-drag-region>
+                  {s.loading
+                    ? readingNote
+                    : `${!showSidebar && s.subfolder ? `${s.subfolder} · ` : ""}${t.photos(photoCount)}${anyFilter && photoCount !== s.items.length ? ` / ${s.items.length}` : ""}`}
+                </span>
+              </div>
+              {!showSidebar && s.deep && folders.length > 1 && (
+                <Menu label={t.subfolderPick} align="left" items={folderItems} button={<Icon name="tree" />} className={s.subfolder != null ? "on" : ""} />
+              )}
             </div>
-            {!showSidebar && s.deep && folders.length > 1 && (
-              <Menu label={t.subfolderPick} align="left" items={folderItems} button={<Icon name="tree" />} className={s.subfolder != null ? "on" : ""} />
-            )}
-            {anyFilter && !mobile && (
-              <button className="toolbar-reset" onClick={act.clearFilters}>
-                <Icon name="x" size={12} />
-                {t.resetFilters}
-              </button>
-            )}
-          </div>
 
-          {!showSidebar ? (
-            <Segmented className="toolbar-filter" value={s.filter} options={filters} onChange={act.setFilter} />
-          ) : (
-            <label className={`lib-search ${s.query ? "has-value" : ""}`}>
-              <Icon name="search" size={14} />
-              <input
-                ref={searchInput}
-                type="text"
-                value={s.query}
-                placeholder={t.searchPhotos}
-                aria-label={t.searchPhotos}
-                spellCheck={false}
-                onChange={(e) => act.setQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (s.query) act.setQuery("");
-                    else e.currentTarget.blur();
-                  }
-                }}
-              />
-              {s.query && (
-                <button className="lib-search-clear" aria-label={t.clearSearch} onClick={() => act.setQuery("")}>
-                  <Icon name="x" size={12} />
+            {!showSidebar ? (
+              <Segmented className="toolbar-filter" value={s.filter} options={filters} onChange={act.setFilter} />
+            ) : (
+              <div className="toolbar-center">
+                <label className={`lib-search ${s.query ? "has-value" : ""}`}>
+                  <Icon name="search" size={14} />
+                  <input
+                    ref={searchInput}
+                    type="text"
+                    value={s.query}
+                    placeholder={t.searchPhotos}
+                    aria-label={t.searchPhotos}
+                    spellCheck={false}
+                    onChange={(e) => act.setQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (s.query) act.setQuery("");
+                        else e.currentTarget.blur();
+                      }
+                    }}
+                  />
+                  {s.query ? (
+                    <button className="lib-search-clear" aria-label={t.clearSearch} onClick={() => act.setQuery("")}>
+                      <Icon name="x" size={12} />
+                    </button>
+                  ) : (
+                    <span className="lib-search-hint" aria-hidden="true">⌘F</span>
+                  )}
+                </label>
+                <button className="cmd-trigger" onClick={() => act.setPaletteOpen(true)} {...tipProps(t.commandPalette, ["Mod+K"])} aria-label={t.commandPalette}>
+                  <Icon name="command" size={13} />
+                  <span>K</span>
+                </button>
+              </div>
+            )}
+
+            <div className="toolbar-side end" data-tauri-drag-region>
+              {!mobile && (
+                <input
+                  className="slider size-slider"
+                  type="range"
+                  min={THUMB_MIN}
+                  max={thumbMax}
+                  step={2}
+                  value={Math.min(s.thumb, thumbMax)}
+                  {...tipProps(`${t.size} · ${t.pinchOrCtrl}`)}
+                  aria-label={t.size}
+                  onChange={(e) => act.setSettings({ thumb: Number(e.target.value) })}
+                />
+              )}
+              {!mobile && (
+                <IconButton
+                  icon={s.gridAspect === "square" ? "gridSquare" : "gridFit"}
+                  size={17}
+                  label={t.gridToggleTip(s.gridAspect)}
+                  active={s.gridAspect === "square"}
+                  onClick={() => act.setSettings({ gridAspect: s.gridAspect === "square" ? "fit" : "square" })}
+                />
+              )}
+              {!showSidebar && (
+                <Menu
+                  label={t.stars}
+                  items={starItems}
+                  className={`${filtering ? "on" : ""} ${s.hdrOnly ? "wide" : ""}`}
+                  button={<><Icon name="star" fill={filtering} />{s.minStars !== 0 && <b>{s.minStars === UNRATED ? 0 : s.minStars}</b>}{s.hdrOnly && <b>HDR</b>}</>}
+                />
+              )}
+              <Menu label={t.sort} items={viewItems} className={customSort ? "on" : ""} button={<Icon name="sort" />} />
+              <Menu label={t.lookApply} items={lookItems} button={<Icon name="look" />} />
+              <TagMenu ref={tagMenu} label={t.tagApply} targets={tagTargets} />
+              {!mobile && !narrowWin && (
+                <IconButton
+                  icon="inspector"
+                  size={17}
+                  label={showInspector ? t.libInspectorHide : t.libInspectorShow}
+                  active={showInspector}
+                  keys={["Tab"]}
+                  onClick={() => act.setSettings({ libInspector: !s.libInspector })}
+                />
+              )}
+              <i className="toolbar-sep" />
+              {mobile ? (
+                <IconButton icon="export" label={t.export} onClick={() => act.setSheet("export")} />
+              ) : (
+                <button className="toolbar-export" aria-label={t.export} {...tipProps(t.export)} onClick={() => act.setSheet("export")}>
+                  <Icon name="export" size={14} />
+                  <span>{t.export}</span>
                 </button>
               )}
-            </label>
-          )}
-
-          <div className="toolbar-side end" data-tauri-drag-region>
-            {!mobile && (
-              <input
-                className="slider size-slider"
-                type="range"
-                min={THUMB_MIN}
-                max={thumbMax}
-                step={2}
-                value={Math.min(s.thumb, thumbMax)}
-                {...tipProps(`${t.size} · ${t.pinchOrCtrl}`)}
-                aria-label={t.size}
-                onChange={(e) => act.setSettings({ thumb: Number(e.target.value) })}
-              />
-            )}
-            {!showSidebar && (
-              <Menu
-                label={t.stars}
-                items={starItems}
-                className={`${filtering ? "on" : ""} ${s.hdrOnly ? "wide" : ""}`}
-                button={<><Icon name="star" fill={filtering} />{s.minStars !== 0 && <b>{s.minStars === UNRATED ? 0 : s.minStars}</b>}{s.hdrOnly && <b>HDR</b>}</>}
-              />
-            )}
-            <Menu label={t.sort} items={viewItems} className={customSort ? "on" : ""} button={<Icon name="sort" />} />
-            <Menu label={t.lookApply} items={lookItems} button={<Icon name="look" />} />
-            <TagMenu ref={tagMenu} label={t.tagApply} targets={tagTargets} />
-            <i className="toolbar-sep" />
-            {mobile ? (
-              <IconButton icon="export" label={t.export} onClick={() => act.setSheet("export")} />
-            ) : (
-              <button className="toolbar-export" aria-label={t.export} {...tipProps(t.export)} onClick={() => act.setSheet("export")}>
-                <Icon name="export" size={15} />
-                <span>{t.export}</span>
-              </button>
-            )}
-            <Menu label={t.more} items={moreItems} button={<Icon name="more" />} />
+              <Menu label={t.more} items={moreItems} button={<Icon name="more" />} />
+            </div>
           </div>
+
+          {activeChips.length > 0 && !mobile && (
+            <div className="active-filters" role="region" aria-label={t.sidebarFilters}>
+              {activeChips.map((chip) => (
+                <button key={chip.key} className="filter-pill" onClick={chip.clear}>
+                  {chip.dot != null && <TagDot color={chip.dot} />}
+                  <span>{chip.label}</span>
+                  <Icon name="x" size={11} />
+                </button>
+              ))}
+              {activeChips.length > 1 && (
+                <button className="filter-pill-reset" onClick={act.clearFilters}>
+                  {t.resetFilters}
+                </button>
+              )}
+            </div>
+          )}
 
           {!showSidebar && s.tags.length > 0 && (
             <div className="tag-bar" role="group" aria-label={t.tags}>
@@ -1541,7 +1727,7 @@ export function Library() {
 
         <div className="grid-scroller" ref={scroller} onScroll={(e) => onScroll(e.currentTarget.scrollTop)} onPointerDown={mobile ? undefined : onPointerDown}>
           <div
-            className={`grid ${bar ? "selecting" : ""}`}
+            className={`grid ${bar ? "selecting" : ""} ${s.gridAspect === "square" ? "mode-square" : "mode-fit"}`}
             ref={gridRef}
             style={{ height: rows * pitch - GAP + pad * 2 + (!bar ? 0 : box.width <= NARROW ? BAR_ROOM_NARROW : BAR_ROOM), marginTop: box.head }}
           >
@@ -1566,6 +1752,7 @@ export function Library() {
                   tags={tagLine(item)}
                   turn={turnOf(s.turns, item)}
                   name={s.fileNames ? item.name : ""}
+                  square={s.gridAspect === "square"}
                   selected={selected.has(entry.id)}
                   lifted={!!lifted?.has(entry.id)}
                   cursor={entry.id === s.cursor}
@@ -1573,9 +1760,12 @@ export function Library() {
                   left={pad + (i % cols) * pitch}
                   top={pad + Math.floor(i / cols) * pitch}
                   checkLabel={t.selectPhoto}
+                  pickLabel={t.pick}
+                  rejectLabel={t.reject}
                   onPress={onPress}
                   onCheck={onCheck}
                   onOpen={onOpen}
+                  onQuickFlag={mobile ? undefined : onQuickFlag}
                   onContext={mobile ? undefined : onContext}
                   onStack={onStack}
                   onHold={mobile ? onHold : undefined}
@@ -1638,6 +1828,43 @@ export function Library() {
           </div>
         )}
       </div>
+
+      {showInspector && (
+        <aside className="lib-inspector glass" aria-label={t.info}>
+          {inspectedSingle ? (
+            <PhotoInspector
+              item={inspectedSingle}
+              meta={inspectedMeta}
+              variant="library"
+              crop={inspectedUprightCrop}
+              tags={tagsOn(s.tags, s.tagged, inspectedSingle)}
+              histogram={{ path: inspectedSingle.id, look: lookOf(s.looks, inspectedSingle), edge: 0 }}
+              rating={s.ratings[inspectedSingle.id] || 0}
+              flag={flagOf(s.flags, inspectedSingle)}
+              onRate={(n) => void act.rate([inspectedSingle.id], n)}
+              onFlag={(v) => act.flag([inspectedSingle.id], v)}
+              onOpenViewer={() => act.openViewer(inspectedSingle.id)}
+              onOpenTags={() => tagMenu.current?.open()}
+              onReveal={() => void revealItemInDir(inspectedSingle.id).catch((why) => act.notify(String(why)))}
+            />
+          ) : inspectedMembers.length > 1 ? (
+            <BatchInspector
+              items={inspectedMembers}
+              onRate={(n) => void act.rate(inspectedMembers.map((m) => m.id), n)}
+              onFlag={(v) => act.flag(inspectedMembers.map((m) => m.id), v)}
+              onCompare={inspectedMembers.length <= MAX_PANES ? () => act.openViewer(inspectedMembers[0].id, inspectedMembers.map((m) => m.id)) : undefined}
+              onRotate={() => act.turn(inspectedMembers.map((m) => m.id), 1)}
+              onExport={() => act.setSheet("export")}
+              onDelete={() => act.deletePhotos(inspectedMembers.map((m) => m.id))}
+            />
+          ) : (
+            <div className="lib-insp-empty">
+              <Icon name="inspector" size={28} />
+              <p>{t.libInspectorEmpty}</p>
+            </div>
+          )}
+        </aside>
+      )}
     </div>
   );
 }

@@ -73,6 +73,7 @@ export function KeysOverlay({ onClose }: { onClose: () => void }) {
   const wheel = useStore((s) => wheelModeOf(s.settings, s.info?.platform));
   const doubleClick = useStore((s) => s.settings.doubleClick);
   const [focusGroup, setFocusGroup] = useState<Group | null>(null);
+  const [hoveredKey, setHoveredKey] = useState<{ label: string; items: { combo: string; desc: string; group: Group }[] } | null>(null);
   const lines = linesByKey(keys);
 
   useEffect(() => {
@@ -92,12 +93,24 @@ export function KeysOverlay({ onClose }: { onClose: () => void }) {
     const activeGroup = focusGroup && on.length > 0 && !on.some((l) => groupOf(l.action) === focusGroup);
     const muted = focusGroup != null && (!on.length || activeGroup);
     const highlightGroup = focusGroup && on.some((l) => groupOf(l.action) === focusGroup) ? focusGroup : main ? groupOf(main.action) : null;
+    const hoverPayload = on.length
+      ? {
+          label: cap.glyph ?? keyCaps(cap.key ?? "")[0] ?? "",
+          items: on.map((l) => ({
+            combo: `${l.prefix}${keyCaps(cap.key ?? "").join("")}`,
+            desc: t.actions[l.action],
+            group: groupOf(l.action),
+          })),
+        }
+      : null;
     return (
       <div
         key={i}
         className={`cap ${highlightGroup ? `g-${highlightGroup}` : ""} ${cap.key ? "" : "shape"} ${cap.modifier ? "modifier" : ""} ${muted ? "muted" : ""}`}
         style={{ gridColumn: `span ${cap.w ?? 4}` }}
         title={on.map((l) => `${l.prefix}${keyCaps(cap.key ?? "").join("")}  ${t.actions[l.action]}`).join("\n") || undefined}
+        onPointerEnter={() => setHoveredKey(hoverPayload)}
+        onPointerLeave={() => setHoveredKey(null)}
       >
         <b>{cap.glyph ?? keyCaps(cap.key ?? "")[0]}</b>
         {on.map((l) => (
@@ -197,6 +210,18 @@ export function KeysOverlay({ onClose }: { onClose: () => void }) {
                 {r === ROWS.length - 1 && <div className="arrows">{arrows}</div>}
               </div>
             ))}
+          </div>
+          <div className="keys-inspect-bar" aria-live="polite">
+            {hoveredKey ? (
+              hoveredKey.items.map((it) => (
+                <span key={`${it.combo}-${it.desc}`} className={`keys-inspect-chip g-${it.group}`}>
+                  <kbd>{it.combo}</kbd>
+                  <span>{it.desc}</span>
+                </span>
+              ))
+            ) : (
+              <span className="keys-inspect-empty">{t.keysHoverPrompt}</span>
+            )}
           </div>
         </div>
 

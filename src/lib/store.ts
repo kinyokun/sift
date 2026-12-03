@@ -62,6 +62,15 @@ export type UpdateState = {
 /** The scroll wheel in the viewer zooms, goes to the photo after or before, or moves a
  * zoomed photo the way a trackpad scrolls (a sideways swipe then turns the page). */
 export type WheelMode = "zoom" | "turn" | "pan";
+export type ThemeMode = "auto" | "light" | "dark";
+export type GridAspect = "fit" | "square";
+
+/** Applies explicit theme override on the root element (`auto` follows system color scheme). */
+export function applyTheme(theme: ThemeMode) {
+  if (typeof document === "undefined") return;
+  if (theme === "auto") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+}
 
 /** A Mac is used with a trackpad more often than with a wheel. */
 export function wheelModeOf(settings: Settings, platform: string | undefined): WheelMode {
@@ -70,6 +79,10 @@ export function wheelModeOf(settings: Settings, platform: string | undefined): W
 
 export type Settings = {
   lang: "auto" | "zh" | "en";
+  theme: ThemeMode;
+  gridAspect: GridAspect;
+  /** Keep the quick photo inspector open on the right of the library grid on desktop. */
+  libInspector: boolean;
   pair: boolean;
   /** For RAW+JPEG pairs, show the RAW's embedded preview instead of the JPEG. */
   preferRaw: boolean;
@@ -168,6 +181,9 @@ const NO_UPDATE: UpdateState = { phase: "idle", offer: null, progress: null, err
 
 const defaults: Settings = {
   lang: "auto",
+  theme: "auto",
+  gridAspect: "fit",
+  libInspector: false,
   pair: true,
   preferRaw: false,
   subfolders: false,
@@ -223,13 +239,18 @@ function loadSettings(): Settings {
     const { wheelZoom, ...rest } = saved;
     const wheel = typeof wheelZoom === "boolean" ? (wheelZoom ? "zoom" : "pan") : null;
     const sidebarWidth = typeof rest.sidebarWidth === "number" ? Math.max(180, Math.min(360, Math.round(rest.sidebarWidth))) : defaults.sidebarWidth;
-    return { ...defaults, wheel, ...rest, sidebarWidth, keys, keysVersion: KEYS_VERSION };
+    const loaded: Settings = { ...defaults, wheel, ...rest, sidebarWidth, keys, keysVersion: KEYS_VERSION };
+    applyTheme(loaded.theme);
+    return loaded;
   } catch {
+    applyTheme(defaults.theme);
     return defaults;
   }
 }
 
 type Toast = { id: number; text: string };
+export type HudTone = "neutral" | "pick" | "reject" | "gold" | "tint";
+export type HudEvent = { id: number; icon?: string; label: string; tone?: HudTone; stars?: number };
 
 type State = {
   info: AppInfo | null;
@@ -306,6 +327,8 @@ type State = {
   /** The photos the delete sheet is asking about. */
   doomed: DeleteRequest | null;
   toast: Toast | null;
+  hud: HudEvent | null;
+  paletteOpen: boolean;
   update: UpdateState;
   /** The last photos renamed in this folder, and the files that moved for them, for taking it back. */
   renamed: { count: number; moves: [string, string][] } | null;
@@ -383,7 +406,9 @@ type State = {
   loadMeta: (id: string) => Promise<Meta | null>;
   setSheet: (sheet: SheetName | null) => void;
   openSettings: (tab?: SettingsTab) => void;
+  setPaletteOpen: (open: boolean) => void;
   notify: (text: string) => void;
+  flashHud: (event: Omit<HudEvent, "id">) => void;
   /** Saves photos to the system photo library (iOS), Live Photos as Live Photos. */
   saveToPhotos: (items: Item[]) => Promise<void>;
   /** Looks for a newer release, and with automatic updates on downloads it in the background. A check
@@ -615,6 +640,8 @@ function withTags(tags: Tag[], changed: Tag[] | undefined): Tag[] {
 }
 
 let toastSeq = 0;
+let hudSeq = 0;
+let hudTimer: ReturnType<typeof setTimeout> | undefined;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 /** An update was found while another sheet was open; it is offered when that one closes. */
 let offerWaiting = false;
@@ -1195,10 +1222,13 @@ export const useStore = create<State>((set, get) => {
     settingsTab: "general",
     doomed: null,
     toast: null,
+    hud: null,
+    paletteOpen: false,
     update: NO_UPDATE,
     renamed: null,
 
     init: async () => {
+      applyTheme(get().settings.theme);
       const info = await api.appInfo();
       set({ info });
       if (info.updater) {
@@ -1241,6 +1271,7 @@ export const useStore = create<State>((set, get) => {
     setSettings: (patch) => {
       const settings = { ...get().settings, ...patch };
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+      if ("theme" in patch) applyTheme(settings.theme);
       set({ settings });
       if ("stacks" in patch) settle();
     },
@@ -1842,10 +1873,17 @@ export const useStore = create<State>((set, get) => {
     openSettings: (tab = "general") => {
       set({ sheet: "settings", settingsTab: tab });
     },
+    setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
     notify: (text) => {
       const id = ++toastSeq;
       set({ toast: { id, text } });
       setTimeout(() => get().toast?.id === id && set({ toast: null }), 2600);
+    },
+    flashHud: (event) => {
+      const id = ++hudSeq;
+      clearTimeout(hudTimer);
+      set({ hud: { id, ...event } });
+      hudTimer = setTimeout(() => get().hud?.id === id && set({ hud: null }), 920);
     },
     saveToPhotos: async (items) => {
       if (!items.length) return get().notify("selectFirst");

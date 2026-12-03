@@ -117,8 +117,8 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
           className={`settings-nav-item ${tab === item.value ? "on" : ""}`}
           onClick={() => (setCapturing(null), setTab(item.value))}
         >
-          <span className="settings-nav-icon">
-            <Icon name={item.icon} size={15} />
+          <span className={`settings-nav-icon tone-${item.value}`}>
+            <Icon name={item.icon} size={14} />
           </span>
           <span>{item.label}</span>
         </button>
@@ -150,6 +150,29 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
                 onChange={(lang) => setSettings({ lang })}
               />
             </Row>
+            <Row label={t.appearance}>
+              <Segmented
+                value={settings.theme}
+                options={[
+                  { value: "auto", label: t.themeAuto },
+                  { value: "light", label: t.themeLight },
+                  { value: "dark", label: t.themeDark },
+                ]}
+                onChange={(theme) => setSettings({ theme })}
+              />
+            </Row>
+            {!mobile && (
+              <Row label={t.gridStyle}>
+                <Segmented
+                  value={settings.gridAspect}
+                  options={[
+                    { value: "fit", label: t.gridFit },
+                    { value: "square", label: t.gridSquare },
+                  ]}
+                  onChange={(gridAspect) => setSettings({ gridAspect })}
+                />
+              </Row>
+            )}
           </div>
 
           <h4>{t.photosGroup}</h4>

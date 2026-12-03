@@ -1,7 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { NO_LOOK, api, fileName, imageUrl, isHeifPath, isRawPath, type Item, type Meta, type Tag } from "../lib/api";
+import { NO_LOOK, api, fileName, isHeifPath, isRawPath, type Item, type Meta } from "../lib/api";
 import { editIn } from "../lib/editor";
 import { importLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
@@ -12,7 +12,7 @@ import { fitCrop, turnRect, turnedSize } from "../lib/turn";
 import { IconButton, Menu, NumberSlider, Stars, tipProps, type MenuItem } from "../ui/controls";
 import { Icon } from "../ui/Icon";
 import { CROP_RATIOS, GUIDE_MODES, ROTATABLE_GUIDES, centeredCrop, parseRatio, ratioOf, swapRatio, type Crop } from "./Overlay";
-import { Histogram } from "./Histogram";
+import { PhotoInspector, exposureLine, formatShutter } from "./Inspector";
 import { LookWall } from "./LookWall";
 import { LiveEditor, LiveMovie, LivePreview, MIN_LIVE_FRAMES, type LiveDraft } from "./Live";
 import { StackStrip } from "./StackStrip";
@@ -21,22 +21,7 @@ import { ComparePicker, MAX_PANES, SLOT_BAR, SlotBar, paneGrid } from "./Compare
 import { Pane, fullUrlOf, lookSource, screenUrlOf, wheelNotch, type Nudge, type PaneHandle, type PaneStatus } from "./Pane";
 import { TagDot, TagMenu, tagsOn, type TagMenuHandle } from "./Tags";
 
-export function formatShutter(s: number): string {
-  return s >= 1 ? `${Number(s.toFixed(1))}s` : `1/${Math.round(1 / s)}s`;
-}
-
-export function exposureLine(meta: Meta): string {
-  const x = meta.exif;
-  return [
-    x.focal ? `${Math.round(x.focal)}mm` : "",
-    x.aperture ? `f/${Number(x.aperture.toFixed(1))}` : "",
-    x.shutter ? formatShutter(x.shutter) : "",
-    x.iso ? `ISO ${x.iso}` : "",
-    x.bias ? `${x.bias > 0 ? "+" : ""}${Number(x.bias.toFixed(1))} EV` : "",
-  ]
-    .filter(Boolean)
-    .join("  ");
-}
+export { exposureLine, formatShutter };
 
 /** A photo's size in pixels as it is shown: upright, then turned. */
 function shownSize(meta: Meta, turn: number): { w: number; h: number } {
@@ -46,294 +31,6 @@ function shownSize(meta: Meta, turn: number): { w: number; h: number } {
 
 /** Unconfirmed crops of the photos left while one was being drawn, by photo: going back finds it as it was. */
 const drafts = new Map<string, { crop: Crop; ratio: string }>();
-
-type InfoProps = {
-  item: Item;
-  meta: Meta | null;
-  docked: boolean;
-  /** The confirmed crop, as a rectangle of the upright photo. */
-  crop: [number, number, number, number] | null;
-  tags: Tag[];
-  /** What the histogram is taken from; `null` while a look is still rendering. */
-  histogram: { path: string; look: string | null; edge: number } | null;
-  /** Keeps the in-camera recipe as a look of its own; absent when the photo has none to keep. */
-  onSaveLook?: () => void;
-  /** Shows the file in Finder or Explorer; absent where there is none. */
-  onReveal?: () => void;
-};
-
-type InfoRow = {
-  id: string;
-  label: string;
-  value: React.ReactNode;
-  copy: string;
-  action?: React.ReactNode;
-};
-
-function InfoPanel({ item, meta, docked, crop, tags, histogram, onSaveLook, onReveal }: InfoProps) {
-  const t = useT();
-  const platform = useStore((s) => s.info?.platform);
-  const keys = useStore((s) => s.settings.keys);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const copyTimer = useRef(0);
-  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
-
-  const x = meta?.exif;
-  // Ricoh Imaging names its Pentax bodies "PENTAX K-1" and so on.
-  const camera = x ? [x.make?.split(" ")[0], x.model].filter((v, i, a) => v && !(i === 0 && (a[1]?.toUpperCase().includes(v.toUpperCase()) || a[1]?.startsWith("PENTAX ")))).join(" ") : "";
-  const look = meta?.look;
-  const tilt = tiltOf(meta);
-  // Only worth a mention when the sensor is not full frame.
-  const equivalent = x?.focal35 && x.focal && Math.abs(x.focal35 - x.focal) > 1 ? t.equiv(x.focal35) : "";
-  const shooting = [t.programs[x?.program ?? 0], t.meterings[x?.metering ?? 0], x?.flash ? t.flashFired : ""].filter(Boolean).join("  ·  ");
-  const copyText = (id: string, text: string) => {
-    if (!text) return;
-    navigator.clipboard
-      ?.writeText(text)
-      .then(() => {
-        setCopiedId(id);
-        window.clearTimeout(copyTimer.current);
-        copyTimer.current = window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1200);
-        useStore.getState().notify("copiedValue");
-      })
-      .catch(() => {});
-  };
-  const fileLabel = [...item.paths, ...(item.live && !item.paths.includes(item.live) ? [item.live] : [])].map((p) => p.split(/[\\/]/).pop()).join("  +  ");
-  const exposureText = meta ? [exposureLine(meta), equivalent].filter(Boolean).join("  ·  ") : "";
-  const hasExposureGrid = !!(x?.focal || x?.aperture || x?.shutter || x?.iso);
-  const biasText = x?.bias ? `${x.bias > 0 ? "+" : ""}${Number(x.bias.toFixed(1))} EV` : "";
-  const dimText = x?.width && x.height ? `${x.width} × ${x.height}` : meta && !meta.raw && meta.preview_width ? `${meta.preview_width} × ${meta.preview_height}` : "";
-  const sizeText = item.size < 1048576 ? `${Math.max(1, Math.round(item.size / 1024))} KB` : `${(item.size / 1048576).toFixed(1)} MB`;
-  const formatBadge = item.raw ? (!item.paired ? "RAW" : item.paths.some(isHeifPath) ? "RAW+HEIF" : "RAW+JPG") : "";
-  const folderPath = item.id.replace(/[\\/][^\\/]*$/, "");
-  const wbText = x?.manual_wb == null ? "" : x.manual_wb ? t.wbManual : t.wbAuto;
-  const hdrText = meta?.hdr ? t.hdrKinds[meta.hdr] : "";
-  const levelText = tilt !== null ? t.levelLine(tilt, meta?.level?.pitch ?? null) : "";
-
-  const focalValue = x?.focal ? `${Math.round(x.focal)}mm` : "";
-  const apertureValue = x?.aperture ? `f/${Number(x.aperture.toFixed(1))}` : "";
-  const shutterValue = x?.shutter ? formatShutter(x.shutter) : "";
-  const isoValue = x?.iso ? `ISO ${x.iso}` : "";
-
-  const cameraRows: InfoRow[] = [
-    camera && { id: "camera", label: t.camera, value: camera, copy: camera },
-    x?.lens && { id: "lens", label: t.lens, value: x.lens, copy: x.lens },
-    shooting && { id: "shooting", label: t.shooting, value: shooting, copy: shooting },
-    wbText && { id: "wb", label: t.whiteBalance, value: wbText, copy: wbText },
-    hdrText && { id: "hdr", label: t.hdr, value: hdrText, copy: hdrText },
-    look && {
-      id: "look",
-      label: t.look,
-      value: (
-        <>
-          {look.name}
-          <em className={look.custom ? "recipe" : ""}>{look.custom ? t.lookRecipe : t.lookBuiltIn}</em>
-        </>
-      ),
-      copy: look.name,
-      action: onSaveLook && (
-        <button
-          className="link save-look"
-          onClick={(e) => {
-            e.stopPropagation();
-            onSaveLook();
-          }}
-        >
-          {t.lookSave}
-        </button>
-      ),
-    },
-    meta?.af?.mode && { id: "af", label: t.afMode, value: meta.af.mode, copy: meta.af.mode },
-    levelText && { id: "level", label: t.level, value: levelText, copy: levelText },
-  ].filter(Boolean) as InfoRow[];
-
-  const fileRows: InfoRow[] = [
-    x?.datetime && { id: "taken", label: t.taken, value: x.datetime, copy: x.datetime },
-    dimText && { id: "dim", label: t.dimensions, value: dimText, copy: dimText },
-    sizeText && { id: "size", label: t.fileSize, value: sizeText, copy: sizeText },
-    x?.artist && { id: "artist", label: t.artist, value: x.artist, copy: x.artist },
-    x?.copyright && { id: "copyright", label: t.copyright, value: x.copyright, copy: x.copyright },
-    folderPath && {
-      id: "location",
-      label: t.location,
-      value: <span className="info-path">{folderPath}</span>,
-      copy: folderPath,
-      action: onReveal && (
-        <button
-          className="info-row-action"
-          aria-label={t.revealIn(platform)}
-          {...tipProps(t.revealIn(platform), [keys.reveal])}
-          onClick={(e) => {
-            e.stopPropagation();
-            onReveal();
-          }}
-        >
-          <Icon name="folder" size={14} />
-        </button>
-      ),
-    },
-  ].filter(Boolean) as InfoRow[];
-
-  const renderRow = (row: InfoRow) => {
-    const copied = copiedId === row.id;
-    return (
-      <div className={`info-row-wrap ${copied ? "copied" : ""}`} key={row.id}>
-        <button className="info-row" {...tipProps(copied ? t.valueCopied : t.copyValue)} onClick={() => copyText(row.id, row.copy)}>
-          <small>{row.label}</small>
-          <span className="info-row-val">{row.value}</span>
-          <span className="info-copy-mark" aria-hidden="true">
-            <Icon name={copied ? "check" : "copy"} size={12} />
-          </span>
-        </button>
-        {row.action}
-      </div>
-    );
-  };
-
-  return (
-    <aside className={docked ? "info-side" : "info-panel solid"}>
-      <div className="info-head">
-        <div className="info-head-main">
-          <button
-            className={`copyable info-filename ${copiedId === "filename" ? "copied" : ""}`}
-            {...tipProps(copiedId === "filename" ? t.valueCopied : t.copyValue)}
-            onClick={() => copyText("filename", fileLabel)}
-          >
-            <span>{fileLabel}</span>
-            <Icon name={copiedId === "filename" ? "check" : "copy"} size={12} className="info-inline-copy" />
-          </button>
-          {(formatBadge || meta?.hdr || item.live || biasText) && (
-            <div className="info-badges">
-              {formatBadge && (
-                <button className={`info-badge-btn ${copiedId === "badge-fmt" ? "copied" : ""}`} {...tipProps(t.copyValue)} onClick={() => copyText("badge-fmt", formatBadge)}>
-                  {formatBadge}
-                </button>
-              )}
-              {meta?.hdr && (
-                <button className={`info-badge-btn hdr ${copiedId === "badge-hdr" ? "copied" : ""}`} {...tipProps(t.copyValue)} onClick={() => copyText("badge-hdr", hdrText || "HDR")}>
-                  HDR
-                </button>
-              )}
-              {item.live && (
-                <button className={`info-badge-btn ${copiedId === "badge-live" ? "copied" : ""}`} {...tipProps(t.copyValue)} onClick={() => copyText("badge-live", "LIVE")}>
-                  LIVE
-                </button>
-              )}
-              {biasText && (
-                <button className={`info-badge-btn ev ${copiedId === "badge-ev" ? "copied" : ""}`} {...tipProps(t.copyValue)} onClick={() => copyText("badge-ev", biasText)}>
-                  {biasText}
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className="info-hist-card">
-        <Histogram request={histogram} crop={crop} />
-      </div>
-
-      {hasExposureGrid && (
-        <section className="info-section">
-          <div className="info-section-head">
-            <header>{t.exposure}</header>
-            {exposureText && (
-              <button
-                className={`info-copy-all ${copiedId === "exposure-all" ? "copied" : ""}`}
-                onClick={() => copyText("exposure-all", exposureText)}
-              >
-                <Icon name={copiedId === "exposure-all" ? "check" : "copy"} size={11} />
-                <span>{copiedId === "exposure-all" ? t.valueCopied : t.copyExposure}</span>
-              </button>
-            )}
-          </div>
-          <div className="exif-grid">
-            <button
-              className={`exif-tile ${copiedId === "focal" ? "copied" : ""}`}
-              disabled={!focalValue}
-              {...tipProps(focalValue ? (copiedId === "focal" ? t.valueCopied : t.copyValue) : "")}
-              onClick={() => copyText("focal", [focalValue, equivalent].filter(Boolean).join(" "))}
-            >
-              <small>{t.focalLabel}</small>
-              <strong>{focalValue || "—"}</strong>
-              {equivalent && <em>{equivalent}</em>}
-            </button>
-            <button
-              className={`exif-tile ${copiedId === "aperture" ? "copied" : ""}`}
-              disabled={!apertureValue}
-              {...tipProps(apertureValue ? (copiedId === "aperture" ? t.valueCopied : t.copyValue) : "")}
-              onClick={() => copyText("aperture", apertureValue)}
-            >
-              <small>{t.apertureLabel}</small>
-              <strong>{apertureValue || "—"}</strong>
-            </button>
-            <button
-              className={`exif-tile ${copiedId === "shutter" ? "copied" : ""}`}
-              disabled={!shutterValue}
-              {...tipProps(shutterValue ? (copiedId === "shutter" ? t.valueCopied : t.copyValue) : "")}
-              onClick={() => copyText("shutter", shutterValue)}
-            >
-              <small>{t.shutterLabel}</small>
-              <strong>{shutterValue || "—"}</strong>
-            </button>
-            <button
-              className={`exif-tile ${copiedId === "iso" ? "copied" : ""}`}
-              disabled={!isoValue}
-              {...tipProps(isoValue ? (copiedId === "iso" ? t.valueCopied : t.copyValue) : "")}
-              onClick={() => copyText("iso", isoValue)}
-            >
-              <small>{t.isoLabel}</small>
-              <strong>{x?.iso ? `${x.iso}` : "—"}</strong>
-            </button>
-          </div>
-        </section>
-      )}
-
-      {tags.length > 0 && (
-        <section className="info-section">
-          <header>{t.tags}</header>
-          <div className="info-tags">
-            {tags.map((tag) => (
-              <button
-                key={tag.id}
-                className={copiedId === `tag-${tag.id}` ? "copied" : ""}
-                {...tipProps(copiedId === `tag-${tag.id}` ? t.valueCopied : t.copyValue)}
-                onClick={() => copyText(`tag-${tag.id}`, tag.name)}
-              >
-                <TagDot color={tag.color} />
-                {tag.name}
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {cameraRows.length > 0 && (
-        <section className="info-section">
-          <header>{t.inspectorCamera}</header>
-          <div className="info-rows">{cameraRows.map(renderRow)}</div>
-        </section>
-      )}
-
-      {fileRows.length > 0 && (
-        <section className="info-section">
-          <header>{t.inspectorFile}</header>
-          <div className="info-rows">{fileRows.map(renderRow)}</div>
-        </section>
-      )}
-
-      {crop && (
-        <section className="info-section">
-          <header>{t.cropBefore}</header>
-          <div className="before-crop">
-            <img src={imageUrl("thumb", item.id, item.mtime, 512)} alt="" draggable={false} />
-            <i style={{ left: `${crop[0] * 100}%`, top: `${crop[1] * 100}%`, width: `${crop[2] * 100}%`, height: `${crop[3] * 100}%` }} />
-          </div>
-        </section>
-      )}
-    </aside>
-  );
-}
 
 /** Crop shapes typed in that the crop menu keeps offering. */
 const MAX_CROP_RATIOS = 6;
@@ -661,8 +358,10 @@ export function Viewer() {
   useEffect(() => keepDraft, []);
 
   const toggleEye = () => {
+    const next = !eye;
     if (eye) panes.forEach((p) => p.current?.fit());
-    setEye(!eye);
+    setEye(next);
+    useStore.getState().flashHud({ icon: "eye", label: t.eyeZoom, tone: next ? "tint" : "neutral" });
   };
 
   /** Puts the photo at `index` in one pane; the first pane is the viewer's own position. */
@@ -918,6 +617,7 @@ export function Viewer() {
     if (!current) return;
     useStore.getState().turn([current.id], by);
     if (crop) setCrop(turnRect(crop, by));
+    useStore.getState().flashHud({ icon: "rotate", label: by > 0 ? t.actions.rotateRight : t.actions.rotateLeft, tone: "neutral" });
   };
 
   const resetCrop = () => {
@@ -957,7 +657,12 @@ export function Viewer() {
     useStore.getState().setLook([current.id], options[(at + delta + options.length) % options.length]);
   };
 
-  const cycleGuides = (delta: number) => setGuides((g) => (g + delta + GUIDE_MODES) % GUIDE_MODES);
+  const cycleGuides = (delta: number) =>
+    setGuides((g) => {
+      const next = (g + delta + GUIDE_MODES) % GUIDE_MODES;
+      useStore.getState().flashHud({ icon: "guides", label: `${t.guides}: ${t.guideNames[next]}`, tone: next ? "tint" : "neutral" });
+      return next;
+    });
   const rotateGuides = () => setFlip((f) => (f + 1) % 4);
 
   /** After marking a photo, optionally move on (not while comparing). The photo was looked at,
@@ -972,13 +677,24 @@ export function Viewer() {
   const setFlag = (value: number) => {
     if (!current) return;
     const clear = flagOf(flags, current) === value;
-    useStore.getState().flag([current.id], clear ? 0 : value);
+    const next = clear ? 0 : value;
+    const st = useStore.getState();
+    st.flag([current.id], next);
+    st.flashHud(
+      next === 1
+        ? { icon: "check", label: t.pick, tone: "pick" }
+        : next === -1
+          ? { icon: "x", label: t.reject, tone: "reject" }
+          : { icon: "flagOff", label: t.actions.unflag, tone: "neutral" },
+    );
     if (!clear) advance();
   };
 
   const setRating = (n: number) => {
     if (!current) return;
-    useStore.getState().rate([current.id], n);
+    const st = useStore.getState();
+    st.rate([current.id], n);
+    st.flashHud(n > 0 ? { stars: n, label: `${n} ★`, tone: "gold" } : { icon: "star", label: t.ratingCleared, tone: "neutral" });
     if (n > 0) advance();
   };
 
@@ -1018,16 +734,27 @@ export function Viewer() {
     }
   };
 
-  const toggleClipping = () => useStore.getState().setSettings({ clipping: !settings.clipping });
+  const toggleClipping = () => {
+    const next = !settings.clipping;
+    const st = useStore.getState();
+    st.setSettings({ clipping: next });
+    st.flashHud({ icon: "clip", label: t.clipping, tone: next ? "tint" : "neutral" });
+  };
 
   const toggleLevel = () => {
-    if (!settings.level && tiltOf(currentMeta) === null) useStore.getState().notify("noLevelData");
-    useStore.getState().setSettings({ level: !settings.level });
+    const next = !settings.level;
+    const st = useStore.getState();
+    if (next && tiltOf(currentMeta) === null) st.notify("noLevelData");
+    else st.flashHud({ icon: "level", label: t.level, tone: next ? "tint" : "neutral" });
+    st.setSettings({ level: next });
   };
 
   const toggleAf = () => {
-    if (!settings.focusPoints && !currentMeta?.af) useStore.getState().notify("noFocusData");
-    useStore.getState().setSettings({ focusPoints: !settings.focusPoints });
+    const next = !settings.focusPoints;
+    const st = useStore.getState();
+    if (next && !currentMeta?.af) st.notify("noFocusData");
+    else st.flashHud({ icon: "focus", label: t.focusPoints, tone: next ? "tint" : "neutral" });
+    st.setSettings({ focusPoints: next });
   };
 
   /** Puts the picture on screen on the clipboard, turned as it is shown. */
@@ -1098,7 +825,7 @@ export function Viewer() {
   const onKeyRef = useRef<(e: KeyboardEvent) => void>(() => {});
   onKeyRef.current = (e: KeyboardEvent) => {
       const st = useStore.getState();
-      if (st.sheet || isTyping(e) || !current) return;
+      if (st.sheet || st.paletteOpen || isTyping(e) || !current) return;
       if (wall) {
         // The wall takes the keyboard: its own key or Escape closes it.
         if (e.key === "Escape" || actionFor(st.settings.keys, e) === "wall") {
@@ -1459,6 +1186,7 @@ export function Viewer() {
                   <Icon name="back" size={12} />
                   <Icon name="forward" size={12} />
                 </div>
+                {draggingSplit && <span className="curtain-pct">{Math.round(split)}%</span>}
               </div>
               {!immersive &&
                 slotItems.map(
@@ -1689,9 +1417,34 @@ export function Viewer() {
         </div>
       </div>
 
-      {docked && <InfoPanel item={current} meta={currentMeta} docked crop={uprightCrop} tags={currentTags} histogram={histogramOf} onSaveLook={saveLook} onReveal={mobile ? undefined : reveal} />}
+      {docked && (
+        <PhotoInspector
+          item={current}
+          meta={currentMeta}
+          variant="viewer-docked"
+          crop={uprightCrop}
+          tags={currentTags}
+          histogram={histogramOf}
+          clippingOn={settings.clipping}
+          onToggleClipping={toggleClipping}
+          onOpenTags={openTags}
+          onSaveLook={saveLook}
+          onReveal={mobile ? undefined : reveal}
+        />
+      )}
       {showInfo && mobile && !immersive && (
-        <InfoPanel item={current} meta={currentMeta} docked={false} crop={uprightCrop} tags={currentTags} histogram={histogramOf} onSaveLook={saveLook} />
+        <PhotoInspector
+          item={current}
+          meta={currentMeta}
+          variant="viewer-floating"
+          crop={uprightCrop}
+          tags={currentTags}
+          histogram={histogramOf}
+          clippingOn={settings.clipping}
+          onToggleClipping={toggleClipping}
+          onOpenTags={openTags}
+          onSaveLook={saveLook}
+        />
       )}
       {wall && (
         <LookWall
@@ -1709,25 +1462,32 @@ export function Viewer() {
       )}
 
       <header className="viewer-bar" ref={topBar} data-tauri-drag-region>
-        <IconButton icon="back" label={t.back} onClick={() => useStore.getState().closeViewer()} keys={mobile ? undefined : ["Escape"]} />
-        <div className="viewer-title" data-tauri-drag-region>
-          <strong data-tauri-drag-region>{current.name}</strong>
-          <span data-tauri-drag-region>
-            {position + 1} / {viewer.ids.length}
-            {current.dir && ` · ${current.dir}`}
-            {current.raw && <em>{!current.paired ? "RAW" : current.paths.some(isHeifPath) ? "RAW+HEIF" : "RAW+JPG"}</em>}
-            {current.live && <em>LIVE</em>}
-            {look?.custom && <em className="recipe">{look.name}</em>}
-            {savedCrop && <em>{t.cropped}</em>}
-            {currentTags.map((tag) => (
-              <em className="tag" key={tag.id}>
-                <TagDot color={tag.color} />
-                {tag.name}
-              </em>
-            ))}
-          </span>
+        <div className="viewer-bar-start" data-tauri-drag-region>
+          <IconButton icon="back" label={t.back} className="viewer-back-btn" onClick={() => useStore.getState().closeViewer()} keys={mobile ? undefined : ["Escape"]} />
+          <div className="viewer-title" data-tauri-drag-region>
+            <strong data-tauri-drag-region>{current.name}</strong>
+            <span data-tauri-drag-region>
+              {position + 1} / {viewer.ids.length}
+              {current.dir && ` · ${current.dir}`}
+              {current.raw && <em>{!current.paired ? "RAW" : current.paths.some(isHeifPath) ? "RAW+HEIF" : "RAW+JPG"}</em>}
+              {current.live && <em>LIVE</em>}
+              {look?.custom && <em className="recipe">{look.name}</em>}
+              {savedCrop && <em>{t.cropped}</em>}
+              {currentTags.map((tag) => (
+                <em className="tag" key={tag.id}>
+                  <TagDot color={tag.color} />
+                  {tag.name}
+                </em>
+              ))}
+            </span>
+          </div>
         </div>
-        <div className="viewer-bar-end" data-tauri-drag-region>
+        {!docked && !mobile && currentMeta && exposureLine(currentMeta) && (
+          <div className="viewer-exif-pill glass" data-tauri-drag-region>
+            <span>{exposureLine(currentMeta)}</span>
+          </div>
+        )}
+        <div className="viewer-bar-end glass" data-tauri-drag-region>
           {zoom.percent > 0 && (
             <button
               className={`zoom-pill ${!zoom.fit ? "zoomed" : ""}`}
@@ -1736,6 +1496,15 @@ export function Viewer() {
             >
               {zoom.percent}%
             </button>
+          )}
+          {!mobile && (
+            <IconButton
+              icon="command"
+              size={15}
+              label={t.commandPalette}
+              keys={["Mod+K"]}
+              onClick={() => useStore.getState().setPaletteOpen(true)}
+            />
           )}
           {info?.save_to_photos && <IconButton icon="save" label={t.saveToPhotos} onClick={() => useStore.getState().saveToPhotos([current])} />}
           {!mobile && filmstripItems.length > 1 && (
@@ -1746,7 +1515,7 @@ export function Viewer() {
               onClick={() => useStore.getState().setSettings({ filmstrip: !settings.filmstrip })}
             />
           )}
-          <IconButton icon="info" label={t.info} active={showInfo} onClick={toggleInfo} keys={[keys.info]} />
+          <IconButton icon="inspector" label={t.info} active={showInfo} onClick={toggleInfo} keys={[keys.info]} />
           <Menu label={t.more} items={viewerMoreItems} button={<Icon name="more" />} />
         </div>
       </header>

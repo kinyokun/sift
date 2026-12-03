@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { NO_LOOK, imageUrl, isRawPath, type Item, type LookInfo } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import { useWheelSize } from "../lib/wheelSize";
 import { IconButton, tipProps } from "../ui/controls";
+import { Icon } from "../ui/Icon";
 
 /** Long edge of a tile's rendition. */
 const TILE_EDGE = 640;
@@ -39,6 +40,7 @@ export function LookWall({ item, source, looks, current, turn, onChoose, onClose
   const setTile = (wallTile: number) => useStore.getState().setSettings({ wallTile });
   const grid = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
+  const [query, setQuery] = useState("");
   useLayoutEffect(() => {
     const el = grid.current;
     if (!el) return;
@@ -62,12 +64,18 @@ export function LookWall({ item, source, looks, current, turn, onChoose, onClose
       if (hit) hit.click();
     },
   });
-  const tiles: { id: string | null; name: string; url: string }[] = [
-    // Looks make ordinary pictures, so the photo as shot is one here too.
-    { id: null, name: t.lookAsShot, url: imageUrl("screen", item.id, item.mtime, 1024, undefined, true) },
-    ...(item.paths.some(isRawPath) ? [{ id: NO_LOOK, name: t.original, url: imageUrl("look", source.path, item.mtime, edge, NO_LOOK) }] : []),
-    ...looks.map((l) => ({ id: l.id, name: l.name, url: imageUrl("look", source.path, item.mtime, edge, l.id) })),
-  ];
+  const allTiles = useMemo(
+    () => [
+      // Looks make ordinary pictures, so the photo as shot is one here too.
+      { id: null as string | null, name: t.lookAsShot, url: imageUrl("screen", item.id, item.mtime, 1024, undefined, true) },
+      ...(item.paths.some(isRawPath) ? [{ id: NO_LOOK as string | null, name: t.original, url: imageUrl("look", source.path, item.mtime, edge, NO_LOOK) }] : []),
+      ...looks.map((l) => ({ id: l.id as string | null, name: l.name, url: imageUrl("look", source.path, item.mtime, edge, l.id) })),
+    ],
+    [item.id, item.mtime, item.paths, source.path, edge, looks, t.lookAsShot, t.original],
+  );
+  const q = query.trim().toLowerCase();
+  const tiles = useMemo(() => (q ? allTiles.filter((tile) => tile.name.toLowerCase().includes(q)) : allTiles), [allTiles, q]);
+
   // Tiles are asked for in order, a few at a time; `settled` counts those that arrived or failed.
   const [settled, setSettled] = useState<Record<string, true>>({});
   useEffect(() => setSettled({}), [item.id]);
@@ -76,9 +84,38 @@ export function LookWall({ item, source, looks, current, turn, onChoose, onClose
 
   return (
     <div className="look-wall" onClick={onClose}>
-      <header>
-        <strong>{t.lookWallTitle}</strong>
-        <span className="spacer" />
+      <header className="look-wall-header glass" onClick={(e) => e.stopPropagation()} data-tauri-drag-region>
+        <div className="look-wall-title" data-tauri-drag-region>
+          <strong data-tauri-drag-region>{t.lookWallTitle}</strong>
+          <span className="look-wall-count">{tiles.length}</span>
+        </div>
+        {allTiles.length > 6 && (
+          <label className="look-wall-search">
+            <Icon name="search" size={14} />
+            <input
+              type="text"
+              value={query}
+              placeholder={t.filterLooks}
+              aria-label={t.filterLooks}
+              spellCheck={false}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (query) setQuery("");
+                  else onClose();
+                }
+              }}
+            />
+            {query && (
+              <button className="lib-search-clear" aria-label={t.clearSearch} onClick={() => setQuery("")}>
+                <Icon name="x" size={12} />
+              </button>
+            )}
+          </label>
+        )}
+        <span className="spacer" data-tauri-drag-region />
         <input
           className="slider size-slider wall-size"
           type="range"
@@ -88,30 +125,37 @@ export function LookWall({ item, source, looks, current, turn, onChoose, onClose
           value={shown}
           {...tipProps(`${t.size} · ${t.pinchOrCtrl}`)}
           aria-label={t.size}
-          onClick={(e) => e.stopPropagation()}
           onChange={(e) => setTile(Number(e.target.value))}
         />
         <IconButton icon="x" label={t.close} onClick={onClose} keys={["Escape"]} />
       </header>
       <div className="look-wall-grid" ref={grid} style={{ "--tile": `${shown}px` } as CSSProperties}>
-        {tiles.map((tile, i) => (
-          <button
-            key={tile.id ?? "as-shot"}
-            className={`look-tile ${tile.id === current ? "on" : ""}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onChoose(tile.id);
-            }}
-          >
-            <span
-              className={`look-tile-image ${turn ? `turned ${turn % 2 ? "quarter" : ""}` : ""} ${settled[tile.url] ? "" : "loading"}`}
-              style={turn ? ({ "--turn": `${turn * 90}deg` } as CSSProperties) : undefined}
+        {tiles.map((tile, i) => {
+          const active = tile.id === current;
+          return (
+            <button
+              key={tile.id ?? "as-shot"}
+              className={`look-tile ${active ? "on" : ""}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onChoose(tile.id);
+              }}
             >
-              {i < done + atOnce && <img src={tile.url} alt="" draggable={false} decoding="async" onLoad={() => settle(tile.url)} onError={() => settle(tile.url)} />}
-            </span>
-            <span className="look-tile-name">{tile.name}</span>
-          </button>
-        ))}
+              <span
+                className={`look-tile-image ${turn ? `turned ${turn % 2 ? "quarter" : ""}` : ""} ${settled[tile.url] ? "" : "loading"}`}
+                style={turn ? ({ "--turn": `${turn * 90}deg` } as CSSProperties) : undefined}
+              >
+                {i < done + atOnce && <img src={tile.url} alt="" draggable={false} decoding="async" onLoad={() => settle(tile.url)} onError={() => settle(tile.url)} />}
+                {active && (
+                  <span className="look-tile-check" aria-hidden="true">
+                    <Icon name="check" size={12} />
+                  </span>
+                )}
+              </span>
+              <span className="look-tile-name">{tile.name}</span>
+            </button>
+          );
+        })}
       </div>
     </div>
   );

@@ -2,6 +2,8 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
 import { Icon } from "./ui/Icon";
+import { ActionHud } from "./components/ActionHud";
+import { CommandPalette } from "./components/CommandPalette";
 import { Library } from "./components/Library";
 import { Viewer } from "./components/Viewer";
 import { Welcome, openFile } from "./components/Welcome";
@@ -118,7 +120,15 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const st = useStore.getState();
-      if (isTyping(e)) return;
+      // Spotlight-style Command Palette: Cmd+K / Ctrl+K on desktop
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.code === "KeyK" || e.key.toLowerCase() === "k") && !st.info?.mobile) {
+        if (!st.sheet) {
+          e.preventDefault();
+          st.setPaletteOpen(!st.paletteOpen);
+          return;
+        }
+      }
+      if (st.paletteOpen || isTyping(e)) return;
       // Standard macOS / desktop Settings shortcut: Cmd+, / Ctrl+,
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.code === "Comma" || e.key === ",") && !st.info?.mobile) {
         e.preventDefault();
@@ -180,6 +190,8 @@ export function App() {
           </div>
         </div>
       )}
+      <CommandPalette />
+      <ActionHud />
       <Toast />
       <Tips />
     </>

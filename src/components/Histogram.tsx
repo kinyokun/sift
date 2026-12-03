@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type Histogram as Data } from "../lib/api";
 import { useT } from "../lib/i18n";
+import { tipProps } from "../ui/controls";
 
 const WIDTH = 256;
 const HEIGHT = 100;
@@ -34,9 +35,12 @@ type Props = {
   request: { path: string; look: string | null; edge: number } | null;
   /** A rectangle of the upright photo. */
   crop: [number, number, number, number] | null;
+  /** Optional handler when clicking shadow/highlight clip badges (e.g. toggle clipping overlay). */
+  clippingOn?: boolean;
+  onToggleClipping?: () => void;
 };
 
-export function Histogram({ request, crop }: Props) {
+export function Histogram({ request, crop, clippingOn, onToggleClipping }: Props) {
   const t = useT();
   const [data, setData] = useState<Data | null>(null);
   const key = request ? `${request.path}|${request.look}|${request.edge}|${crop?.join(",")}` : "";
@@ -57,20 +61,61 @@ export function Histogram({ request, crop }: Props) {
     };
   }, [key]);
 
-  if (!data) return <figure className="histogram" aria-label={t.histogram} />;
+  if (!data) {
+    return (
+      <figure className="histogram loading" aria-label={t.histogram}>
+        <div className="hist-guides" aria-hidden="true">
+          <i />
+          <i />
+          <i />
+        </div>
+      </figure>
+    );
+  }
   const channels = [data.r, data.g, data.b, data.luma].map(smooth);
   const [r, g, b, luma] = channels;
   const peak = peakOf(channels);
+  const lowOn = data.shadows > CLIP_WARNING;
+  const highOn = data.highlights > CLIP_WARNING;
+  const lowTip = `${t.clippedShadows} ${(data.shadows * 100).toFixed(1)}%${onToggleClipping ? ` · ${t.clickToToggleClipping}` : ""}`;
+  const highTip = `${t.clippedHighlights} ${(data.highlights * 100).toFixed(1)}%${onToggleClipping ? ` · ${t.clickToToggleClipping}` : ""}`;
+
   return (
-    <figure className="histogram" aria-label={t.histogram}>
+    <figure className={`histogram ${clippingOn ? "clipping-active" : ""}`} aria-label={t.histogram}>
+      <div className="hist-guides" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </div>
       <svg viewBox={`0 0 ${WIDTH - 1} ${HEIGHT}`} preserveAspectRatio="none">
         <path className="r" d={area(r, peak)} />
         <path className="g" d={area(g, peak)} />
         <path className="b" d={area(b, peak)} />
         <path className="l" d={area(luma, peak)} />
       </svg>
-      <i className={`clip low ${data.shadows > CLIP_WARNING ? "on" : ""}`} data-tip={`${t.clippedShadows} ${(data.shadows * 100).toFixed(1)}%`} />
-      <i className={`clip high ${data.highlights > CLIP_WARNING ? "on" : ""}`} data-tip={`${t.clippedHighlights} ${(data.highlights * 100).toFixed(1)}%`} />
+      {onToggleClipping ? (
+        <>
+          <button
+            className={`clip low ${lowOn ? "on" : ""} ${clippingOn ? "armed" : ""}`}
+            aria-label={lowTip}
+            aria-pressed={clippingOn}
+            {...tipProps(lowTip)}
+            onClick={onToggleClipping}
+          />
+          <button
+            className={`clip high ${highOn ? "on" : ""} ${clippingOn ? "armed" : ""}`}
+            aria-label={highTip}
+            aria-pressed={clippingOn}
+            {...tipProps(highTip)}
+            onClick={onToggleClipping}
+          />
+        </>
+      ) : (
+        <>
+          <i className={`clip low ${lowOn ? "on" : ""}`} {...tipProps(lowTip)} />
+          <i className={`clip high ${highOn ? "on" : ""}`} {...tipProps(highTip)} />
+        </>
+      )}
     </figure>
   );
 }
