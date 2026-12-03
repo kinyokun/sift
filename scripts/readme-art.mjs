@@ -90,6 +90,8 @@ for (const lang of ["zh", "en"]) {
     ["tag-export", "tags-export"],
     ["apple-photos", "showcase07-apple-photos"],
     ["keys", "showcase07-keys"],
+    ["inspector", "showcase10-inspector"],
+    ["palette", "showcase10-palette"],
     ["windows", "light-grid", { mac: false, light: true }],
   ]) if (has(lang, src)) await framed(`${name}-${lang}`, L(src), opts);
   if (has(lang, "phone-grid")) {

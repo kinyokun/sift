@@ -20,8 +20,8 @@ const lookFiles = (process.env.LOOKS ?? "").split(",").filter(Boolean);
 const bridge = "http://127.0.0.1:4777";
 const base = `http://localhost:1420/?bridge=${bridge}&pick=${encodeURIComponent(folder)}${lookFiles.map((l) => `&look=${encodeURIComponent(l)}`).join("")}`;
 const T = {
-  zh: { looks: "滤镜", importLooks: "导入滤镜…", export: "导出", frame: "加参数边框", livePhoto: "实况照片", byTag: "按标签分文件夹", shown: "当前显示", more: "更多", transfer: "局域网传输", tags: ["交付客户", "发朋友圈", "打印"], dest: "/Users/me/Pictures/精选", locale: "zh-CN" },
-  en: { looks: "Looks", importLooks: "Import looks…", export: "Export", frame: "Add info frame", livePhoto: "Live Photo", byTag: "A folder for each tag", shown: "Shown", more: "More", transfer: "Local Transfer", tags: ["Client", "Instagram", "Print"], dest: "/Users/me/Pictures/Picks", locale: "en-US" },
+  zh: { looks: "滤镜", importLooks: "导入滤镜…", export: "导出", frame: "加参数边框", livePhoto: "实况照片", byTag: "按标签分文件夹", shown: "当前筛选", more: "更多", transfer: "局域网传输", tags: ["交付客户", "发朋友圈", "打印"], dest: "/Users/me/Pictures/精选", locale: "zh-CN" },
+  en: { looks: "Looks", importLooks: "Import looks…", export: "Export", frame: "Add info frame", livePhoto: "Live Photo", byTag: "A folder for each tag", shown: "Filtered", more: "More", transfer: "Local Transfer", tags: ["Client", "Instagram", "Print"], dest: "/Users/me/Pictures/Picks", locale: "en-US" },
 }[lang];
 
 const browser = await chromium.launch({ channel: "chrome" });
@@ -36,7 +36,7 @@ async function session(name, { width, height, mobile = false, scheme = "dark", p
   const page = await context.newPage();
   page.on("pageerror", (e) => console.log(`[${name}] page error: ${e.message}`));
   page.on("response", async (r) => r.status() >= 400 && console.log(`[${name}] ${r.status()} ${decodeURIComponent(r.url()).slice(0, 200)} ${(await r.text().catch(() => "")).slice(0, 200)}`));
-  await page.addInitScript((settings) => localStorage.setItem("sift.settings", settings), JSON.stringify({ onboarded: true, folderResults: false }));
+  await page.addInitScript((settings) => localStorage.setItem("sift.settings", settings), JSON.stringify({ onboarded: true, folderResults: false, xmpSync: false }));
   await page.goto(`${base}&platform=${platform}${mobile ? "&mobile" : ""}`);
   const shot = async (label) => {
     await page.waitForTimeout(400);
@@ -91,6 +91,7 @@ const rate = async (page) => {
     await cell(page, name).click();
     for (const k of keys) await page.keyboard.press(k);
   }
+  await page.waitForTimeout(1050);
 };
 const importLooks = async (page) => {
   await page.locator(`.dock [aria-label="${T.looks}"]`).click();
@@ -243,6 +244,7 @@ await session("showcase07", desktop, async (page, shot) => {
       ...cur,
       onboarded: true,
       folderResults: false,
+      xmpSync: false,
       recents: [
         folder,
         "/Users/me/Pictures/2026-Kyoto-RAW",
@@ -288,9 +290,11 @@ await session("showcase07", desktop, async (page, shot) => {
   await shot("context-menu");
   await page.keyboard.press("Escape");
 
-  // Redesigned Keys overlay
+  // Redesigned Keys overlay (hover a key to showcase the live inspect detail bar)
   await page.keyboard.press("Backquote");
   await page.locator(".keys-overlay").waitFor();
+  await page.locator(".cap.g-mark").first().hover();
+  await page.waitForTimeout(200);
   await shot("keys");
   await page.keyboard.press("Escape");
 
@@ -315,6 +319,34 @@ await session("showcase07", desktop, async (page, shot) => {
   await page.keyboard.press("R");
   await page.waitForTimeout(600);
   await shot("level-crop");
+});
+
+// 0.10.0 Liquid Glass studio showcase: Library Quick Inspector + Square Grid + Exact Multi-Select Stars, and Cmd+K Command Palette.
+await session("showcase10", desktop, async (page, shot) => {
+  await openLibrary(page);
+  await rate(page);
+  await cell(page, "kingfisher-on-a-rock").click();
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(900);
+  // Switch to Apple Photos Square Crop mode
+  await page.locator(".toolbar .size-slider + .icon-button").click();
+  await page.waitForTimeout(500);
+  // Show exact multi-select star filtering (4★ + 5★) with active filter chips
+  await page.locator(".sb-stars-row button", { hasText: "4★" }).click();
+  await page.locator(".sb-stars-row button", { hasText: "5★" }).click();
+  await page.waitForTimeout(400);
+  await cell(page, "kingfisher-on-a-rock").click();
+  await page.waitForTimeout(700);
+  await page.mouse.move(5, 890);
+  await shot("inspector");
+
+  // Reset stars & open Spotlight Command Palette (Cmd+K)
+  await page.locator(".sb-stars-row button").first().click();
+  await page.waitForTimeout(300);
+  await page.keyboard.press("Meta+k");
+  await page.locator(".cmd-palette").waitFor();
+  await page.waitForTimeout(300);
+  await shot("palette");
 });
 
 await session("light", { ...desktop, scheme: "light", platform: "windows" }, async (page, shot) => {

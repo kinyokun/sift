@@ -14,7 +14,7 @@ For RAW files Sift shows the preview the camera wrote into the file, so the next
 [![CI](https://github.com/kinyokun/sift/actions/workflows/ci.yml/badge.svg)](https://github.com/kinyokun/sift/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/kinyokun/sift?color=3a3d4a)](LICENSE)
 
-[**Download for macOS / Windows**](https://github.com/kinyokun/sift/releases/latest) · [Workspace](#workspace-filmstrip-and-pro-exif-inspector) · [Apple Photos](#native-apple-photos-macos) · [Features](#no-waiting-for-raw-decoding) · [Performance](#performance) · [中文](README.md)
+[**Download for macOS / Windows**](https://github.com/kinyokun/sift/releases/latest) · [Workspace](#workspace-command-palette-and-quick-inspector) · [Apple Photos](#native-apple-photos-macos) · [Features](#no-waiting-for-raw-decoding) · [Performance](#performance) · [中文](README.md)
 
 <img src="docs/readme/hero-en.webp" alt="Sift's photo grid on the desktop and its viewer on a phone" width="100%">
 
@@ -29,16 +29,20 @@ For RAW files Sift shows the preview the camera wrote into the file, so the next
 </tr>
 </table>
 
-## Workspace, filmstrip and Pro EXIF inspector
+## Workspace, Command Palette and Quick Inspector
 
-The desktop workspace puts your culling progress bar, flag counts, star/HDR quick filters, subfolders and tags in a collapsible, resizable left sidebar (180–360 px, double-click the divider to reset, `⌘\` / `Ctrl+\` to toggle). Instant filename search lives in the toolbar (`⌘F` / `Ctrl+F`), and right-clicking any photo offers inline 5-star rating and quick tag toggles.
+Redesigned around an Apple-native Liquid Glass aesthetic with live **Auto / Light / Dark** appearance switching. The collapsible, resizable desktop sidebar (180–360 px, double-click the divider to reset, `⌘\` / `Ctrl+\` to toggle) gathers your culling progress percentage, flag counts, **exact multi-select star filters** (e.g. `4★` + `5★`), HDR, tags, and EXIF filters by file type, focal band, camera and lens. The floating toolbar adds instant filename search (`⌘F` / `Ctrl+F`), one-click **Original Ratio / Square Crop** grid switching, dismissible active filter chips, and hover Quick-Cull micro-controls right on grid cells.
 
-In the viewer, a toggleable virtualized filmstrip runs along the bottom while the Pro EXIF inspector on the right pairs a live histogram with a 2×2 focal / aperture / shutter / ISO grid and grouped camera/file metadata—every field (and "Copy all" for exposure) is click-to-copy. Press `` ` `` for the interactive keyboard map with category filters and one-click jump to Settings → Shortcuts (`⌘,` / `Ctrl+,`).
+Press `⌘K` / `Ctrl+K` anywhere for the Spotlight-style Command Palette to fuzzy-search actions, filters, looks, viewer tools, or jump straight to a photo by filename. Press `Tab` in the library for the slide-out Quick Inspector (which automatically becomes a fanned-stack Batch Inspector when 2+ photos are selected). In the viewer, a virtualized filmstrip sits above the floating glass dock alongside the unified Pro EXIF inspector—featuring a live histogram with tonal guides and clickable highlight/shadow clipping toggles, 2×2 exposure tiles, automatic megapixel readouts, a mini horizon level, and click-to-copy fields—plus a translucent Action HUD for rapid keyboard culling. Press `` ` `` for the Space Black Magic Keyboard map with a live hover detail bar and one-click jump to Settings → Shortcuts (`⌘,` / `Ctrl+,`).
 
 <table>
 <tr>
+<td width="50%"><img src="docs/readme/inspector-en.webp" alt="Library workspace with square grid, exact multi-select star filters and Quick Inspector"></td>
+<td width="50%"><img src="docs/readme/palette-en.webp" alt="Spotlight-style Command Palette (⌘K)"></td>
+</tr>
+<tr>
 <td width="50%"><img src="docs/readme/viewer-en.webp" alt="Viewer with bottom filmstrip and Pro EXIF inspector"></td>
-<td width="50%"><img src="docs/readme/keys-en.webp" alt="Interactive keyboard map with category highlight filters"></td>
+<td width="50%"><img src="docs/readme/keys-en.webp" alt="Interactive keyboard map with live hover detail bar"></td>
 </tr>
 </table>
 
@@ -186,14 +190,15 @@ iOS and Android builds currently have to be built yourself; see [AGENTS.md](AGEN
 
 **Culling**
 
-- Collapsible, resizable left sidebar (culling progress, flag counts, star/HDR pills, subfolders and tags), instant filename search (`⌘F` / `Ctrl+F`), and inline 5-star rating & quick tag toggles in the right-click menu
+- Collapsible, resizable left sidebar (culling progress %, flag counts, exact multi-select star / HDR / EXIF quick filters, subfolders and tags), instant filename search (`⌘F` / `Ctrl+F`), Spotlight Command Palette (`⌘K` / `Ctrl+K`), Original Ratio / Square Crop grid toggle, hover Quick-Cull micro-controls, and inline 5-star rating & quick tag toggles in the right-click menu
+- Library Quick Inspector (`Tab`) showing preview, live histogram and full EXIF for a single photo, or a fanned-stack Batch Inspector when 2+ photos are selected; transient Action HUD confirms rapid keyboard rating, flagging and inspection toggles
 - Native Apple Photos (PhotoKit) on macOS: browse and search Smart Albums and user albums, load originals (including paired RAWs and Live Photo videos) read-only into cache without touching your Photos library
 - Grid and full-screen viewer (with toggleable virtualized bottom filmstrip and click-to-copy Pro EXIF inspector); RAW+JPEG pairs show as one photo. Sort by file name, capture time, rating or file size, or drag photos into an order of your own (desktop); file names can be shown under the photos
 - Subfolders: a folder with no photos of its own (a card's `DCIM`, say) lists the photos in the folders inside it, at every level; a switch in the toolbar's sort menu does the same for any folder, and the grid can be narrowed to one of them
 - Copy photos into the open folder or delete some, and the grid follows within seconds, keeping flags, selection and your place; `⌘R` / `Ctrl+R` refreshes by hand
 - Bursts and pixel-shift series fold into one stack you can step through in the viewer; Live Photos show as one photo and play, and on macOS and Windows a burst can be made into one
 - Selection: click the circle at a photo's top left, drag a box, Shift for a range, ⌘/Ctrl to add; with several selected, a bar at the bottom rates, flags, tags or applies a look to all of them. On phones, a long press starts selecting
-- Pick / reject / 0–5 stars; ratings are written into the XMP inside the file (or a `.xmp` sidecar when that is not possible), and RAW files are never rewritten; the star filter shows the photos with at least so many stars, or those without any
+- Pick / reject / 0–5 stars; ratings and optional flags/tags sync bidirectionally via standard XMP (RAW files always use `.xmp` sidecars and are never rewritten); star filtering supports exact multi-select (including unrated), e.g. 4★ + 5★
 - Tags: make a tag at any point while culling (one per person at an event, say) and put it on photos; a photo can carry several. Show only the photos with certain tags; on export every tag gets its own folder, with the files named after the tag, and a photo with several tags is in each of their folders
 - 100% view, eye close-up (people, and the eyes of cats, dogs, birds, horses, sheep, cows and other animals), AF points (Nikon, Canon, Sony, Fujifilm, Panasonic, Pentax, Ricoh)
 - Compare 2, 3 or 4 photos side by side; each pane picks and steps its own photo, burst frames included; zoom and pan can be synced; compare a grid selection directly
@@ -246,13 +251,13 @@ iOS and Android builds currently have to be built yourself; see [AGENTS.md](AGEN
 - `G` / `Shift+G`: next / previous composition guide; `Alt+G`: turn the guide
 - `R`: crop preview; `Alt+A` / `Alt+D`: rotate 90° left / right
 - `C`: compare (in the grid, the 2–4 selected photos); `Shift+C`: 2 / 3 / 4 photos; `Shift+Tab`: next pane; `Alt+C`: link zoom
-- `Tab`: info panel
+- `Tab`: info panel / library Quick Inspector
 - `⌘E`: edit in another app; `⌘R`: refresh the folder (Ctrl on Windows)
 - `Space`: hide the interface
 - `=` / `-`: zoom in / out; `⌘0`: fit; `Home` / `End`: first / last photo
 - `P`: slideshow
 - `⌘C`: copy the picture; `⌘O`: open a photo (Ctrl on Windows)
-- `⌘F`: search filenames; `⌘\`: toggle sidebar; `⌘,`: Settings (Ctrl on Windows)
+- `⌘K`: Command Palette; `⌘F`: search filenames; `⌘\`: toggle sidebar; `⌘,`: Settings (Ctrl on Windows)
 - `` ` ``: keyboard map
 
 </details>
