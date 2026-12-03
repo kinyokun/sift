@@ -8,6 +8,7 @@ pub const T_ORIENTATION: u16 = 0x0112;
 pub const T_SUBIFDS: u16 = 0x014A;
 pub const T_XMP: u16 = 0x02BC;
 pub const T_EXIF_IFD: u16 = 0x8769;
+pub const T_GPS_IFD: u16 = 0x8825;
 pub const T_MAKERNOTE: u16 = 0x927C;
 pub const T_DNG_PRIVATE: u16 = 0xC634;
 
@@ -143,22 +144,42 @@ impl<'a> Tiff<'a> {
         (!s.is_empty()).then_some(s)
     }
 
+    /// Signed integer values of a BYTE/SBYTE/SHORT/SSHORT/LONG/SLONG entry.
+    pub fn ints(&self, e: &Entry) -> Vec<i32> {
+        let Some(d) = self.data(e) else { return Vec::new() };
+        match e.typ {
+            1 | 7 => d.iter().map(|&b| b as i32).collect(),
+            6 => d.iter().map(|&b| b as i8 as i32).collect(),
+            3 => (0..d.len() / 2).filter_map(|i| u16_at(&d, i * 2, self.le).map(i32::from)).collect(),
+            8 => (0..d.len() / 2).filter_map(|i| u16_at(&d, i * 2, self.le).map(|v| v as i16 as i32)).collect(),
+            4 | 9 | 13 => (0..d.len() / 4).filter_map(|i| u32_at(&d, i * 4, self.le).map(|v| v as i32)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// All values of a RATIONAL/SRATIONAL (or integer) entry as f64.
+    pub fn numbers(&self, e: &Entry) -> Vec<f64> {
+        let Some(d) = self.data(e) else { return Vec::new() };
+        match e.typ {
+            5 => (0..d.len() / 8)
+                .filter_map(|i| {
+                    let (n, den) = (u32_at(&d, i * 8, self.le)?, u32_at(&d, i * 8 + 4, self.le)?);
+                    (den != 0).then(|| n as f64 / den as f64)
+                })
+                .collect(),
+            10 => (0..d.len() / 8)
+                .filter_map(|i| {
+                    let (n, den) = (u32_at(&d, i * 8, self.le)? as i32, u32_at(&d, i * 8 + 4, self.le)? as i32);
+                    (den != 0).then(|| n as f64 / den as f64)
+                })
+                .collect(),
+            1 | 3 | 4 | 6 | 7 | 8 | 9 => self.ints(e).into_iter().map(f64::from).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// First value of a RATIONAL/SRATIONAL (or plain integer) entry.
     pub fn number(&self, e: &Entry) -> Option<f64> {
-        let d = self.data(e)?;
-        match e.typ {
-            5 => {
-                let (n, den) = (u32_at(&d, 0, self.le)?, u32_at(&d, 4, self.le)?);
-                (den != 0).then(|| n as f64 / den as f64)
-            }
-            10 => {
-                let (n, den) = (u32_at(&d, 0, self.le)? as i32, u32_at(&d, 4, self.le)? as i32);
-                (den != 0).then(|| n as f64 / den as f64)
-            }
-            8 => u16_at(&d, 0, self.le).map(|v| v as i16 as f64),
-            9 => u32_at(&d, 0, self.le).map(|v| v as i32 as f64),
-            1 | 3 | 4 => self.uint(e).map(f64::from),
-            _ => None,
-        }
+        self.numbers(e).first().copied()
     }
 }

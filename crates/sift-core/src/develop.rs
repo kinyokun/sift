@@ -9,7 +9,27 @@
 use crate::preview;
 use crate::{Error, Result};
 use image::RgbImage;
+use serde::Serialize;
 use std::path::Path;
+
+/// True sensor-level RAW clipping & dynamic range headroom diagnostics, computed
+/// directly on undecoded linear RAW photosites against the camera's BlackLevel
+/// and WhiteLevel (independent of the embedded JPEG tone curve).
+#[derive(Serialize, Clone, Copy, Debug)]
+pub struct RawClipStats {
+    /// Percentage (0–100) of sensor sites saturated at/above WhiteLevel.
+    pub clipped_pct: f32,
+    /// Per-channel `[R, G, B]` highlight clipped percentage (0–100).
+    pub channel_clipped_pct: [f32; 3],
+    /// Percentage (0–100) of sensor sites crushed at/below BlackLevel.
+    pub crushed_pct: f32,
+    /// Linear highlight headroom in EV before sensor clipping (0.0 when clipped).
+    pub headroom_ev: f32,
+    /// Native RAW sensor bit depth reported by the decoder.
+    pub bit_depth: u8,
+    /// True when sensor highlights are genuinely clipped (>= 0.05% saturated).
+    pub hard_clipped: bool,
+}
 
 /// Histogram resolution for the 16-bit developed image.
 const BINS: usize = 4096;
@@ -175,4 +195,179 @@ fn reference(path: &Path) -> Option<RgbImage> {
     let j = p.preview_for(REFERENCE_EDGE)?;
     let img = preview::decode_embedded(&src.read(j.offset, j.len as usize)?, REFERENCE_EDGE, crate::exif::adobe_rgb(&p)).ok()?;
     Some(preview::recorded(img, p.recorded_crop()))
+}
+
+/// Inspects raw linear sensor samples in `path` against per-channel BlackLevel
+/// and WhiteLevel to report true RAW highlight clipping, per-channel saturation,
+/// shadow crushing, and remaining highlight headroom in EV.
+pub fn raw_clip_stats(path: &Path) -> Result<RawClipStats> {
+    use rawler::rawimage::RawPhotometricInterpretation;
+    use rawler::RawImageData;
+    use rayon::prelude::*;
+
+    let err = |e: rawler::RawlerError| Error::Decode(e.to_string());
+    let raw = rawler::decode_file(path).map_err(err)?;
+    let (w, h, cpp) = (raw.width, raw.height, raw.cpp);
+    if w == 0 || h == 0 || (cpp != 1 && cpp != 3) {
+        return Err(Error::Malformed);
+    }
+
+    // Restrict to the active/cropped imaging area so optical-black borders do not count as crushed shadows.
+    let (x0, y0, x1, y1) = match raw.crop_area.or(raw.active_area) {
+        Some(r) => {
+            let x0 = r.p.x.min(w);
+            let y0 = r.p.y.min(h);
+            let x1 = (r.p.x + r.d.w).min(w);
+            let y1 = (r.p.y + r.d.h).min(h);
+            if x1 > x0 && y1 > y0 { (x0, y0, x1, y1) } else { (0, 0, w, h) }
+        }
+        None => (0, 0, w, h),
+    };
+
+    let max_wl = raw.whitelevel.0.iter().copied().max().unwrap_or(0);
+    let bps = if (16..65535).contains(&max_wl) {
+        (32 - max_wl.leading_zeros()).clamp(10, 16) as u8
+    } else {
+        (raw.bps as u8).clamp(8, 16)
+    };
+    let default_wl = ((1u32 << bps) - 1) as f32;
+    let wl_for = |c: usize| -> f32 {
+        let v = raw.whitelevel.0.get(c).or_else(|| raw.whitelevel.0.first()).copied().unwrap_or(0) as f32;
+        if v > 16.0 { v } else { default_wl }
+    };
+
+    let bl_w = raw.blacklevel.width.max(1);
+    let bl_h = raw.blacklevel.height.max(1);
+    let bl_cpp = raw.blacklevel.cpp.max(1);
+    let bl_vals: Vec<f32> = raw.blacklevel.levels.iter().map(|r| r.as_f32()).collect();
+    let bl_at = |y: usize, x: usize, ch: usize| -> f32 {
+        if bl_vals.is_empty() {
+            return 0.0;
+        }
+        let idx = ((y % bl_h) * bl_w + (x % bl_w)) * bl_cpp + (ch % bl_cpp);
+        bl_vals.get(idx).copied().unwrap_or(bl_vals[0])
+    };
+
+    let cfa = match &raw.photometric {
+        RawPhotometricInterpretation::Cfa(cfg) => Some(&cfg.cfa),
+        _ => None,
+    };
+
+    const HBINS: usize = 1024;
+    struct Acc {
+        total: [u64; 3],
+        clipped: [u64; 3],
+        crushed: u64,
+        hist: Vec<u64>,
+    }
+    impl Acc {
+        fn new() -> Self {
+            Self { total: [0; 3], clipped: [0; 3], crushed: 0, hist: vec![0; HBINS] }
+        }
+    }
+
+    let acc = (y0..y1)
+        .into_par_iter()
+        .fold(Acc::new, |mut a, y| {
+            let row_off = y * w * cpp;
+            for x in x0..x1 {
+                if cpp == 1 {
+                    let raw_c = cfa.map_or(1, |c| c.color_at(y, x));
+                    let ch = match raw_c {
+                        0 => 0,
+                        2 => 2,
+                        _ => 1,
+                    };
+                    let val = match &raw.data {
+                        RawImageData::Integer(d) => d.get(row_off + x).copied().unwrap_or(0) as f32,
+                        RawImageData::Float(d) => d.get(row_off + x).copied().unwrap_or(0.0),
+                    };
+                    let wl = wl_for(raw_c);
+                    let bl = bl_at(y, x, 0);
+                    let range = (wl - bl).max(1.0);
+                    let norm = ((val - bl) / range).clamp(0.0, 1.0);
+                    a.total[ch] += 1;
+                    if norm >= 0.995 {
+                        a.clipped[ch] += 1;
+                    }
+                    if norm <= 0.001 {
+                        a.crushed += 1;
+                    }
+                    let b = ((norm * (HBINS - 1) as f32) as usize).min(HBINS - 1);
+                    a.hist[b] += 1;
+                } else {
+                    for ch in 0..3 {
+                        let val = match &raw.data {
+                            RawImageData::Integer(d) => d.get(row_off + x * 3 + ch).copied().unwrap_or(0) as f32,
+                            RawImageData::Float(d) => d.get(row_off + x * 3 + ch).copied().unwrap_or(0.0),
+                        };
+                        let wl = wl_for(ch);
+                        let bl = bl_at(y, x, ch);
+                        let range = (wl - bl).max(1.0);
+                        let norm = ((val - bl) / range).clamp(0.0, 1.0);
+                        a.total[ch] += 1;
+                        if norm >= 0.995 {
+                            a.clipped[ch] += 1;
+                        }
+                        if norm <= 0.001 {
+                            a.crushed += 1;
+                        }
+                        let b = ((norm * (HBINS - 1) as f32) as usize).min(HBINS - 1);
+                        a.hist[b] += 1;
+                    }
+                }
+            }
+            a
+        })
+        .reduce(Acc::new, |mut a, b| {
+            for c in 0..3 {
+                a.total[c] += b.total[c];
+                a.clipped[c] += b.clipped[c];
+            }
+            a.crushed += b.crushed;
+            for i in 0..HBINS {
+                a.hist[i] += b.hist[i];
+            }
+            a
+        });
+
+    let all_total = (acc.total[0] + acc.total[1] + acc.total[2]).max(1) as f64;
+    let all_clipped = (acc.clipped[0] + acc.clipped[1] + acc.clipped[2]) as f64;
+    let clipped_pct = (all_clipped * 100.0 / all_total) as f32;
+    let crushed_pct = (acc.crushed as f64 * 100.0 / all_total) as f32;
+    let channel_clipped_pct = [0, 1, 2].map(|c| {
+        if acc.total[c] == 0 {
+            0.0
+        } else {
+            (acc.clipped[c] as f64 * 100.0 / acc.total[c] as f64) as f32
+        }
+    });
+
+    // 99.9th percentile linear sensor value determines highlight headroom before clipping.
+    let target = (all_total * 0.001).max(1.0) as u64;
+    let mut above = 0u64;
+    let mut p999_bin = HBINS - 1;
+    for i in (0..HBINS).rev() {
+        above += acc.hist[i];
+        if above >= target {
+            p999_bin = i;
+            break;
+        }
+    }
+    let p999 = (p999_bin as f32 + 0.5) / HBINS as f32;
+    let hard_clipped = clipped_pct >= 0.05;
+    let headroom_ev = if hard_clipped || p999 >= 0.995 {
+        0.0
+    } else {
+        (-p999.max(0.002).log2()).clamp(0.0, 6.0)
+    };
+
+    Ok(RawClipStats {
+        clipped_pct,
+        channel_clipped_pct,
+        crushed_pct,
+        headroom_ev,
+        bit_depth: bps,
+        hard_clipped,
+    })
 }

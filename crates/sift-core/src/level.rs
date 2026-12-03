@@ -54,7 +54,7 @@ const COUNT_MAP: [u8; 256] = [
 ];
 
 /// Undoes Nikon's encryption of `data` from byte `start` on.
-fn nikon_decrypt(data: &mut [u8], start: usize, serial: u32, count: u32) {
+pub(crate) fn nikon_decrypt(data: &mut [u8], start: usize, serial: u32, count: u32) {
     let key = count.to_le_bytes().iter().fold(0, |k, b| k ^ b);
     let ci = SERIAL_MAP[(serial & 0xFF) as usize] as u32;
     let mut cj = COUNT_MAP[key as usize] as u32;
@@ -62,6 +62,14 @@ fn nikon_decrypt(data: &mut [u8], start: usize, serial: u32, count: u32) {
         cj = (cj + ci * (0x60 + k as u32)) & 0xFF;
         *b ^= cj as u8;
     }
+}
+
+/// ExifTool's Nikon decryption serial key: the serial number mod 256 when all
+/// digits, `0x60` otherwise.
+pub(crate) fn nikon_serial_key(t: &crate::tiff::Tiff, ifd: &crate::tiff::Ifd) -> u32 {
+    ifd.get(0x001D)
+        .and_then(|e| t.ascii(e))
+        .map_or(0x60, |s| s.parse::<u64>().map_or(0x60, |n| (n & 0xFF) as u32))
 }
 
 /// Where a ShotInfo record (MakerNote 0x0091) keeps the offset of its

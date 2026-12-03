@@ -1437,6 +1437,10 @@ export function Viewer() {
           onToggleClipping={toggleClipping}
           onOpenTags={openTags}
           onSaveLook={saveLook}
+          onApplyCameraCrop={(c) => {
+            useStore.getState().setCrop([current.id], [c.x, c.y, c.w, c.h]);
+            useStore.getState().notify(t.cameraCropApplied);
+          }}
           onReveal={mobile ? undefined : reveal}
         />
       )}
@@ -1452,6 +1456,10 @@ export function Viewer() {
           onToggleClipping={toggleClipping}
           onOpenTags={openTags}
           onSaveLook={saveLook}
+          onApplyCameraCrop={(c) => {
+            useStore.getState().setCrop([current.id], [c.x, c.y, c.w, c.h]);
+            useStore.getState().notify(t.cameraCropApplied);
+          }}
         />
       )}
       {wall && (

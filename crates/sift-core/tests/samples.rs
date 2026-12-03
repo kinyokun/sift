@@ -452,3 +452,81 @@ fn canon_hdr_pq_cr3_and_olympus_orf_previews_decode() {
     }
     assert!(samples().is_empty() || (checked_r8 && checked_orf >= 3));
 }
+
+#[test]
+fn camera_details_match_real_samples() {
+    let mut checked = 0usize;
+    for f in samples() {
+        let n = name(&f);
+        let m = meta::read(&f).unwrap();
+        let d = &m.details;
+        if n == "Nikon__Z_8__Nikon_Z8_raw_high_efficiency_hight.NEF" {
+            assert_eq!(d.shutter_count, Some(2566));
+            assert_eq!(d.shutter_type.as_deref(), Some("electronic"));
+            assert_eq!(d.raw_format.as_deref(), Some("14-bit High Efficiency*"));
+            assert!((d.focus_distance.unwrap() - 11.93).abs() < 0.1);
+            checked += 1;
+        } else if n == "Sony__ILCE-7CM2__DSC02429.ARW" {
+            assert_eq!(d.shutter_count, Some(31));
+            assert_eq!(d.raw_format.as_deref(), Some("14-bit Uncompressed"));
+            assert_eq!(d.temperature_c, Some(27));
+            let gps = m.exif.gps.expect("Sony A7C II GPS");
+            assert!((gps.lat - 47.36).abs() < 0.01 && (gps.lon - 8.48).abs() < 0.01);
+            checked += 1;
+        } else if n == "Canon__EOS_R5__Canon_EOS_R5_CRAW_ISO_100_crop_dual.CR3" {
+            assert_eq!(d.shutter_count, Some(2373));
+            assert_eq!(d.crop_mode.as_deref(), Some("APS-C Crop (1.6×)"));
+            assert_eq!(d.raw_format.as_deref(), Some("CRAW"));
+            assert_eq!(d.temperature_c, Some(38));
+            assert_eq!(m.exif.lens.as_deref(), Some("50mm F1.4 DG HSM | Art 014"));
+            checked += 1;
+        } else if n == "FUJIFILM__X-M5__DSCF0621_-_lossless.RAF" {
+            assert_eq!(d.shutter_count, Some(611));
+            assert_eq!(d.raw_format.as_deref(), Some("14-bit Lossless"));
+            assert_eq!(d.wb_shift.as_deref(), Some("R+2 B-4"));
+            assert!(d.recipe.iter().any(|r| r.key == "Color Chrome" && r.value == "Strong"));
+            checked += 1;
+        } else if n == "FUJIFILM__X-M5__DSCF0622_-_compressed.RAF" {
+            assert_eq!(d.raw_format.as_deref(), Some("14-bit Compressed"));
+            checked += 1;
+        } else if n == "OM_Digital_Solutions__OM-3__P5048182.ORF" {
+            assert!((d.focus_distance.unwrap() - 4.855).abs() < 0.01);
+            assert_eq!(d.temperature_c, Some(33));
+            assert_eq!(d.crop_mode, None);
+            checked += 1;
+        } else if n == "Ricoh__GR_IIIx__R0001005.DNG" {
+            assert_eq!(d.shutter_count, Some(1057));
+            assert_eq!(d.temperature_c, Some(25));
+            checked += 1;
+        } else if n == "Apple__iPhone_12_Pro__IMG_1361.DNG" {
+            assert_eq!(d.raw_format.as_deref(), Some("12-bit ProRAW DNG"));
+            assert_eq!(d.wb_kelvin, Some(5358));
+            let gps = m.exif.gps.expect("iPhone GPS");
+            assert!((gps.lat - 34.06).abs() < 0.01 && (gps.lon - -84.68).abs() < 0.01);
+            assert!(gps.altitude.unwrap() > 250.0);
+            checked += 1;
+        }
+    }
+    assert!(samples().is_empty() || checked == 8, "checked {checked}");
+}
+
+#[cfg(feature = "develop")]
+#[test]
+fn raw_clip_stats_decodes_sensor_headroom() {
+    let mut tested = 0usize;
+    for f in samples() {
+        let n = name(&f);
+        if n == "Sony__ILCE-7M3__UNCOMPRESSED_14bit.ARW"
+            || n == "Canon__EOS_6D__EOS_6D_RAW.CR2"
+            || n == "Apple__iPhone_12_Pro__IMG_1361.DNG"
+        {
+            let st = sift_core::develop::raw_clip_stats(&f).unwrap_or_else(|e| panic!("{n}: {e}"));
+            assert!(st.bit_depth >= 12 && st.bit_depth <= 16, "{n}: bps={}", st.bit_depth);
+            assert!((0.0..=100.0).contains(&st.clipped_pct), "{n}: clipped={}", st.clipped_pct);
+            assert!((0.0..=100.0).contains(&st.crushed_pct), "{n}: crushed={}", st.crushed_pct);
+            assert!((0.0..=6.0).contains(&st.headroom_ev), "{n}: headroom={}", st.headroom_ev);
+            tested += 1;
+        }
+    }
+    assert!(samples().is_empty() || tested == 3, "tested {tested}");
+}

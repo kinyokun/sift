@@ -1,4 +1,5 @@
 use crate::af::{self, AfInfo};
+use crate::camera::{self, CameraDetails};
 use crate::container::{self, Format};
 use crate::exif::{self, Exif};
 use crate::hdr::{self, Hdr};
@@ -19,6 +20,7 @@ pub struct Meta {
     pub orientation: u8,
     pub rating: u8,
     pub exif: Exif,
+    pub details: CameraDetails,
     pub af: Option<AfInfo>,
     /// The camera's electronic level when it took the shot.
     pub level: Option<Level>,
@@ -134,23 +136,6 @@ fn fuji_look(p: &container::Parsed) -> Option<Look> {
     Some(built_in_look(film))
 }
 
-/// Inverse of Sony's MakerNote substitution cipher `c = b^3 mod 249`
-/// (bytes >= 249 are unencrypted; `c^55 mod 249` is the exact inverse on 0..249).
-fn sony_decipher(c: u8) -> u8 {
-    if c >= 249 {
-        return c;
-    }
-    let (mut base, mut exp, mut acc) = (c as u32, 55u32, 1u32);
-    while exp > 0 {
-        if exp & 1 == 1 {
-            acc = (acc * base) % 249;
-        }
-        base = (base * base) % 249;
-        exp >>= 1;
-    }
-    acc as u8
-}
-
 /// Sony Creative Style / Creative Look: MakerNote 0xB020 (ASCII on NEX through
 /// A7R IV / A7S III) and Tag9416 byte 0x0037 (enciphered on A7 IV / A7C II /
 /// A7R V / A6700 / A1 / FX3).
@@ -171,7 +156,7 @@ fn sony_look(p: &container::Parsed) -> Option<Look> {
         }
     }
     let d = ifd.get(0x9416).and_then(|e| t.data(e))?;
-    let code = sony_decipher(*d.get(0x0037)?);
+    let code = camera::sony_decipher(*d.get(0x0037)?);
     let name = match code {
         0 => "Standard",
         1 => "Vivid",
@@ -405,11 +390,13 @@ pub fn rating(path: &Path) -> Result<u8> {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Brief {
     pub rating: u8,
-    /// Capture time as "YYYY-MM-DD HH:MM:SS" (sorts as text), when the file records one.
+    /// Capture time as "YYYY-MM-DD HH:MM:SS" or "YYYY-MM-DD HH:MM:SS.sss" (sorts as text), when the file records one.
     pub date: Option<String>,
     pub hdr: Option<Hdr>,
     /// Formatted camera body name (make + model) for EXIF sidebar filtering.
     pub camera: Option<String>,
+    /// Camera body serial number (for multi-body disambiguation when two identical models are present).
+    pub serial: Option<String>,
     /// Lens model name for EXIF sidebar filtering.
     pub lens: Option<String>,
     /// Focal length in millimetres for EXIF sidebar filtering.
@@ -431,6 +418,21 @@ fn non_empty(s: String) -> Option<String> {
     (!t.is_empty()).then(|| t.to_string())
 }
 
+/// Combines `YYYY-MM-DD HH:MM:SS` with right-padded 3-digit fractional seconds
+/// (e.g. `.170`) so lexicographical sorting orders sub-second bursts accurately.
+fn sortable_date(datetime: Option<String>, subsec: Option<&str>) -> Option<String> {
+    let dt = datetime?;
+    let Some(sub) = subsec.filter(|s| !s.is_empty()) else { return Some(dt) };
+    let mut ms = String::with_capacity(3);
+    for c in sub.chars().take(3) {
+        ms.push(c);
+    }
+    while ms.len() < 3 {
+        ms.push('0');
+    }
+    Some(format!("{dt}.{ms}"))
+}
+
 pub fn brief(path: &Path) -> Result<Brief> {
     let src = Src::open(path)?;
     let p = container::parse_metadata(&src);
@@ -443,13 +445,17 @@ pub fn brief(path: &Path) -> Result<Brief> {
         }
     }
     let ex = exif::read(&p);
+    let fb = camera::fast_fallbacks(&p, ex.make.as_deref());
     let camera = non_empty(crate::frame::camera_name(&ex));
-    let lens = ex.lens.and_then(non_empty);
+    let serial = ex.body_serial.or(fb.body_serial).and_then(non_empty);
+    let lens = ex.lens.or(fb.lens).or(ex.lens_spec).and_then(non_empty);
+    let date = sortable_date(ex.datetime, ex.subsec.as_deref());
     Ok(Brief {
         rating: xmp.rating,
-        date: ex.datetime,
+        date,
         hdr: hdr::of(&src, &p),
         camera,
+        serial,
         lens,
         focal: ex.focal,
         flag: xmp.flag,
@@ -464,13 +470,17 @@ pub fn brief_beside(src: &Src, path: &Path, sidecar: Option<&Path>) -> Brief {
     let p = container::parse_metadata(src);
     let xmp = rating::read_xmp_beside(src, &p, sidecar);
     let ex = exif::read(&p);
+    let fb = camera::fast_fallbacks(&p, ex.make.as_deref());
     let camera = non_empty(crate::frame::camera_name(&ex));
-    let lens = ex.lens.and_then(non_empty);
+    let serial = ex.body_serial.or(fb.body_serial).and_then(non_empty);
+    let lens = ex.lens.or(fb.lens).or(ex.lens_spec).and_then(non_empty);
+    let date = sortable_date(ex.datetime, ex.subsec.as_deref());
     Brief {
         rating: xmp.rating,
-        date: ex.datetime,
+        date,
         hdr: hdr::of(src, &p),
         camera,
+        serial,
         lens,
         focal: ex.focal,
         flag: xmp.flag,
@@ -491,6 +501,16 @@ pub fn read(path: &Path) -> Result<Meta> {
     };
     let level = exif.make.as_deref().and_then(|make| level::read(&p, make, exif.model.as_deref().unwrap_or("")));
     let raw = formats::is_raw(path);
+    let (details, fb) = camera::read(&src, &p, &exif, raw);
+    if exif.lens.is_none() {
+        exif.lens = fb.lens.or_else(|| exif.lens_spec.clone());
+    }
+    if exif.body_serial.is_none() {
+        exif.body_serial = fb.body_serial;
+    }
+    if exif.lens_serial.is_none() {
+        exif.lens_serial = fb.lens_serial;
+    }
     let (mut pw, mut ph) = p.largest_preview().map_or((0, 0), |j| (j.width, j.height));
     if let Some(hevc) = &p.hevc_preview {
         if (hevc.width as u64 * hevc.height as u64) > (pw as u64 * ph as u64) {
@@ -532,6 +552,7 @@ pub fn read(path: &Path) -> Result<Meta> {
         look: camera_look(&p, exif.make.as_deref()),
         look_recordable: nikon_recordable(&p),
         exif,
+        details,
         af,
         level,
         preview_width: pw,

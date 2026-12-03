@@ -23,8 +23,8 @@ use std::time::UNIX_EPOCH;
 pub const READERS: usize = 64;
 
 /// Bump when what is kept changes, so what was kept earlier is read again.
-const KIND: &str = "briefs3";
-const MAGIC: &[u8; 8] = b"SFTB\x03\x00\x00\x00";
+const KIND: &str = "briefs4";
+const MAGIC: &[u8; 8] = b"SFTB\x04\x00\x00\x00";
 
 /// Size and modification time (nanoseconds) of a file.
 type Stamp = (u64, u64);
@@ -44,6 +44,7 @@ struct Entry {
     date: Option<String>,
     hdr: Option<Hdr>,
     camera: Option<String>,
+    serial: Option<String>,
     lens: Option<String>,
     focal: Option<f32>,
     flag: Option<i8>,
@@ -60,6 +61,7 @@ impl Entry {
             date: b.date.clone(),
             hdr: b.hdr,
             camera: b.camera.clone(),
+            serial: b.serial.clone(),
             lens: b.lens.clone(),
             focal: b.focal,
             flag: b.flag,
@@ -75,6 +77,7 @@ impl Entry {
             date: self.date.clone(),
             hdr: self.hdr,
             camera: self.camera.clone(),
+            serial: self.serial.clone(),
             lens: self.lens.clone(),
             focal: self.focal,
             flag: self.flag,
@@ -183,6 +186,7 @@ fn encode_record(name: &str, e: &Entry, out: &mut Vec<u8>) {
         Some(Hdr::GainMap) => 3,
     });
     put_opt_str(&mut rec, &e.camera);
+    put_opt_str(&mut rec, &e.serial);
     put_opt_str(&mut rec, &e.lens);
     put_opt_f32(&mut rec, e.focal);
     rec.push(match e.flag {
@@ -307,6 +311,7 @@ fn decode_record(buf: &[u8]) -> Option<(String, Entry)> {
         _ => return None,
     };
     let camera = r.opt_str()?;
+    let serial = r.opt_str()?;
     let lens = r.opt_str()?;
     let focal = r.opt_f32()?;
     let flag = match r.u8()? {
@@ -350,7 +355,7 @@ fn decode_record(buf: &[u8]) -> Option<(String, Entry)> {
         _ => return None,
     };
     let places = rating::Places::from_raw(jpeg, xmp, sony);
-    Some((name, Entry { file, rating, date, hdr, camera, lens, focal, flag, subjects, series, places }))
+    Some((name, Entry { file, rating, date, hdr, camera, serial, lens, focal, flag, subjects, series, places }))
 }
 
 fn load_folder(file: &Path) -> FolderCache {

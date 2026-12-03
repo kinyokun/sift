@@ -148,6 +148,7 @@ pub fn run() {
             commands::undo_rename,
             commands::list_looks,
             commands::save_camera_look,
+            commands::raw_clip_stats,
             commands::import_looks,
             commands::remove_look,
             commands::histogram,

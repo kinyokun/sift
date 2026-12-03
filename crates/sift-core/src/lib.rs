@@ -3,6 +3,7 @@
 pub mod af;
 #[cfg(target_vendor = "apple")]
 pub mod apple;
+pub mod camera;
 pub mod color;
 pub mod container;
 #[cfg(feature = "develop")]

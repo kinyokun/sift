@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import {
   api,
+  isRawPath,
   shotKey,
   type AppInfo,
   type CropBox,
@@ -11,6 +12,7 @@ import {
   type Item,
   type LookInfo,
   type Meta,
+  type RawClipStats,
   type Rename,
   type Session,
   type SessionChanges,
@@ -284,8 +286,12 @@ type State = {
   dates: Record<string, string>;
   /** The HDR photos, and what kind of HDR each is. */
   hdr: Record<string, Hdr>;
-  /** Camera body name per photo id, for EXIF sidebar filtering. */
+  /** Camera body name per photo id, for EXIF sidebar filtering (disambiguated by serial when multiple identical bodies exist). */
   cameras: Record<string, string>;
+  /** Undisambiguated camera body name per photo id. */
+  rawCameras: Record<string, string>;
+  /** Body serial number per photo id, used to distinguish multiple identical bodies in one shoot. */
+  serials: Record<string, string>;
   /** Lens model name per photo id, for EXIF sidebar filtering. */
   lenses: Record<string, string>;
   /** Focal length (mm) per photo id, for EXIF sidebar filtering. */
@@ -293,6 +299,8 @@ type State = {
   /** File name (below a subfolder: its path from the opened folder) -> 1 picked, -1 rejected. Every file of a shot carries the flag. */
   flags: Record<string, number>;
   metas: Record<string, Meta>;
+  /** On-demand RAW linear sensor clipping diagnostics per photo id. */
+  rawClip: Record<string, RawClipStats | "loading" | "error">;
   /** File name -> look chosen for that photo; saved with the folder's progress. */
   looks: Record<string, string>;
   /** File name -> confirmed crop; saved with the folder's progress and used on export. */
@@ -418,6 +426,7 @@ type State = {
   /** Turns photos by quarter turns (clockwise for positive `by`); their crops turn with them. */
   turn: (ids: string[], by: number) => void;
   loadMeta: (id: string) => Promise<Meta | null>;
+  checkRawClip: (id: string) => Promise<void>;
   setSheet: (sheet: SheetName | null) => void;
   openSettings: (tab?: SettingsTab) => void;
   setPaletteOpen: (open: boolean) => void;
@@ -536,6 +545,32 @@ function coverOf(members: Item[], s: Pick<State, "flags" | "ratings">): Item {
   let best: Item | null = null;
   for (const m of members) if ((s.ratings[m.id] || 0) > (best ? s.ratings[best.id] || 0 : 0)) best = m;
   return best ?? members.find((m) => flagOf(s.flags, m) !== -1) ?? members[0];
+}
+
+/** Distinguishes multiple identical camera models in the same folder using the last 4 chars of body serial. */
+function disambiguateCameras(rawCameras: Record<string, string>, serials: Record<string, string>): Record<string, string> {
+  const byModel = new Map<string, Set<string>>();
+  for (const [id, cam] of Object.entries(rawCameras)) {
+    const sn = serials[id];
+    if (!sn) continue;
+    let set = byModel.get(cam);
+    if (!set) {
+      set = new Set();
+      byModel.set(cam, set);
+    }
+    set.add(sn);
+  }
+  const multi = new Set<string>();
+  for (const [cam, set] of byModel) {
+    if (set.size >= 2) multi.add(cam);
+  }
+  if (!multi.size) return rawCameras;
+  const out: Record<string, string> = {};
+  for (const [id, cam] of Object.entries(rawCameras)) {
+    const sn = serials[id];
+    out[id] = multi.has(cam) && sn ? `${cam} · #${sn.slice(-4)}` : cam;
+  }
+  return out;
 }
 
 /** The cells of the grid: the photos that pass the filters, stacks folded, in the chosen order. */
@@ -848,7 +883,8 @@ export const useStore = create<State>((set, get) => {
       const ratings = { ...cur.ratings };
       const dates = { ...cur.dates };
       const hdr = { ...cur.hdr };
-      const cameras = { ...cur.cameras };
+      const rawCameras = { ...cur.rawCameras };
+      const serials = { ...cur.serials };
       const lenses = { ...cur.lenses };
       const focals = { ...cur.focals };
       const flags = { ...(seed?.flags ?? cur.flags) };
@@ -886,7 +922,8 @@ export const useStore = create<State>((set, get) => {
         }
         if (value.date) put(dates, it.id, value.date);
         put(hdr, it.id, value.hdr ?? undefined);
-        put(cameras, it.id, value.camera ?? undefined);
+        put(rawCameras, it.id, value.camera ?? undefined);
+        put(serials, it.id, value.serial ?? undefined);
         put(lenses, it.id, value.lens ?? undefined);
         put(focals, it.id, value.focal ?? undefined);
         // Import standard XMP `xmp:Label` when bidirectional sync is on and photo has no flag yet in Sift.
@@ -913,8 +950,9 @@ export const useStore = create<State>((set, get) => {
         }
       });
       if (!changed && !flagsChanged && !tagsChanged && !taggedChanged) return null;
+      const cameras = changed ? disambiguateCameras(rawCameras, serials) : cur.cameras;
       return {
-        ...(changed ? { ratings, dates, hdr, cameras, lenses, focals } : {}),
+        ...(changed ? { ratings, dates, hdr, rawCameras, serials, cameras, lenses, focals } : {}),
         ...(flagsChanged ? { flags } : {}),
         ...(tagsChanged ? { tags } : {}),
         ...(taggedChanged ? { tagged } : {}),
@@ -1027,7 +1065,7 @@ export const useStore = create<State>((set, get) => {
       const i = order.indexOf(id);
       return now.has(id) ? id : (order.slice(i + 1).find((x) => now.has(x)) ?? order.slice(0, Math.max(i, 0)).reverse().find((x) => now.has(x)) ?? null);
     };
-    const { viewer, selection, cursor, ratings, dates, hdr, cameras, lenses, focals, metas } = get();
+    const { viewer, selection, cursor, ratings, dates, hdr, rawCameras, serials, lenses, focals, metas, rawClip } = get();
     const order = visibleEntries(get()).map((e) => e.id);
     const at = cursor && heir(cursor, order);
     const kept = selection.filter((id) => now.has(id));
@@ -1040,6 +1078,8 @@ export const useStore = create<State>((set, get) => {
     }
     const subfolder = get().subfolder;
     const narrowed = subfolder != null && items.some((it) => it.dir === subfolder) ? subfolder : null;
+    const nextRawCameras = fresh(rawCameras);
+    const nextSerials = fresh(serials);
     set({
       items,
       itemById: indexOf(items),
@@ -1047,10 +1087,13 @@ export const useStore = create<State>((set, get) => {
       ratings: fresh(ratings),
       dates: fresh(dates),
       hdr: fresh(hdr),
-      cameras: fresh(cameras),
+      rawCameras: nextRawCameras,
+      serials: nextSerials,
+      cameras: disambiguateCameras(nextRawCameras, nextSerials),
       lenses: fresh(lenses),
       focals: fresh(focals),
       metas: fresh(metas),
+      rawClip: fresh(rawClip),
       viewer: shown,
       selection: kept.length ? kept : at ? [at] : [],
       cursor: at,
@@ -1150,10 +1193,13 @@ export const useStore = create<State>((set, get) => {
       ratings: rekey(s.ratings, to),
       dates: rekey(s.dates, to),
       hdr: rekey(s.hdr, to),
+      rawCameras: rekey(s.rawCameras, to),
+      serials: rekey(s.serials, to),
       cameras: rekey(s.cameras, to),
       lenses: rekey(s.lenses, to),
       focals: rekey(s.focals, to),
       metas: rekey(s.metas, to),
+      rawClip: rekey(s.rawClip, to),
       stacks: s.stacks.map((st) => ({ ...st, ids: st.ids.map(p), ...(st.copies ? { copies: Object.fromEntries(Object.entries(st.copies).map(([a, b]) => [p(a), p(b)])) } : {}) })),
       stackOf: rekey(s.stackOf, to),
       expanded: s.expanded.map(p),
@@ -1206,10 +1252,13 @@ export const useStore = create<State>((set, get) => {
     dates: {},
     hdr: {},
     cameras: {},
+    rawCameras: {},
+    serials: {},
     lenses: {},
     focals: {},
     flags: {},
     metas: {},
+    rawClip: {},
     looks: {},
     crops: {},
     turns: {},
@@ -1314,6 +1363,8 @@ export const useStore = create<State>((set, get) => {
         dates: {},
         hdr: {},
         cameras: {},
+        rawCameras: {},
+        serials: {},
         lenses: {},
         focals: {},
         flags: {},
@@ -1330,6 +1381,7 @@ export const useStore = create<State>((set, get) => {
         focalFilter: null,
         typeFilter: "all",
         metas: {},
+        rawClip: {},
         stacks: [],
         stackOf: {},
         expanded: [],
@@ -1442,8 +1494,11 @@ export const useStore = create<State>((set, get) => {
         items: [],
         itemById: new Map(),
         cameras: {},
+        rawCameras: {},
+        serials: {},
         lenses: {},
         focals: {},
+        rawClip: {},
         cameraFilter: null,
         lensFilter: null,
         focalFilter: null,
@@ -1474,9 +1529,12 @@ export const useStore = create<State>((set, get) => {
           deep,
           subfolder,
           metas: {},
+          rawClip: {},
           dates: {},
           hdr: {},
           cameras: {},
+          rawCameras: {},
+          serials: {},
           lenses: {},
           focals: {},
           stacks: [],
@@ -1868,11 +1926,31 @@ export const useStore = create<State>((set, get) => {
         pending = api
           .readMeta(id)
           .then(async (meta) => {
-            // An edited or re-saved JPEG may have lost its maker notes; the paired RAW still has them.
+            // An edited or re-saved JPEG may have lost its maker notes or RAW format info; the paired RAW still has them.
             const raw = get().itemById.get(id)?.paths.find((p) => p !== id);
-            if ((!meta.af || !meta.look) && raw) {
+            if ((!meta.af || !meta.look || !meta.details?.raw_format) && raw) {
               const other = await api.readMeta(raw).catch(() => null);
-              meta = { ...meta, af: meta.af ?? other?.af ?? null, look: meta.look ?? other?.look ?? null };
+              if (other) {
+                const md = meta.details;
+                const od = other.details;
+                meta = {
+                  ...meta,
+                  af: meta.af ?? other.af ?? null,
+                  look: meta.look ?? other.look ?? null,
+                  exif: {
+                    ...meta.exif,
+                    lens: meta.exif.lens ?? other.exif.lens,
+                    body_serial: meta.exif.body_serial ?? other.exif.body_serial,
+                    lens_serial: meta.exif.lens_serial ?? other.exif.lens_serial,
+                    gps: meta.exif.gps ?? other.exif.gps,
+                  },
+                  details: md && od ? {
+                    ...od,
+                    ...Object.fromEntries(Object.entries(md).filter(([, v]) => v != null && (!Array.isArray(v) || v.length > 0))),
+                    raw_format: od.raw_format ?? md.raw_format,
+                  } as Meta["details"] : (md ?? od ?? null),
+                };
+              }
             }
             set({ metas: { ...get().metas, [id]: meta } });
             return meta;
@@ -1882,6 +1960,21 @@ export const useStore = create<State>((set, get) => {
         pendingMeta.set(id, pending);
       }
       return pending;
+    },
+
+    checkRawClip: async (id) => {
+      const cur = get().rawClip[id];
+      if (cur === "loading" || (cur && typeof cur === "object")) return;
+      const item = get().itemById.get(id);
+      if (!item?.raw) return;
+      const rawPath = item.paths.find(isRawPath) ?? item.id;
+      set({ rawClip: { ...get().rawClip, [id]: "loading" } });
+      try {
+        const stats = await api.rawClipStats(rawPath);
+        set({ rawClip: { ...get().rawClip, [id]: stats } });
+      } catch {
+        set({ rawClip: { ...get().rawClip, [id]: "error" } });
+      }
     },
 
     setSheet: (sheet) => {

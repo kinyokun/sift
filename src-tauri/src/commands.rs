@@ -1035,6 +1035,17 @@ pub async fn histogram(app: AppHandle, path: String, look: Option<String>, edge:
     blocking(move || histogram_of(&app.state::<AppState>(), &path, look.as_deref(), edge, crop)).await
 }
 
+/// True sensor-level RAW highlight clipping & headroom diagnostics (decoded on demand via `rawler`).
+pub fn raw_clip_of(state: &AppState, path: &str) -> CmdResult<sift_core::develop::RawClipStats> {
+    let path = state.check(path)?;
+    sift_core::develop::raw_clip_stats(&path).map_err(err)
+}
+
+#[tauri::command]
+pub async fn raw_clip_stats(app: AppHandle, path: String) -> CmdResult<sift_core::develop::RawClipStats> {
+    blocking(move || raw_clip_of(&app.state::<AppState>(), &path)).await
+}
+
 /// Looks in the library, by name.
 pub fn looks_of(state: &AppState) -> Vec<LookInfo> {
     let mut ids: Vec<String> = fs::read_dir(state.looks_dir())

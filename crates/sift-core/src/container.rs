@@ -4,7 +4,7 @@
 
 use crate::io::{u16_at, u32_at, Src};
 use crate::jpeg;
-use crate::tiff::{Ifd, Tiff, T_DNG_PRIVATE, T_EXIF_IFD, T_MAKERNOTE, T_SUBIFDS, T_XMP};
+use crate::tiff::{Ifd, Tiff, T_DNG_PRIVATE, T_EXIF_IFD, T_GPS_IFD, T_MAKERNOTE, T_SUBIFDS, T_XMP};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -62,11 +62,37 @@ pub struct MakerNote<'a> {
     pub len: usize,
 }
 
+/// Container-level RAW format details collected during the existing header walk
+/// without reading sensor data.
+#[derive(Clone, Debug, Default)]
+pub struct RawContainerInfo {
+    /// Sensor sample bit depth (SubIFD 0x0102, Panasonic 0x000A, FujiIFD 0xF003).
+    pub bits_per_sample: Option<u8>,
+    /// TIFF compression tag (0x0103) of the main RAW SubIFD.
+    pub compression: Option<u16>,
+    /// Sony SubIFD 0x7000 SonyRawFileType.
+    pub sony_raw_file_type: Option<u16>,
+    /// True when the TIFF carries a DNGVersion tag (0xC612).
+    pub is_dng: bool,
+    /// True when the RAW SubIFD uses LinearRaw photometric interpretation (e.g. Apple ProRAW).
+    pub is_linear_raw: bool,
+    /// True for Panasonic `IIU\0` RW2 container.
+    pub is_rw2: bool,
+    /// True for Olympus `IIRO` ORF container.
+    pub is_orf: bool,
+    /// Fujifilm RAF compression: `Some(0)` uncompressed, `Some(1)` lossless, `Some(2)` lossy.
+    pub fuji_compression: Option<u8>,
+    /// Canon CR3 CTMD (Timed MetaData) track blob `(offset, len)` for ShutterCount extraction.
+    pub cr3_ctmd: Option<(u64, u64)>,
+}
+
 pub struct Parsed<'a> {
     pub format: Format,
     pub ifd0: Option<(Tiff<'a>, Ifd)>,
     pub exif: Option<(Tiff<'a>, Ifd)>,
+    pub gps: Option<(Tiff<'a>, Ifd)>,
     pub maker: Option<MakerNote<'a>>,
+    pub raw_info: RawContainerInfo,
     /// Displayable embedded JPEGs, smallest first.
     pub previews: Vec<JpegRef>,
     /// Embedded HEVC still preview (Canon CR3 HDR PQ mode), when present.
@@ -86,7 +112,9 @@ impl<'a> Parsed<'a> {
             format,
             ifd0: None,
             exif: None,
+            gps: None,
             maker: None,
+            raw_info: RawContainerInfo::default(),
             previews: Vec::new(),
             hevc_preview: None,
             xmp: None,
@@ -239,9 +267,10 @@ pub fn parse(src: &Src) -> Parsed<'_> {
     Parsed::empty(Format::Other)
 }
 
-/// Fills `exif` and `maker` from an IFD0 that belongs to `tiff`.
+/// Fills `exif`, `gps` and `maker` from an IFD0 that belongs to `tiff`.
 fn attach_exif<'a>(p: &mut Parsed<'a>, tiff: Tiff<'a>, ifd0: Ifd) {
     let exif = ifd0.get(T_EXIF_IFD).and_then(|e| tiff.uint(e)).and_then(|off| tiff.ifd(off));
+    let gps = ifd0.get(T_GPS_IFD).and_then(|e| tiff.uint(e)).and_then(|off| tiff.ifd(off));
     if let Some(ex) = &exif {
         if let Some(mn) = ex.get(T_MAKERNOTE) {
             p.maker = Some(MakerNote { parent: tiff, pos: tiff.data_pos(mn), len: tiff.byte_len(mn) });
@@ -263,6 +292,9 @@ fn attach_exif<'a>(p: &mut Parsed<'a>, tiff: Tiff<'a>, ifd0: Ifd) {
         }
     }
     p.exif = exif.map(|e| (tiff, e));
+    if p.gps.is_none() {
+        p.gps = gps.map(|g| (tiff, g));
+    }
     p.ifd0 = Some((tiff, ifd0));
 }
 
@@ -361,10 +393,51 @@ fn ifd_previews(src: &Src, tiff: &Tiff, ifd: &Ifd, out: &mut Vec<JpegRef>) {
     }
 }
 
+/// Collects container-level RAW bit depth / compression details from an IFD.
+fn collect_raw_ifd(tiff: &Tiff, ifd: &Ifd, is_ifd0: bool, raw: &mut RawContainerInfo) {
+    let val = |tag: u16| ifd.get(tag).and_then(|e| tiff.uint(e));
+    if is_ifd0 {
+        if ifd.get(0xC612).is_some() {
+            raw.is_dng = true;
+        }
+        if raw.is_rw2 {
+            if let Some(bps) = val(0x000A).filter(|&v| (8..=16).contains(&v)) {
+                raw.bits_per_sample = Some(bps as u8);
+            }
+        }
+    }
+    if let Some(st) = val(0x7000) {
+        raw.sony_raw_file_type = Some(st as u16);
+    }
+    let photo = val(0x0106);
+    let subfile = val(0x00FE);
+    let is_cfa = matches!(photo, Some(32803) | Some(34892));
+    let is_full_raw = subfile == Some(0) && val(0x0102).is_some_and(|b| (10..=16).contains(&b));
+    if is_cfa || is_full_raw {
+        if photo == Some(34892) {
+            raw.is_linear_raw = true;
+        }
+        if let Some(bps) = val(0x0102).filter(|&v| (8..=16).contains(&v)) {
+            if raw.bits_per_sample.is_none() || is_cfa {
+                raw.bits_per_sample = Some(bps as u8);
+            }
+        }
+        if let Some(comp) = val(0x0103) {
+            if raw.compression.is_none() || is_cfa {
+                raw.compression = Some(comp as u16);
+            }
+        }
+    }
+}
+
 fn parse_tiff(src: &Src) -> Option<Parsed<'_>> {
     let (tiff, ifd0_off) = Tiff::open(src, 0)?;
     let ifd0 = tiff.ifd(ifd0_off)?;
     let mut p = Parsed::empty(Format::Tiff);
+    if let Some(sig) = src.read(0, 4) {
+        p.raw_info.is_rw2 = sig.as_slice() == b"IIU\0";
+        p.raw_info.is_orf = sig.as_slice() == b"IIRO" || sig.as_slice() == b"MMOR";
+    }
 
     let mut queue = vec![ifd0_off];
     let mut seen = Vec::new();
@@ -374,6 +447,7 @@ fn parse_tiff(src: &Src) -> Option<Parsed<'_>> {
         }
         seen.push(off);
         let Some(ifd) = tiff.ifd(off) else { continue };
+        collect_raw_ifd(&tiff, &ifd, off == ifd0_off, &mut p.raw_info);
         ifd_previews(src, &tiff, &ifd, &mut p.previews);
         if let Some(sub) = ifd.get(T_SUBIFDS) {
             queue.extend(tiff.uints(sub).into_iter().take(8));
@@ -385,10 +459,16 @@ fn parse_tiff(src: &Src) -> Option<Parsed<'_>> {
         p.xmp = Some(XmpRegion { pos: tiff.data_pos(e), len: tiff.byte_len(e) });
     }
     attach_exif(&mut p, tiff, ifd0.clone());
-    // Panasonic RW2 has its MakerNote only in the EXIF block of the embedded JpgFromRaw.
-    if p.maker.is_none() {
+    // Panasonic RW2 has its MakerNote (and sometimes GPS) only in the EXIF block of the embedded JpgFromRaw.
+    if p.maker.is_none() || p.gps.is_none() {
         if let Some(e) = ifd0.get(0x002E).filter(|e| e.typ == 7 && e.count > 4) {
-            p.maker = jpeg_maker(src, tiff.data_pos(e));
+            let (mk, gps) = jpeg_maker_and_gps(src, tiff.data_pos(e));
+            if p.maker.is_none() {
+                p.maker = mk;
+            }
+            if p.gps.is_none() {
+                p.gps = gps;
+            }
         }
     }
 
@@ -420,12 +500,14 @@ fn parse_tiff(src: &Src) -> Option<Parsed<'_>> {
     Some(p)
 }
 
-/// The MakerNote in the EXIF block of the JPEG stream at `offset`.
-fn jpeg_maker(src: &Src, offset: u64) -> Option<MakerNote<'_>> {
-    let (tiff, off) = Tiff::open(src, jpeg::scan(src, offset)?.exif_base?)?;
+/// The MakerNote and GPS IFD in the EXIF block of the JPEG stream at `offset`.
+fn jpeg_maker_and_gps(src: &Src, offset: u64) -> (Option<MakerNote<'_>>, Option<(Tiff<'_>, Ifd)>) {
+    let Some(base) = jpeg::scan(src, offset).and_then(|info| info.exif_base) else { return (None, None) };
+    let Some((tiff, off)) = Tiff::open(src, base) else { return (None, None) };
+    let Some(ifd0) = tiff.ifd(off) else { return (None, None) };
     let mut inner = Parsed::empty(Format::Jpeg);
-    attach_exif(&mut inner, tiff, tiff.ifd(off)?);
-    inner.maker
+    attach_exif(&mut inner, tiff, ifd0);
+    (inner.maker, inner.gps)
 }
 
 /// Nikon type-3 MakerNote: `Nikon\0\x02..` followed by an embedded TIFF header.
@@ -533,14 +615,16 @@ fn child<'b>(list: &'b [BmffBox], kind: &[u8; 4]) -> Option<&'b BmffBox> {
     list.iter().find(|b| &b.kind == kind)
 }
 
-/// Inspects a CR3 track: normally a full-resolution JPEG in `mdat`, or in
-/// Canon HDR PQ mode a 10-bit PQ HEVC (`hvc1` / `CRAW` + `hvcC`) preview frame.
+/// Inspects a CR3 track: normally a full-resolution JPEG in `mdat`, in Canon
+/// HDR PQ mode a 10-bit PQ HEVC (`hvc1` / `CRAW` + `hvcC`) preview frame, or
+/// the `CTMD` timed-metadata track carrying camera info / shutter count.
 fn cr3_track_preview(
     src: &Src,
     trak: &BmffBox,
     out_jpegs: &mut Vec<JpegRef>,
     out_hevc: &mut Option<HevcPreview>,
     out_hdr: &mut Option<crate::hdr::Hdr>,
+    out_ctmd: &mut Option<(u64, u64)>,
 ) -> Option<()> {
     let l1 = boxes(src, trak.body, trak.end);
     let mdia = child(&l1, b"mdia")?;
@@ -565,7 +649,7 @@ fn cr3_track_preview(
     if out_jpegs.len() > before {
         return Some(());
     }
-    // Not a JPEG preview: inspect `stsd` for an HEVC preview (`hvc1`/`hev1`/`CRAW` carrying `hvcC`).
+    // Not a JPEG preview: inspect `stsd` for `CTMD` timed metadata or an HEVC preview (`hvc1`/`hev1`/`CRAW` carrying `hvcC`).
     if size < 16 || offset.checked_add(size).is_none_or(|end| end > src.len()) {
         return Some(());
     }
@@ -575,6 +659,10 @@ fn cr3_track_preview(
     }
     let stsd_bytes = src.read(stsd.body + 8, stsd.body_len as usize - 8)?;
     for (entry_kind, entry_range) in boxes_in(&stsd_bytes) {
+        if &entry_kind == b"CTMD" && size <= 512 * 1024 {
+            *out_ctmd = Some((offset, size));
+            return Some(());
+        }
         if !matches!(&entry_kind, b"hvc1" | b"hev1" | b"CRAW") {
             continue;
         }
@@ -674,7 +762,7 @@ fn parse_cr3(src: &Src) -> Parsed<'_> {
             b"moov" => {
                 for m in boxes(src, b.body, b.end) {
                     if &m.kind == b"trak" {
-                        cr3_track_preview(src, &m, &mut p.previews, &mut p.hevc_preview, &mut p.hdr);
+                        cr3_track_preview(src, &m, &mut p.previews, &mut p.hevc_preview, &mut p.hdr, &mut p.raw_info.cr3_ctmd);
                     }
                     if &m.kind != b"uuid" || src.read(m.body, 16).as_deref() != Some(&UUID_CANON[..]) {
                         continue;
@@ -689,6 +777,7 @@ fn parse_cr3(src: &Src) -> Parsed<'_> {
                                     p.maker = Some(MakerNote { parent: t, pos: c.body + off as u64, len: c.body_len as usize });
                                 }
                             }
+                            b"CMT4" => p.gps = block(),
                             b"THMB" => {
                                 // version 0: jpeg at +16, version 1: at +24
                                 if let Some(h) = src.read(c.body, 16) {
@@ -733,7 +822,7 @@ fn parse_cr3(src: &Src) -> Parsed<'_> {
 
 fn parse_raf(src: &Src) -> Parsed<'_> {
     let mut p = Parsed::empty(Format::Raf);
-    let Some(h) = src.read(84, 8) else { return p };
+    let Some(h) = src.read(84, 24) else { return p };
     let (off, len) = (u32_at(&h, 0, false).unwrap_or(0) as u64, u32_at(&h, 4, false).unwrap_or(0) as u64);
     push_preview(src, &mut p.previews, off, len);
     if let Some(info) = jpeg::scan(src, off) {
@@ -744,6 +833,41 @@ fn parse_raf(src: &Src) -> Parsed<'_> {
                     ifd_previews(src, &tiff, &ifd1, &mut p.previews);
                 }
                 attach_exif(&mut p, tiff, ifd0);
+            }
+        }
+    }
+    // FujiIFD sits at the CFA data offset (header bytes 100..104) and holds
+    // BitsPerSample (0xF003) and StripOffsets/ByteCounts for lossless/lossy detection.
+    if !SKIP_PREVIEWS.with(|s| s.get()) {
+        if let Some(cfa_off) = u32_at(&h, 16, false).filter(|&o| o > 0 && (o as u64) < src.len()) {
+            if let Some((ft, fifd0_off)) = Tiff::open(src, cfa_off as u64) {
+                if let Some(fifd0) = ft.ifd(fifd0_off) {
+                    if let Some(sub) = fifd0.get(0xF000).and_then(|e| ft.uint(e)).and_then(|o| ft.ifd(o)) {
+                        if let Some(bps) = sub.get(0xF003).and_then(|e| ft.uint(e)).filter(|&b| (8..=16).contains(&b)) {
+                            p.raw_info.bits_per_sample = Some(bps as u8);
+                        }
+                        if let (Some(w), Some(h_px), Some(strip_off), Some(strip_len)) = (
+                            sub.get(0xF001).and_then(|e| ft.uint(e)),
+                            sub.get(0xF002).and_then(|e| ft.uint(e)),
+                            sub.get(0xF007).and_then(|e| ft.uint(e)),
+                            sub.get(0xF008).and_then(|e| ft.uint(e)),
+                        ) {
+                            let full_bytes = (w as u64) * (h_px as u64) * 2;
+                            if strip_len as u64 >= full_bytes && full_bytes > 0 {
+                                p.raw_info.fuji_compression = Some(0); // Uncompressed
+                            } else {
+                                // Compressed RAF strip starts with "IS" (0x49 0x53); byte 2 is 1=Lossless, 0=Lossy.
+                                let rel = src.read(cfa_off as u64 + strip_off as u64, 4);
+                                let head = rel
+                                    .filter(|b| b.starts_with(b"IS"))
+                                    .or_else(|| src.read(strip_off as u64, 4).filter(|b| b.starts_with(b"IS")));
+                                if let Some(b) = head {
+                                    p.raw_info.fuji_compression = Some(if b[2] == 1 { 1 } else { 2 });
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -1864,6 +1864,10 @@ export function Library() {
               onFlag={(v) => act.flag([inspectedSingle.id], v)}
               onOpenViewer={() => act.openViewer(inspectedSingle.id)}
               onOpenTags={() => tagMenu.current?.open()}
+              onApplyCameraCrop={(c) => {
+                act.setCrop([inspectedSingle.id], [c.x, c.y, c.w, c.h]);
+                act.notify(t.cameraCropApplied);
+              }}
               onReveal={() => void revealItemInDir(inspectedSingle.id).catch((why) => act.notify(String(why)))}
             />
           ) : inspectedMembers.length > 1 ? (

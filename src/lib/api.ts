@@ -21,16 +21,26 @@ export type Stack = { kind: StackKind; ids: string[]; copies?: Record<string, st
 
 export type AfBox = { x: number; y: number; w: number; h: number; focused: boolean };
 
+export type GpsInfo = {
+  lat: number;
+  lon: number;
+  altitude: number | null;
+  direction: number | null;
+};
+
 export type Exif = {
   make: string | null;
   model: string | null;
   lens: string | null;
+  lens_spec?: string | null;
   focal: number | null;
   aperture: number | null;
   shutter: number | null;
   iso: number | null;
   bias: number | null;
   datetime: string | null;
+  subsec?: string | null;
+  tz_offset?: string | null;
   width: number | null;
   height: number | null;
   focal35: number | null;
@@ -39,9 +49,51 @@ export type Exif = {
   metering: number | null;
   manual_wb: boolean | null;
   flash: boolean | null;
+  flash_raw?: number | null;
+  subject_distance?: number | null;
+  body_serial?: string | null;
+  lens_serial?: string | null;
+  software?: string | null;
   /** As set in the camera. */
   artist: string | null;
   copyright: string | null;
+  gps?: GpsInfo | null;
+};
+
+export type RecipeParam = { key: string; value: string };
+export type CameraCrop = { x: number; y: number; w: number; h: number };
+
+export type CameraDetails = {
+  shutter_type: string | null;
+  shutter_count: number | null;
+  mechanical_shutter_count: number | null;
+  focus_distance: number | null;
+  focus_infinity: boolean;
+  focus_range: [number, number] | null;
+  hyperfocal: number | null;
+  dof_near: number | null;
+  dof_far: number | null;
+  crop_mode: string | null;
+  camera_crop: CameraCrop | null;
+  stabilization: string | null;
+  dynamic_range: string | null;
+  wb_mode: string | null;
+  wb_kelvin: number | null;
+  wb_shift: string | null;
+  recipe: RecipeParam[];
+  raw_format: string | null;
+  flash_bias: number | null;
+  temperature_c: number | null;
+  firmware: string | null;
+};
+
+export type RawClipStats = {
+  clipped_pct: number;
+  channel_clipped_pct: [number, number, number];
+  crushed_pct: number;
+  headroom_ev: number;
+  bit_depth: number;
+  hard_clipped: boolean;
 };
 
 export type Histogram = { r: number[]; g: number[]; b: number[]; luma: number[]; shadows: number; highlights: number };
@@ -55,6 +107,7 @@ export type Brief = {
   date: string | null;
   hdr: Hdr | null;
   camera: string | null;
+  serial?: string | null;
   lens: string | null;
   focal: number | null;
   flag: number | null;
@@ -67,6 +120,7 @@ export type Meta = {
   orientation: number;
   rating: number;
   exif: Exif;
+  details?: CameraDetails | null;
   af: { boxes: AfBox[]; source: string; mode: string | null } | null;
   /** The camera's electronic level: degrees turned clockwise seen from behind, and pointed above the horizon. */
   level?: { roll: number; pitch: number | null } | null;
@@ -309,6 +363,8 @@ export const api = {
   saveCameraLook: (path: string) => invoke<string>("save_camera_look", { path }),
   /** `crop` is a rectangle of the upright photo. */
   histogram: (path: string, look: string | null, edge: number, crop: [number, number, number, number] | null) => invoke<Histogram>("histogram", { path, look, edge, crop }),
+  /** True sensor-level RAW highlight clipping & headroom diagnostics (decoded on demand). */
+  rawClipStats: (path: string) => invoke<RawClipStats>("raw_clip_stats", { path }),
   exportNames: (shots: string[][], rename: Rename) => invoke<string[]>("export_names", { shots, rename }),
   /** Renames shots where they are (`rename.rs`); resolves to every file moved, from and to. */
   renamePhotos: (shots: string[][], rename: Rename) => invoke<[string, string][]>("rename_photos", { shots, rename }),

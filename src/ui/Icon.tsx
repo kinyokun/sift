@@ -63,6 +63,8 @@ const PATHS: Record<string, string> = {
   chevronDown: "M6 9l6 6 6-6",
   aperture: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM14.3 8l5.7 9.9M9.7 8h11.5M7.4 12l5.7-9.9M9.7 16L4 6.1M14.3 16H2.8M16.6 12l-5.7 9.9",
   sparkles: "M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6zM18.5 15l.8 2.2L21.5 18l-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z",
+  mapPin: "M12 21s-6.5-5.8-6.5-11a6.5 6.5 0 1 1 13 0c0 5.2-6.5 11-6.5 11zM12 10a2.2 2.2 0 1 0 0-4.4a2.2 2.2 0 0 0 0 4.4z",
+  activity: "M3 12h4l2.5-6 4 12 2.5-6H21",
 };
 
 type Props = { name: keyof typeof PATHS | string; size?: number; fill?: boolean; className?: string };

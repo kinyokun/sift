@@ -98,6 +98,7 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
             arg(args, "edge")?,
             arg(args, "crop")?,
         )?),
+        "raw_clip_stats" => json(&commands::raw_clip_of(state, &arg::<String>(args, "path")?)?),
         "import_looks" => {
             for src in arg::<Vec<String>>(args, "sources")? {
                 let data = std::fs::read(&src).map_err(|e| e.to_string())?;

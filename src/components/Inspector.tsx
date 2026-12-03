@@ -1,5 +1,6 @@
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { imageUrl, isHeifPath, type Item, type Meta, type Tag } from "../lib/api";
+import { imageUrl, isHeifPath, type CameraCrop, type GpsInfo, type Item, type Meta, type Tag } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { tiltOf } from "../lib/level";
 import { flagOf, turnOf, useStore } from "../lib/store";
@@ -31,6 +32,28 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / 1073741824).toFixed(2)} GB`;
 }
 
+function formatDistance(m: number): string {
+  if (m < 10) return `${Number(m.toFixed(2))} m`;
+  if (m < 100) return `${Number(m.toFixed(1))} m`;
+  return `${Math.round(m)} m`;
+}
+
+function compassLabel(deg: number): string {
+  const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+  const idx = Math.round((((deg % 360) + 360) % 360) / 45) % 8;
+  return `${Math.round(deg)}° ${dirs[idx]}`;
+}
+
+function formatGps(gps: GpsInfo): string {
+  const ns = gps.lat >= 0 ? "N" : "S";
+  const ew = gps.lon >= 0 ? "E" : "W";
+  return `${Math.abs(gps.lat).toFixed(4)}° ${ns}, ${Math.abs(gps.lon).toFixed(4)}° ${ew}`;
+}
+
+function formatPct(v: number): string {
+  return v < 0.1 && v > 0 ? `${v.toFixed(2)}%` : `${v.toFixed(1)}%`;
+}
+
 type InfoRow = {
   id: string;
   label: string;
@@ -51,6 +74,8 @@ export type PhotoInspectorProps = {
   histogram: { path: string; look: string | null; edge: number } | null;
   /** Keeps the in-camera recipe as a look of its own; absent when the photo has none to keep. */
   onSaveLook?: () => void;
+  /** Applies the camera's recorded crop region (e.g. DX / 1:1 / APS-C) as a non-destructive crop. */
+  onApplyCameraCrop?: (crop: CameraCrop) => void;
   /** Shows the file in Finder or Explorer; absent where there is none. */
   onReveal?: () => void;
   /** Opens the Tag popover menu when clicking "+" next to tags. */
@@ -68,21 +93,53 @@ export type PhotoInspectorProps = {
 
 /** Unified Apple-native Photo Inspector for both Viewer and Library quick inspection. */
 export function PhotoInspector(props: PhotoInspectorProps) {
-  const { item, meta, variant, crop, tags, histogram, onSaveLook, onReveal, onOpenTags, clippingOn, onToggleClipping, onOpenViewer, onRate, onFlag } = props;
+  const {
+    item,
+    meta,
+    variant,
+    crop,
+    tags,
+    histogram,
+    onSaveLook,
+    onApplyCameraCrop,
+    onReveal,
+    onOpenTags,
+    clippingOn,
+    onToggleClipping,
+    onOpenViewer,
+    onRate,
+    onFlag,
+  } = props;
   const t = useT();
   const platform = useStore((s) => s.info?.platform);
   const keys = useStore((s) => s.settings.keys);
   const turns = useStore((s) => s.turns);
+  const rawClip = useStore((s) => s.rawClip[item.id]);
+  const checkRawClip = useStore((s) => s.checkRawClip);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copyTimer = useRef(0);
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
   const x = meta?.exif;
+  const d = meta?.details ?? null;
   const camera = x ? [x.make?.split(" ")[0], x.model].filter((v, i, a) => v && !(i === 0 && (a[1]?.toUpperCase().includes(v.toUpperCase()) || a[1]?.startsWith("PENTAX ")))).join(" ") : "";
   const look = meta?.look;
   const tilt = tiltOf(meta);
   const equivalent = x?.focal35 && x.focal && Math.abs(x.focal35 - x.focal) > 1 ? t.equiv(x.focal35) : "";
-  const shooting = [t.programs[x?.program ?? 0], t.meterings[x?.metering ?? 0], x?.flash ? t.flashFired : ""].filter(Boolean).join("  ·  ");
+
+  const flashLabel = (() => {
+    if (!x?.flash) return "";
+    const mode = x.flash_raw != null ? (x.flash_raw >> 3) & 3 : 0;
+    const redEye = x.flash_raw != null && (x.flash_raw & 0x40) !== 0;
+    const base = mode === 1 ? t.flashCompulsory : mode === 3 ? t.flashAutoFired : t.flashFired;
+    const extras = [
+      redEye ? t.flashRedEye : "",
+      d?.flash_bias ? `${d.flash_bias > 0 ? "+" : ""}${Number(d.flash_bias.toFixed(1))} EV` : "",
+    ].filter(Boolean);
+    return extras.length ? `${base} (${extras.join(", ")})` : base;
+  })();
+
+  const shooting = [t.programs[x?.program ?? 0], t.meterings[x?.metering ?? 0], flashLabel].filter(Boolean).join("  ·  ");
 
   const copyText = (id: string, text: string) => {
     if (!text) return;
@@ -106,11 +163,77 @@ export function PhotoInspector(props: PhotoInspectorProps) {
   const mp = pxW && pxH ? (pxW * pxH) / 1_000_000 : 0;
   const dimText = pxW && pxH ? `${pxW} × ${pxH}${mp >= 1 ? ` · ${mp.toFixed(1)} MP` : ""}` : "";
   const sizeText = formatBytes(item.size);
-  const formatBadge = item.raw ? (!item.paired ? "RAW" : item.paths.some(isHeifPath) ? "RAW+HEIF" : "RAW+JPG") : "";
+  const formatBadge = item.raw ? (!item.paired ? (d?.raw_format || "RAW") : item.paths.some(isHeifPath) ? "RAW+HEIF" : "RAW+JPG") : "";
+  const pairedRawFormatBadge = item.raw && item.paired && d?.raw_format ? d.raw_format : "";
   const folderPath = item.id.replace(/[\\/][^\\/]*$/, "");
-  const wbText = x?.manual_wb == null ? "" : x.manual_wb ? t.wbManual : t.wbAuto;
+
+  const wbText = (() => {
+    const mode = d?.wb_mode ? t.localizeCameraValue(d.wb_mode) : x?.manual_wb == null ? "" : x.manual_wb ? t.wbManual : t.wbAuto;
+    const parts = [mode, d?.wb_kelvin ? `${d.wb_kelvin}K` : "", d?.wb_shift ?? ""].filter(Boolean);
+    return parts.join("  ·  ");
+  })();
+
   const hdrText = meta?.hdr ? t.hdrKinds[meta.hdr] : "";
   const levelText = tilt !== null ? t.levelLine(tilt, meta?.level?.pitch ?? null) : "";
+
+  const shutterDetail = (() => {
+    if (!d) return "";
+    const kind = d.shutter_type ? (t.shutterTypes[d.shutter_type] ?? d.shutter_type) : "";
+    const count = d.shutter_count != null ? t.shutterCountVal(d.shutter_count) : "";
+    const mech =
+      d.mechanical_shutter_count != null && d.mechanical_shutter_count !== d.shutter_count
+        ? `(${t.mechShutterNote(d.mechanical_shutter_count)})`
+        : "";
+    return [kind, [count, mech].filter(Boolean).join(" ")].filter(Boolean).join("  ·  ");
+  })();
+
+  const focusDof = (() => {
+    if (!d) return null;
+    const dist = d.focus_infinity
+      ? t.focusInfinity
+      : d.focus_range
+        ? `${formatDistance(d.focus_range[0])}–${formatDistance(d.focus_range[1])}`
+        : d.focus_distance != null
+          ? formatDistance(d.focus_distance)
+          : "";
+    const dof =
+      d.dof_near != null
+        ? `${t.dofLabel} ${formatDistance(d.dof_near)}–${d.dof_far != null ? formatDistance(d.dof_far) : "∞"}`
+        : "";
+    const hyp = d.hyperfocal != null ? t.hyperfocalLabel(formatDistance(d.hyperfocal)) : "";
+    if (!dist && !dof && !hyp) return null;
+    const primary = [dist, dof].filter(Boolean).join("  ·  ") || hyp;
+    const secondary = dist || dof ? hyp : "";
+    const copy = [dist, dof, hyp].filter(Boolean).join(" · ");
+    return { primary, secondary, copy };
+  })();
+
+  const takenDisplay = (() => {
+    if (!x?.datetime) return "";
+    const sub = x.subsec ? `.${x.subsec.slice(0, 3)}` : "";
+    const tz = x.tz_offset ? ` (${x.tz_offset})` : "";
+    return `${x.datetime}${sub}${tz}`;
+  })();
+
+  const gpsText = (() => {
+    if (!x?.gps) return null;
+    const coords = formatGps(x.gps);
+    const extras = [
+      x.gps.altitude != null ? t.gpsAltitude(x.gps.altitude) : "",
+      x.gps.direction != null ? compassLabel(x.gps.direction) : "",
+    ].filter(Boolean);
+    const copy = `${x.gps.lat.toFixed(6)}, ${x.gps.lon.toFixed(6)}`;
+    const mapsUrl = `https://maps.apple.com/?ll=${x.gps.lat.toFixed(6)},${x.gps.lon.toFixed(6)}&q=${encodeURIComponent(item.name)}`;
+    return { coords, extras: extras.join(" · "), copy, mapsUrl };
+  })();
+
+  const recipe = d?.recipe ?? [];
+  const recipeCopyText = recipe.length
+    ? [look?.name, ...recipe.map((r) => `${t.recipeKeys[r.key] ?? r.key}: ${t.localizeCameraValue(r.value)}`)].filter(Boolean).join("  ·  ")
+    : "";
+  const cropModeLabel = d?.crop_mode ? t.localizeCameraValue(d.crop_mode) : "";
+  const stabLabel = d?.stabilization ? t.localizeCameraValue(d.stabilization) : "";
+  const drLabel = d?.dynamic_range && d.dynamic_range !== "Off" ? t.localizeCameraValue(d.dynamic_range) : "";
 
   const focalValue = x?.focal ? `${Math.round(x.focal)}mm` : "";
   const apertureValue = x?.aperture ? `f/${Number(x.aperture.toFixed(1))}` : "";
@@ -122,6 +245,37 @@ export function PhotoInspector(props: PhotoInspectorProps) {
     camera && { id: "camera", label: t.camera, value: camera, copy: camera },
     x?.lens && { id: "lens", label: t.lens, value: x.lens, copy: x.lens },
     shooting && { id: "shooting", label: t.shooting, value: shooting, copy: shooting },
+    shutterDetail && { id: "shutter-detail", label: t.shutterInfo, value: shutterDetail, copy: shutterDetail },
+    focusDof && {
+      id: "focus-dof",
+      label: t.focusDistance,
+      value: (
+        <span className="info-stack-val">
+          <span>{focusDof.primary}</span>
+          {focusDof.secondary && <span className="info-sub-val">{focusDof.secondary}</span>}
+        </span>
+      ),
+      copy: focusDof.copy,
+    },
+    cropModeLabel && {
+      id: "crop-mode",
+      label: t.cropMode,
+      value: cropModeLabel,
+      copy: cropModeLabel,
+      action: d?.camera_crop && onApplyCameraCrop && (
+        <button
+          className="link save-look"
+          onClick={(e) => {
+            e.stopPropagation();
+            onApplyCameraCrop(d.camera_crop!);
+          }}
+        >
+          {t.applyCameraCrop}
+        </button>
+      ),
+    },
+    stabLabel && { id: "stab", label: t.stabilization, value: stabLabel, copy: stabLabel },
+    drLabel && { id: "dr", label: t.dynamicRange, value: drLabel, copy: drLabel },
     wbText && { id: "wb", label: t.whiteBalance, value: wbText, copy: wbText },
     hdrText && { id: "hdr", label: t.hdr, value: hdrText, copy: hdrText },
     look && {
@@ -162,12 +316,41 @@ export function PhotoInspector(props: PhotoInspectorProps) {
       ),
       copy: levelText,
     },
+    d?.temperature_c != null && { id: "temp", label: t.temperature, value: `${d.temperature_c} °C`, copy: `${d.temperature_c} °C` },
   ].filter(Boolean) as InfoRow[];
 
   const fileRows: InfoRow[] = [
-    x?.datetime && { id: "taken", label: t.taken, value: x.datetime, copy: x.datetime },
+    takenDisplay && { id: "taken", label: t.taken, value: takenDisplay, copy: takenDisplay },
+    gpsText && {
+      id: "gps",
+      label: t.gpsLocation,
+      value: (
+        <span className="info-stack-val">
+          <span>{gpsText.coords}</span>
+          {gpsText.extras && <span className="info-sub-val">{gpsText.extras}</span>}
+        </span>
+      ),
+      copy: gpsText.copy,
+      action: (
+        <button
+          className="info-row-action"
+          aria-label={t.openInMaps}
+          {...tipProps(t.openInMaps)}
+          onClick={(e) => {
+            e.stopPropagation();
+            openUrl(gpsText.mapsUrl).catch(() => {});
+          }}
+        >
+          <Icon name="mapPin" size={14} />
+        </button>
+      ),
+    },
     dimText && { id: "dim", label: t.dimensions, value: dimText, copy: dimText },
     sizeText && { id: "size", label: t.fileSize, value: sizeText, copy: sizeText },
+    d?.raw_format && { id: "raw-fmt", label: t.rawFormat, value: d.raw_format, copy: d.raw_format },
+    x?.body_serial && { id: "body-serial", label: t.bodySerial, value: x.body_serial, copy: x.body_serial },
+    x?.lens_serial && { id: "lens-serial", label: t.lensSerial, value: x.lens_serial, copy: x.lens_serial },
+    d?.firmware && { id: "firmware", label: t.firmware, value: d.firmware, copy: d.firmware },
     x?.artist && { id: "artist", label: t.artist, value: x.artist, copy: x.artist },
     x?.copyright && { id: "copyright", label: t.copyright, value: x.copyright, copy: x.copyright },
     folderPath && {
@@ -265,11 +448,21 @@ export function PhotoInspector(props: PhotoInspectorProps) {
             <span>{fileLabel}</span>
             <Icon name={copiedId === "filename" ? "check" : "copy"} size={12} className="info-inline-copy" />
           </button>
-          {(formatBadge || meta?.hdr || item.live || biasText) && (
+          {(formatBadge || pairedRawFormatBadge || d?.crop_mode || meta?.hdr || item.live || biasText) && (
             <div className="info-badges">
               {formatBadge && (
                 <button className={`info-badge-btn ${copiedId === "badge-fmt" ? "copied" : ""}`} {...tipProps(t.copyValue)} onClick={() => copyText("badge-fmt", formatBadge)}>
                   {formatBadge}
+                </button>
+              )}
+              {pairedRawFormatBadge && (
+                <button className={`info-badge-btn ${copiedId === "badge-rawfmt" ? "copied" : ""}`} {...tipProps(t.copyValue)} onClick={() => copyText("badge-rawfmt", pairedRawFormatBadge)}>
+                  {pairedRawFormatBadge}
+                </button>
+              )}
+              {cropModeLabel && (
+                <button className={`info-badge-btn crop ${copiedId === "badge-crop" ? "copied" : ""}`} {...tipProps(t.copyValue)} onClick={() => copyText("badge-crop", cropModeLabel)}>
+                  {cropModeLabel}
                 </button>
               )}
               {meta?.hdr && (
@@ -294,6 +487,54 @@ export function PhotoInspector(props: PhotoInspectorProps) {
 
       <div className="info-hist-card">
         <Histogram request={histogram} crop={crop} clippingOn={clippingOn} onToggleClipping={onToggleClipping} />
+        {item.raw && (
+          <div className="raw-clip-slot">
+            {!rawClip && (
+              <button className="raw-clip-trigger" {...tipProps(t.rawCheckHint)} onClick={() => void checkRawClip(item.id)}>
+                <Icon name="activity" size={12} />
+                <span>{t.rawCheck}</span>
+              </button>
+            )}
+            {rawClip === "loading" && (
+              <div className="raw-clip-bar loading">
+                <i className="raw-clip-dot" />
+                <span>{t.rawChecking}</span>
+              </div>
+            )}
+            {rawClip === "error" && (
+              <div className="raw-clip-bar muted">
+                <span>{t.rawUnsupported}</span>
+              </div>
+            )}
+            {rawClip && typeof rawClip === "object" && (
+              <div className={`raw-clip-bar ${rawClip.hard_clipped ? "clipped" : "safe"}`}>
+                <div className="raw-clip-main">
+                  <i className="raw-clip-dot" />
+                  <strong>
+                    {rawClip.hard_clipped
+                      ? t.rawClipped(rawClip.clipped_pct)
+                      : rawClip.headroom_ev >= 0.15
+                        ? t.rawHeadroom(rawClip.headroom_ev)
+                        : t.rawSafe}
+                  </strong>
+                  <span className="raw-clip-bits">{rawClip.bit_depth}-bit</span>
+                </div>
+                {(rawClip.hard_clipped || rawClip.crushed_pct >= 0.5) && (
+                  <div className="raw-clip-sub tabular">
+                    {rawClip.hard_clipped && (
+                      <span className="raw-clip-ch">
+                        <span className="ch-r">R {formatPct(rawClip.channel_clipped_pct[0])}</span>
+                        <span className="ch-g">G {formatPct(rawClip.channel_clipped_pct[1])}</span>
+                        <span className="ch-b">B {formatPct(rawClip.channel_clipped_pct[2])}</span>
+                      </span>
+                    )}
+                    {rawClip.crushed_pct >= 0.5 && <span>{t.rawCrushed(rawClip.crushed_pct)}</span>}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {hasExposureGrid && (
@@ -382,6 +623,36 @@ export function PhotoInspector(props: PhotoInspectorProps) {
         <section className="info-section">
           <header>{t.inspectorCamera}</header>
           <div className="info-rows">{cameraRows.map(renderRow)}</div>
+        </section>
+      )}
+
+      {recipe.length > 0 && (
+        <section className="info-section">
+          <div className="info-section-head">
+            <header>{t.recipeCard}</header>
+            <button className={`info-copy-all ${copiedId === "recipe-all" ? "copied" : ""}`} onClick={() => copyText("recipe-all", recipeCopyText)}>
+              <Icon name={copiedId === "recipe-all" ? "check" : "copy"} size={11} />
+              <span>{copiedId === "recipe-all" ? t.valueCopied : t.copyRecipe}</span>
+            </button>
+          </div>
+          <div className="recipe-grid">
+            {recipe.map((p) => {
+              const label = t.recipeKeys[p.key] ?? p.key;
+              const val = t.localizeCameraValue(p.value);
+              const isNonZero = p.value !== "0" && p.value !== "Off";
+              return (
+                <button
+                  key={p.key}
+                  className={`recipe-chip ${isNonZero ? "active" : ""} ${copiedId === `rcp-${p.key}` ? "copied" : ""}`}
+                  {...tipProps(copiedId === `rcp-${p.key}` ? t.valueCopied : t.copyValue)}
+                  onClick={() => copyText(`rcp-${p.key}`, `${label}: ${val}`)}
+                >
+                  <small>{label}</small>
+                  <strong className="tabular">{val}</strong>
+                </button>
+              );
+            })}
+          </div>
         </section>
       )}
 
