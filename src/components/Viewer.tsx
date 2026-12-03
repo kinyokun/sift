@@ -454,6 +454,7 @@ export function Viewer() {
     setExtra([]);
     setActive(0);
     setPicking(null);
+    panes[0].current?.fit();
     // A very long burst starts as the stretch around the frame on screen.
     const start = Math.max(0, Math.min(at - MAX_LIVE_FRAMES / 2, liveSource.length - MAX_LIVE_FRAMES));
     setLive({ start, end: Math.min(liveSource.length, start + MAX_LIVE_FRAMES) - 1, cover: at });
@@ -1229,7 +1230,9 @@ export function Viewer() {
         </div>
 
         {live && <LivePreview frames={liveFrames} step={liveStep} turn={liveTurn} playing={playing} area={insets} onReady={setLiveReady} />}
-        {!live && !compare && !crop && !immersive && leftItem.live && <LiveMovie item={leftItem} area={insets} />}
+        {!live && !compare && !crop && !immersive && leftItem.live && (
+          <LiveMovie item={leftItem} area={insets} onPlay={() => panes[0].current?.fit()} />
+        )}
 
         {pill && <div className={`status-pill glass ${!status ? "quiet" : ""}`}>{pill}</div>}
 
@@ -1284,7 +1287,12 @@ export function Viewer() {
                     onHeif={(liveHeif) => useStore.getState().setSettings({ liveHeif })}
                     onChange={changeLive}
                     onPeek={peek}
-                    onPlay={() => setPlaying((v) => !v)}
+                    onPlay={() =>
+                      setPlaying((v) => {
+                        if (!v) panes[0].current?.fit();
+                        return !v;
+                      })
+                    }
                     onCancel={endLive}
                     onSave={saveLive}
                   />

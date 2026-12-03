@@ -72,7 +72,7 @@ export function LivePreview({ frames, step, turn, playing, area, onReady }: { fr
       const fits = turnedSize({ w: img.naturalWidth, h: img.naturalHeight }, q);
       const scale = Math.min(el.width / fits.w, el.height / fits.h);
       const [dw, dh] = [img.naturalWidth * scale, img.naturalHeight * scale];
-      ctx.fillStyle = "#000";
+      ctx.fillStyle = "#070709";
       ctx.fillRect(0, 0, el.width, el.height);
       ctx.imageSmoothingQuality = "high";
       ctx.setTransform(1, 0, 0, 1, el.width / 2, el.height / 2);
@@ -84,7 +84,11 @@ export function LivePreview({ frames, step, turn, playing, area, onReady }: { fr
     return () => cancelAnimationFrame(raf);
   }, [playing, key, step, turn]);
 
-  return <canvas ref={canvas} className="live-layer" style={{ top: area.top, height: `calc(100% - ${area.top + area.bottom}px)`, display: playing ? undefined : "none" }} />;
+  return (
+    <div className="live-stage" style={{ display: playing ? undefined : "none" }}>
+      <canvas ref={canvas} className="live-layer" style={{ top: area.top, height: `calc(100% - ${area.top + area.bottom}px)` }} />
+    </div>
+  );
 }
 
 type EditorProps = {
@@ -204,12 +208,14 @@ export function LiveEditor({ frames, draft, step, turn, playing, ready, saving, 
 }
 
 /** The mark on a Live Photo in the viewer; pressing it fetches and plays the movie over the still. */
-export function LiveMovie({ item, area }: { item: Item; area: Area }) {
+export function LiveMovie({ item, area, onPlay }: { item: Item; area: Area; onPlay?: () => void }) {
   const t = useT();
   const [src, setSrc] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [failed, setFailed] = useState(false);
+  const onPlayRef = useRef(onPlay);
+  onPlayRef.current = onPlay;
   const req = useRef<{ movie: string; mtime: number; ac: AbortController; url: string | null; playWhenReady: boolean } | null>(null);
 
   // Never eagerly fetch the `.mov` while flipping through photos: only load when the user hovers or clicks LIVE.
@@ -227,6 +233,10 @@ export function LiveMovie({ item, area }: { item: Item; area: Area }) {
       }
     };
   }, [item.live, item.mtime]);
+
+  useEffect(() => {
+    if (playing) onPlayRef.current?.();
+  }, [playing]);
 
   const ensureLoaded = (playWhenReady: boolean) => {
     const movie = item.live;
@@ -263,7 +273,9 @@ export function LiveMovie({ item, area }: { item: Item; area: Area }) {
   return (
     <>
       {playing && src && (
-        <video className="live-layer" style={{ top: area.top, height: `calc(100% - ${area.top + area.bottom}px)` }} src={src} autoPlay muted playsInline onEnded={() => setPlaying(false)} onError={() => (setPlaying(false), setFailed(true))} />
+        <div className="live-stage">
+          <video className="live-layer" style={{ top: area.top, height: `calc(100% - ${area.top + area.bottom}px)` }} src={src} autoPlay muted playsInline onEnded={() => setPlaying(false)} onError={() => (setPlaying(false), setFailed(true))} />
+        </div>
       )}
       <button
         className={`live-mark glass ${playing ? "on" : ""}`}
@@ -273,9 +285,12 @@ export function LiveMovie({ item, area }: { item: Item; area: Area }) {
         onPointerEnter={() => ensureLoaded(false)}
         onClick={() => {
           if (playing) setPlaying(false);
-          else if (src) setPlaying(true);
-          else if (!loading) ensureLoaded(true);
-          else if (req.current) req.current.playWhenReady = true;
+          else {
+            onPlayRef.current?.();
+            if (src) setPlaying(true);
+            else if (!loading) ensureLoaded(true);
+            else if (req.current) req.current.playWhenReady = true;
+          }
         }}
       >
         <Icon name="live" size={14} />
