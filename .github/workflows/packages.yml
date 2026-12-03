@@ -162,6 +162,18 @@ jobs:
         run: echo "::notice::Skipping Winget submission (set WINGET_TOKEN secret with public_repo scope after the initial kinyokun.Sift PR is merged)."
 
       - if: env.HAS_WINGET_TOKEN == 'true'
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if gh api repos/microsoft/winget-pkgs/contents/manifests/k/kinyokun/Sift >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping Winget auto-update: kinyokun.Sift is not yet merged in microsoft/winget-pkgs."
+          fi
+
+      - if: env.HAS_WINGET_TOKEN == 'true' && steps.check.outputs.exists == 'true'
         uses: vedantmgoyal9/winget-releaser@v2
         with:
           identifier: kinyokun.Sift
