@@ -551,7 +551,7 @@ export function CommandPalette() {
             group: t.commandGroupPhotos,
             label: it.name,
             sub: it.dir || undefined,
-            thumb: imageUrl("thumb", it.id, it.mtime, 256),
+            thumb: imageUrl("thumb", it.id, it.mtime, 512),
             run: () => {
               if (!visibleSet.has(it.id)) st.clearFilters();
               st.openViewer(it.id);

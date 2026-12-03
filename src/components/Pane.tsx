@@ -82,14 +82,23 @@ export function lookSource(item: Item, opts: { mobile: boolean; nikon: boolean }
   return { path: raw ?? item.id, edge: opts.mobile ? MOBILE_FULL_EDGE : 0 };
 }
 
+const TINY_PREVIEW_EDGE = 2048;
+
 /** Full-resolution URL for a photo, shared with the viewer's read-ahead. */
-export function fullUrlOf(item: Item, meta: Meta | null, opts: { mobile: boolean; autoDevelop: boolean; hdr: boolean; nikon: boolean; look: string | null }): string {
+export function fullUrlOf(
+  item: Item,
+  meta: Meta | null,
+  opts: { mobile: boolean; autoDevelop: boolean; hdr: boolean; nikon: boolean; look: string | null; zoomed?: boolean },
+): string {
   const raw = item.paths.find(isRawPath);
   const source = lookSource(item, opts);
   if (opts.look && opts.nikon && raw && isNefPath(raw)) return imageUrl("look", source.path, item.mtime, source.edge, opts.look);
   if (opts.look === NO_LOOK && raw) return imageUrl("orig", raw, item.mtime);
   if (opts.look && opts.look !== NO_LOOK) return imageUrl("look", source.path, item.mtime, source.edge, opts.look);
-  if (meta?.raw && meta.low_res && opts.autoDevelop) return imageUrl("dev", item.id, item.mtime);
+  if (meta?.raw && meta.low_res && opts.autoDevelop) {
+    const tinyPreview = Math.max(meta.preview_width, meta.preview_height) <= TINY_PREVIEW_EDGE;
+    if (tinyPreview || opts.zoomed) return imageUrl("dev", item.id, item.mtime);
+  }
   if (shownWhole(item)) return wholeUrl(item, opts.hdr);
   return opts.mobile ? imageUrl("screen", item.id, item.mtime, MOBILE_FULL_EDGE, undefined, !opts.hdr) : imageUrl("full", item.id, item.mtime, 0, undefined, !opts.hdr);
 }
@@ -171,13 +180,20 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
   // out wanted for a render and fetches a picture nobody waited for.
   const [fullOf, setFullOf] = useState<string | null>(null);
   const wantFull = fullOf === item.id;
+  // Once the user zooms into a photo (e.g. a 40MP Fujifilm RAF with a 4416px preview),
+  // keep its full-sensor RAW development active for this photo so zooming back out and in stays instant.
+  const [zoomedOf, setZoomedOf] = useState<string | null>(null);
+  const zoomed = !fitMode || zoomedOf === item.id;
   // Which full-size image has arrived (or failed). Keyed by URL, so switching
   // photo or look can never leave a stale "ready" or "loading" behind.
   const [readyUrl, setReadyUrl] = useState<string | null>(null);
+  // Last successfully loaded full URL for the current photo, kept visible while upgrading from
+  // an embedded preview (`full`) to full-sensor RAW (`dev`) or look so there is zero flash back to 2048px.
+  const [settledFull, setSettledFull] = useState<{ id: string; url: string } | null>(null);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   // `view` and `fitMode` in here run ahead of the painted state during a
   // gesture, so a render must not write the older state values back.
-  const live = useRef({ view, dims, upright, fullDims, frame, turn, angle, size, fitMode, insets, id: item.id, upscale: props.upscale });
+  const live = useRef({ view, dims, upright, fullDims, frame, turn, angle, size, fitMode, insets, id: item.id, upscale: props.upscale, fullUrl: "" });
   Object.assign(live.current, { dims, upright, fullDims, frame, turn, angle, size, insets, id: item.id, upscale: props.upscale });
   /** The zoom the next photo opens at: the scale and the point of the photo in the middle of the pane,
    * as the user last left them; null while the photo fits. */
@@ -189,12 +205,16 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
 
   const original = props.look === NO_LOOK && item.paths.some(isRawPath);
   const styled = !!props.look && props.look !== NO_LOOK;
-  const develop = original || styled || (!!meta?.raw && meta.low_res && props.autoDevelop);
+  const wantDev = !!meta?.raw && meta.low_res && props.autoDevelop && (Math.max(meta.preview_width, meta.preview_height) <= TINY_PREVIEW_EDGE || zoomed);
+  const isInterimPreview = !!meta?.raw && meta.low_res && props.autoDevelop && !wantDev && !original && !styled;
+  const develop = original || styled || wantDev;
   const screenUrl = screenUrlOf(item, props.hdr);
-  const fullUrl = fullUrlOf(item, meta, props);
+  const fullUrl = fullUrlOf(item, meta, { ...props, zoomed });
+  live.current.fullUrl = fullUrl;
   // A picture shown from the file itself from the start has nothing larger to come.
   const fullSame = fullUrl === screenUrl;
   const fullReady = fullSame || readyUrl === fullUrl;
+  const prevFullUrl = settledFull?.id === item.id && settledFull.url !== fullUrl ? settledFull.url : null;
   // The clipping warning is taken from what is on screen; a look still
   // rendering is not asked for a second time.
   const clipFrom = original || styled ? { ...lookSource(item, props), look: props.look! } : { path: item.id, edge: 0, look: undefined };
@@ -262,7 +282,10 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
       const v = clamp(next);
       const isFit = v.scale <= fitView(d, s, ins).scale * 1.001;
       if (!restoring.current) {
-        if (!isFit) setFullOf(live.current.id);
+        if (!isFit) {
+          setFullOf(live.current.id);
+          setZoomedOf(live.current.id);
+        }
         held.current = isFit ? null : { scale: v.scale, nx: (s.w / 2 - v.tx) / v.scale / d.w, ny: (s.h / 2 - v.ty) / v.scale / d.h };
       }
       live.current.view = v;
@@ -299,18 +322,20 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
   // shape and place of the photo before. A photo that was zoomed into hands its zoom on.
   const lastId = useRef(item.id);
   useLayoutEffect(() => {
-    if (lastId.current !== item.id) {
+    const changed = lastId.current !== item.id;
+    if (changed) {
       lastId.current = item.id;
       pending.current = held.current;
+      setFitMode(true);
+      live.current.fitMode = true;
+      setZoomedOf(held.current ? item.id : null);
     }
-    setFitMode(true);
-    live.current.fitMode = true;
     setDims(meta ? orientedSize(meta) : null);
     // For HEIC / HDR HEIC, the 2048px `screen` rendition is already crisp when fitted;
     // defer full-res decoding (and full-res HDR gain-map generation) until zoomed, cropped,
     // look-styled, or clipping-checked so flipping through Apple Photos stays stutter-free.
     const heavy = !props.look && !props.clip && !props.crop && (isHeifPath(item.id) || (props.hdr && !!meta?.hdr));
-    if (!heavy || held.current) {
+    if (!heavy || held.current || !live.current.fitMode) {
       const timer = setTimeout(() => setFullOf(item.id), FULL_RES_DELAY_MS);
       return () => clearTimeout(timer);
     }
@@ -375,7 +400,11 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
     () => ({
       fit: (relay = true) => {
         const { dims: d, size: s, insets: ins } = live.current;
-        if (d) apply(fitView(d, s, ins), relay);
+        if (d) {
+          apply(fitView(d, s, ins), relay);
+          cancelAnimationFrame(paint.current);
+          flush.current();
+        }
       },
       toggleActual: () => {
         const { dims: d, size: s, insets: ins, fitMode: fit } = live.current;
@@ -705,16 +734,32 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
 
   const onFullLoad = (e: React.SyntheticEvent<HTMLImageElement>, url: string) => {
     const img = e.currentTarget;
-    setReadyUrl(url);
-    const d = live.current.upright;
-    // A developed RAW can differ slightly from the size the metadata promised.
-    if (d && img.naturalWidth && (Math.abs(img.naturalWidth - d.w) > 2 || Math.abs(img.naturalHeight - d.h) > 2)) {
-      const k = d.w / img.naturalWidth;
-      const v = live.current.view;
-      live.current.view = { ...v, scale: v.scale * k };
-      setViewState(live.current.view);
-      setDims({ w: img.naturalWidth, h: img.naturalHeight });
-    }
+    const nw = img.naturalWidth;
+    const nh = img.naturalHeight;
+    const photoId = item.id;
+    const interim = isInterimPreview;
+    const commit = () => {
+      // Ignore if the user already moved to another photo or URL while decoding.
+      if (live.current.id !== photoId || live.current.fullUrl !== url) return;
+      setReadyUrl(url);
+      setSettledFull({ id: photoId, url });
+      // Keep true sensor dimensions intact while showing an interim mid-res embedded preview before zoom develops RAW.
+      if (interim) return;
+      const d = live.current.upright;
+      // A developed RAW can differ slightly from the size the metadata promised.
+      if (d && nw && (Math.abs(nw - d.w) > 2 || Math.abs(nh - d.h) > 2)) {
+        const k = d.w / nw;
+        const v = live.current.view;
+        live.current.view = { ...v, scale: v.scale * k };
+        setViewState(live.current.view);
+        setDims({ w: nw, h: nh });
+        report(live.current.view, live.current.fitMode);
+      }
+    };
+    // Wait until the browser finishes decoding the multi-megapixel bitmap before swapping layers,
+    // preventing a black flash when replacing the embedded preview with a 40-60MP developed RAW.
+    if (typeof img.decode === "function") img.decode().then(commit, commit);
+    else commit();
   };
 
   // Focus areas are recorded for the whole upright frame; turn them with the photo and move them into the crop.
@@ -771,7 +816,19 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
             }}
           >
           <div style={turnStyle(turn, upright)}>
-          <img className={`tier ${fullSame ? "whole" : ""}`} src={screenUrl} alt="" draggable={false} decoding="async" onLoad={onPicture} onError={onPicture} />
+          <img
+            className={`tier ${fullSame ? "whole" : ""}`}
+            style={!fullSame && fullReady ? { visibility: "hidden" } : undefined}
+            src={screenUrl}
+            alt=""
+            draggable={false}
+            decoding="async"
+            onLoad={onPicture}
+            onError={onPicture}
+          />
+          {prevFullUrl && !fullReady && (
+            <img className="tier full ready" src={prevFullUrl} alt="" draggable={false} decoding="async" />
+          )}
           {wantFull && !fullSame && (
             <img
               key={fullUrl}

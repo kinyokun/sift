@@ -295,6 +295,14 @@ export function Viewer() {
     return () => ro.disconnect();
   }, [immersive, compare, showInfo, showStrip, showFilmstrip, showEv, !!crop, !!live]);
 
+  useEffect(() => {
+    if (immersive) document.documentElement.dataset.immersive = "1";
+    else delete document.documentElement.dataset.immersive;
+    return () => {
+      delete document.documentElement.dataset.immersive;
+    };
+  }, [immersive]);
+
   useLayoutEffect(() => {
     const el = stage.current;
     if (!el) return;
@@ -473,10 +481,14 @@ export function Viewer() {
     if (next.end - next.start >= MAX_LIVE_FRAMES) return;
     liveRef.current = next;
     setLive(next);
-    if (!peeking.current && next.cover !== live?.cover) show(viewer.ids.indexOf(liveSource[next.cover].id));
+    if (!peeking.current && next.cover !== live?.cover) {
+      setPlaying(false);
+      show(viewer.ids.indexOf(liveSource[next.cover].id));
+    }
   };
   /** While an end of the range is dragged the photo shows that end; afterwards the still again. */
   const peek = (index: number | null) => {
+    if (index !== null) setPlaying(false);
     peeking.current = index !== null;
     const frame = liveSource[index ?? liveRef.current?.cover ?? 0];
     if (frame) show(viewer.ids.indexOf(frame.id));
@@ -832,6 +844,16 @@ export function Viewer() {
         if (e.key === "Escape" || actionFor(st.settings.keys, e) === "wall") {
           e.preventDefault();
           setWall(false);
+        }
+        return;
+      }
+      if (e.key === " " && live && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        if (!saving) {
+          setPlaying((v) => {
+            if (!v) panes[0].current?.fit();
+            return !v;
+          });
         }
         return;
       }
@@ -1229,9 +1251,9 @@ export function Viewer() {
           )}
         </div>
 
-        {live && <LivePreview frames={liveFrames} step={liveStep} turn={liveTurn} playing={playing} area={insets} onReady={setLiveReady} />}
+        {live && <LivePreview frames={liveFrames} step={liveStep} turn={liveTurn} playing={playing} area={insets} onReady={setLiveReady} onPause={() => setPlaying(false)} />}
         {!live && !compare && !crop && !immersive && leftItem.live && (
-          <LiveMovie item={leftItem} area={insets} onPlay={() => panes[0].current?.fit()} />
+          <LiveMovie item={leftItem} area={insets} turn={turnOf(quarters, leftItem)} onPlay={() => panes[0].current?.fit()} />
         )}
 
         {pill && <div className={`status-pill glass ${!status ? "quiet" : ""}`}>{pill}</div>}

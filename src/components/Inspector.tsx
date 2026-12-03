@@ -721,7 +721,7 @@ export function BatchInspector(props: {
         {items.slice(0, 4).map((it, idx) => (
           <img
             key={it.id}
-            src={imageUrl("thumb", it.id, it.mtime, 256)}
+            src={imageUrl("thumb", it.id, it.mtime, 512)}
             alt=""
             draggable={false}
             style={{ zIndex: 4 - idx, transform: `translate(${(idx - 1.5) * 14}px, ${idx * 2}px) rotate(${(idx - 1.5) * 4}deg)` }}

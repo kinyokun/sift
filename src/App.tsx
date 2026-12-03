@@ -7,6 +7,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { Library } from "./components/Library";
 import { Viewer } from "./components/Viewer";
 import { Welcome, openFile } from "./components/Welcome";
+import { WindowTitlebar } from "./components/WindowTitlebar";
 import { api } from "./lib/api";
 import { resolveLang, stringsFor, useT } from "./lib/i18n";
 import { actionFor, isTyping } from "./lib/shortcuts";
@@ -82,7 +83,15 @@ export function App() {
   const sheet = useStore((s) => s.sheet);
   const setSheet = useStore((s) => s.setSheet);
   const lang = useStore((s) => s.settings.lang);
+  const theme = useStore((s) => s.settings.theme);
   const [draggingOver, setDraggingOver] = useState(false);
+
+  // Keep native window border / DWM frame tint aligned with Light / Dark / Auto setting.
+  useEffect(() => {
+    getCurrentWindow()
+      .setTheme(theme === "auto" ? null : theme)
+      .catch(() => {});
+  }, [theme]);
 
   // The menu bar on macOS is made outside the window.
   useEffect(() => {
@@ -193,6 +202,7 @@ export function App() {
       <CommandPalette />
       <ActionHud />
       <Toast />
+      <WindowTitlebar />
       <Tips />
     </>
   );

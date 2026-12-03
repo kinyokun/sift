@@ -517,6 +517,19 @@ pub fn read(path: &Path) -> Result<Meta> {
             (pw, ph) = (hevc.width, hevc.height);
         }
     }
+    // Many RAW formats (Fujifilm RAF, Olympus ORF, Panasonic RW2) record only the
+    // smaller embedded JPEG preview size in EXIF; promote true sensor dimensions
+    // from the RAW container when EXIF is missing or significantly smaller.
+    if raw {
+        if let (Some(rw), Some(rh)) = (p.raw_info.raw_width, p.raw_info.raw_height) {
+            let ex_long = exif.width.unwrap_or(0).max(exif.height.unwrap_or(0));
+            let raw_long = rw.max(rh);
+            if ex_long == 0 || ex_long * 10 < raw_long * 9 {
+                exif.width = Some(rw);
+                exif.height = Some(rh);
+            }
+        }
+    }
     // Every rendition of an RW2 shot in another aspect ratio than the sensor's is cut to the picture.
     if let Some(crop) = p.recorded_crop() {
         let cut = |w: u32, h: u32| if crop.fits(w, h) { let (_, _, w, h) = crop.rect(w, h); (w, h) } else { (w, h) };
@@ -537,7 +550,8 @@ pub fn read(path: &Path) -> Result<Meta> {
             exif.height = Some(h);
         }
     }
-    let low_res = raw && pw.max(ph) <= LOW_RES_EDGE;
+    let sensor_long = exif.width.unwrap_or(0).max(exif.height.unwrap_or(0));
+    let low_res = raw && (pw.max(ph) <= LOW_RES_EDGE || (sensor_long > 0 && pw.max(ph) * 10 < sensor_long * 9));
     // A RAW with no JPEG to show (Canon's HEIF mode embeds HEVC ones) is shown developed, at the size it records.
     if raw && pw == 0 {
         if let (Some(w), Some(h)) = (exif.width, exif.height) {

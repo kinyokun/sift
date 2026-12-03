@@ -1,0 +1,16 @@
+{
+  "app": {
+    "windows": [
+      {
+        "title": "Sift",
+        "width": 1320,
+        "height": 860,
+        "minWidth": 640,
+        "minHeight": 480,
+        "decorations": false,
+        "shadow": true,
+        "dragDropEnabled": true
+      }
+    ]
+  }
+}

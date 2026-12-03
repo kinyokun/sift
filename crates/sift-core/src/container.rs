@@ -82,6 +82,10 @@ pub struct RawContainerInfo {
     pub is_orf: bool,
     /// Fujifilm RAF compression: `Some(0)` uncompressed, `Some(1)` lossless, `Some(2)` lossy.
     pub fuji_compression: Option<u8>,
+    /// True RAW sensor image dimensions `(width, height)` in sensor orientation,
+    /// read from the RAW SubIFD / RAF container / RW2 sensor borders.
+    pub raw_width: Option<u32>,
+    pub raw_height: Option<u32>,
     /// Canon CR3 CTMD (Timed MetaData) track blob `(offset, len)` for ShutterCount extraction.
     pub cr3_ctmd: Option<(u64, u64)>,
 }
@@ -404,6 +408,25 @@ fn collect_raw_ifd(tiff: &Tiff, ifd: &Ifd, is_ifd0: bool, raw: &mut RawContainer
             if let Some(bps) = val(0x000A).filter(|&v| (8..=16).contains(&v)) {
                 raw.bits_per_sample = Some(bps as u8);
             }
+            if let (Some(l), Some(t), Some(r), Some(b)) = (val(0x0005), val(0x0004), val(0x0007), val(0x0006)) {
+                if r > l && b > t {
+                    raw.raw_width = Some(r - l);
+                    raw.raw_height = Some(b - t);
+                }
+            } else if let (Some(w), Some(h)) = (val(0x0002), val(0x0003)) {
+                if w > 0 && h > 0 {
+                    raw.raw_width = Some(w);
+                    raw.raw_height = Some(h);
+                }
+            }
+        }
+        if raw.is_orf {
+            if let (Some(w), Some(h)) = (val(0x0100), val(0x0101)) {
+                if w > 0 && h > 0 {
+                    raw.raw_width = Some(w);
+                    raw.raw_height = Some(h);
+                }
+            }
         }
     }
     if let Some(st) = val(0x7000) {
@@ -425,6 +448,19 @@ fn collect_raw_ifd(tiff: &Tiff, ifd: &Ifd, is_ifd0: bool, raw: &mut RawContainer
         if let Some(comp) = val(0x0103) {
             if raw.compression.is_none() || is_cfa {
                 raw.compression = Some(comp as u16);
+            }
+        }
+        // Prefer DNG DefaultCropSize (0xC620) when present, else ImageWidth/ImageLength (0x0100/0x0101).
+        let crop_dims = ifd.get(0xC620).and_then(|e| {
+            let vals = tiff.numbers(e);
+            (vals.len() >= 2 && vals[0] > 0.0 && vals[1] > 0.0)
+                .then(|| (vals[0].round() as u32, vals[1].round() as u32))
+        });
+        if let Some((w, h)) = crop_dims.or_else(|| Some((val(0x0100)?, val(0x0101)?)).filter(|&(w, h)| w > 0 && h > 0)) {
+            let prev = raw.raw_width.unwrap_or(0) as u64 * raw.raw_height.unwrap_or(0) as u64;
+            if (w as u64 * h as u64) > prev || (is_cfa && raw.raw_width.is_none()) {
+                raw.raw_width = Some(w);
+                raw.raw_height = Some(h);
             }
         }
     }
@@ -838,7 +874,37 @@ fn parse_raf(src: &Src) -> Parsed<'_> {
     }
     // FujiIFD sits at the CFA data offset (header bytes 100..104) and holds
     // BitsPerSample (0xF003) and StripOffsets/ByteCounts for lossless/lossy detection.
+    // The RAF metadata container (header bytes 92..100) carries RawImageCroppedSize (0x0111).
     if !SKIP_PREVIEWS.with(|s| s.get()) {
+        if let (Some(meta_off), Some(meta_len)) = (u32_at(&h, 8, false), u32_at(&h, 12, false)) {
+            if meta_off > 0 && (8..=65536).contains(&meta_len) {
+                if let Some(buf) = src.read(meta_off as u64, meta_len as usize) {
+                    let count = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+                    let mut pos = 4usize;
+                    for _ in 0..count.min(128) {
+                        if pos + 4 > buf.len() {
+                            break;
+                        }
+                        let tag = u16::from_be_bytes([buf[pos], buf[pos + 1]]);
+                        let tlen = u16::from_be_bytes([buf[pos + 2], buf[pos + 3]]) as usize;
+                        pos += 4;
+                        if pos + tlen > buf.len() {
+                            break;
+                        }
+                        if tag == 0x0111 && tlen >= 4 {
+                            let ch = u16::from_be_bytes([buf[pos], buf[pos + 1]]) as u32;
+                            let cw = u16::from_be_bytes([buf[pos + 2], buf[pos + 3]]) as u32;
+                            if cw > 0 && ch > 0 {
+                                p.raw_info.raw_width = Some(cw);
+                                p.raw_info.raw_height = Some(ch);
+                                break;
+                            }
+                        }
+                        pos += tlen;
+                    }
+                }
+            }
+        }
         if let Some(cfa_off) = u32_at(&h, 16, false).filter(|&o| o > 0 && (o as u64) < src.len()) {
             if let Some((ft, fifd0_off)) = Tiff::open(src, cfa_off as u64) {
                 if let Some(fifd0) = ft.ifd(fifd0_off) {
@@ -852,6 +918,10 @@ fn parse_raf(src: &Src) -> Parsed<'_> {
                             sub.get(0xF007).and_then(|e| ft.uint(e)),
                             sub.get(0xF008).and_then(|e| ft.uint(e)),
                         ) {
+                            if p.raw_info.raw_width.is_none() && w > 0 && h_px > 0 {
+                                p.raw_info.raw_width = Some(w);
+                                p.raw_info.raw_height = Some(h_px);
+                            }
                             let full_bytes = (w as u64) * (h_px as u64) * 2;
                             if strip_len as u64 >= full_bytes && full_bytes > 0 {
                                 p.raw_info.fuji_compression = Some(0); // Uncompressed

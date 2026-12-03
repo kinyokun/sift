@@ -294,7 +294,7 @@ pub fn fast_hit(state: &AppState, uri: &tauri::http::Uri) -> Option<Response<Vec
     let kind = uri.path().trim_matches('/');
     if kind == "live" {
         let path = state.check(&query(uri, "p")?).ok()?;
-        let data = if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("mov")) {
+        let data = if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("mov") || x.eq_ignore_ascii_case("mp4")) {
             std::fs::read(&path).ok()?
         } else if formats::is_jpeg(&path) || formats::is_heif(&path) {
             sift_core::live::extract_motion_photo(&path).ok()?
@@ -368,8 +368,8 @@ fn image(state: &AppState, uri: &tauri::http::Uri) -> Result<Vec<u8>, String> {
             Err(Error::NoPreview) if formats::is_raw(&path) => developed_v(state, &path, url_v),
             other => other,
         },
-        // The movie of a Live Photo (.mov) or embedded Motion Photo (JPEG/HEIC), whole: the page plays it from memory.
-        "live" if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("mov")) => std::fs::read(&path).map_err(Error::from),
+        // The movie of a Live Photo (.mov/.mp4) or embedded Motion Photo (JPEG/HEIC), whole: the page plays it from memory.
+        "live" if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("mov") || x.eq_ignore_ascii_case("mp4")) => std::fs::read(&path).map_err(Error::from),
         "live" if formats::is_jpeg(&path) || formats::is_heif(&path) => sift_core::live::extract_motion_photo(&path),
         "dev" => developed_v(state, &path, url_v),
         "orig" => original_v(state, &path, url_v),

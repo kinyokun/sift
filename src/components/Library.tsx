@@ -442,13 +442,20 @@ export function Library() {
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    // The grid scrolls underneath the translucent toolbar.
-    const measure = () => setBox({ width: el.clientWidth, height: el.clientHeight, head: header.current?.offsetHeight ?? 0 });
+    // The grid scrolls underneath the floating toolbar (and custom Windows titlebar when present).
+    const measure = () => {
+      const h = header.current;
+      setBox({ width: el.clientWidth, height: el.clientHeight, head: h ? h.offsetTop + h.offsetHeight : 0 });
+    };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     if (header.current) ro.observe(header.current);
-    return () => ro.disconnect();
+    window.addEventListener("resize", measure);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", measure);
+    };
   }, []);
 
   // Columns fill the width exactly; the slider sets the target cell size.
@@ -1636,12 +1643,20 @@ export function Library() {
                       <Icon name="x" size={12} />
                     </button>
                   ) : (
-                    <span className="lib-search-hint" aria-hidden="true">⌘F</span>
+                    <span className="lib-search-hint" aria-hidden="true">
+                      {s.info?.platform === "windows" || s.info?.platform === "linux" ? "Ctrl+F" : "⌘F"}
+                    </span>
                   )}
                 </label>
                 <button className="cmd-trigger" onClick={() => act.setPaletteOpen(true)} {...tipProps(t.commandPalette, ["Mod+K"])} aria-label={t.commandPalette}>
-                  <Icon name="command" size={13} />
-                  <span>K</span>
+                  {s.info?.platform === "windows" || s.info?.platform === "linux" ? (
+                    <span>Ctrl K</span>
+                  ) : (
+                    <>
+                      <Icon name="command" size={13} />
+                      <span>K</span>
+                    </>
+                  )}
                 </button>
               </div>
             )}

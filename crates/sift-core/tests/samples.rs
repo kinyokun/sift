@@ -445,12 +445,46 @@ fn canon_hdr_pq_cr3_and_olympus_orf_previews_decode() {
             checked_r8 = true;
         } else if formats::ext_of(&f) == "orf" {
             let m = meta::read(&f).unwrap();
-            assert!(!m.low_res, "{n}: expected full-res embedded JPEG preview");
+            // Olympus/OM ORF files embed a 3200x2400 JPEG preview inside a 20MP/80MP sensor RAW,
+            // so preview_width >= 3000 while exif.width carries the true sensor size and low_res=true triggers RAW dev on zoom.
+            assert!(m.low_res, "{n}: expected low_res=true (3200px embedded preview < full sensor)");
             assert!(m.preview_width >= 3000 && m.preview_height >= 2000, "{n}: {}x{}", m.preview_width, m.preview_height);
+            assert!(m.exif.width.unwrap_or(0) >= 5000 && m.exif.height.unwrap_or(0) >= 3700, "{n}: exif {:?}x{:?}", m.exif.width, m.exif.height);
             checked_orf += 1;
         }
     }
     assert!(samples().is_empty() || (checked_r8 && checked_orf >= 3));
+}
+
+#[test]
+fn raw_sensor_dimensions_and_low_res_flag_match_real_cameras() {
+    let mut checked = 0usize;
+    for f in samples() {
+        let n = name(&f);
+        let m = meta::read(&f).unwrap();
+        if n == "Fujifilm__X-T5__DSCF0021.RAF" {
+            assert_eq!((m.exif.width, m.exif.height), (Some(7728), Some(5152)));
+            assert!(m.low_res, "{n}: 4416px preview should mark low_res for zoom RAW dev");
+            checked += 1;
+        } else if n == "FUJIFILM__X-M5__DSCF0623_-_crop_1,25.RAF" {
+            assert_eq!((m.exif.width, m.exif.height), (Some(4992), Some(3328)));
+            assert!(m.low_res, "{n}: cropped RAF preview < 90% of cropped sensor");
+            checked += 1;
+        } else if n == "Panasonic__DC-S5M2__P1126458_mechanical.RW2" {
+            assert_eq!((m.exif.width, m.exif.height), (Some(6000), Some(4000)));
+            assert!(m.low_res, "{n}: 1920px RW2 preview should mark low_res");
+            checked += 1;
+        } else if n == "Nikon__Z_8__Nikon_Z8_raw_high_efficiency_hight.NEF" {
+            assert_eq!((m.exif.width, m.exif.height), (Some(8256), Some(5504)));
+            assert!(!m.low_res, "{n}: full-res 8256px embedded preview should not mark low_res");
+            checked += 1;
+        } else if n == "Sony__ILCE-7M3__UNCOMPRESSED_14bit.ARW" {
+            assert_eq!((m.exif.width, m.exif.height), (Some(6000), Some(4000)));
+            assert!(m.low_res, "{n}: 1616px ARW preview should mark low_res");
+            checked += 1;
+        }
+    }
+    assert!(samples().is_empty() || checked == 5, "checked {checked}");
 }
 
 #[test]

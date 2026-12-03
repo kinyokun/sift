@@ -4,11 +4,12 @@ import { useT } from "../lib/i18n";
 import { flagOf, turnOf, useStore } from "../lib/store";
 import { tipProps } from "../ui/controls";
 
-const THUMB_EDGE = 256;
+/** Same rendition as the library grid and stack strip, so thumbnails hit the warm RAM/disk cache. */
+const THUMB_EDGE = 512;
 const ITEM_W = 54;
 const GAP = 5;
 const PITCH = ITEM_W + GAP;
-const OVERSCAN = 6;
+const OVERSCAN = 18;
 
 type Props = {
   items: Item[];
@@ -18,6 +19,21 @@ type Props = {
   onChoose: (index: number) => void;
 };
 
+type ViewState = { bucket: number; width: number; fadeLeft: boolean; fadeRight: boolean };
+
+function calcView(left: number, width: number, totalW: number): ViewState {
+  return {
+    bucket: Math.max(0, Math.floor(left / PITCH)),
+    width,
+    fadeLeft: left > 4,
+    fadeRight: totalW - width - left > 4,
+  };
+}
+
+function sameView(a: ViewState, b: ViewState): boolean {
+  return a.bucket === b.bucket && a.width === b.width && a.fadeLeft === b.fadeLeft && a.fadeRight === b.fadeRight;
+}
+
 /** Horizontal thumbnail ribbon of the folder in the viewer, virtualized for large folders. */
 export function Filmstrip({ items, current, marks, onChoose }: Props) {
   const t = useT();
@@ -25,45 +41,75 @@ export function Filmstrip({ items, current, marks, onChoose }: Props) {
   const ratings = useStore((s) => s.ratings);
   const turns = useStore((s) => s.turns);
   const scroller = useRef<HTMLDivElement>(null);
-  const [view, setView] = useState({ left: 0, width: 900 });
+  const positioned = useRef(false);
+  const scrollRaf = useRef(0);
   const activeIndex = items.findIndex((it) => it.id === current);
+  const totalW = Math.max(0, items.length * PITCH - GAP);
 
+  const [view, setView] = useState<ViewState>(() => {
+    const startBucket = activeIndex > 0 ? Math.max(0, activeIndex - 8) : 0;
+    return { bucket: startBucket, width: 900, fadeLeft: startBucket > 0, fadeRight: totalW > 900 };
+  });
+
+  useEffect(() => () => cancelAnimationFrame(scrollRaf.current), []);
+
+  // Measure and snap straight to the active frame on mount so opening photo #50 never sweeps across #0..49.
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const measure = () => setView((v) => (v.width === el.clientWidth && v.left === el.scrollLeft ? v : { left: el.scrollLeft, width: el.clientWidth }));
-    measure();
-    const ro = new ResizeObserver(measure);
+    const sync = () => {
+      const next = calcView(el.scrollLeft, el.clientWidth, totalW);
+      setView((v) => (sameView(v, next) ? v : next));
+    };
+    if (!positioned.current && activeIndex >= 0 && el.clientWidth > 0) {
+      positioned.current = true;
+      const center = activeIndex * PITCH + ITEM_W / 2 - el.clientWidth / 2;
+      el.scrollLeft = Math.max(0, Math.min(Math.max(0, totalW - el.clientWidth), center));
+    }
+    sync();
+    const ro = new ResizeObserver(sync);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [items.length]);
+  }, [items.length, totalW]);
 
-  // Keep the active frame smoothly centered when navigating.
+  // Keep the active frame smoothly centered when navigating after initial mount.
   useEffect(() => {
     const el = scroller.current;
     if (!el || activeIndex < 0) return;
     const center = activeIndex * PITCH + ITEM_W / 2 - el.clientWidth / 2;
-    const target = Math.max(0, Math.min(el.scrollWidth - el.clientWidth, center));
-    if (Math.abs(el.scrollLeft - target) > el.clientWidth * 0.35) {
-      el.scrollTo({ left: target, behavior: "smooth" });
-    } else if (activeIndex * PITCH < el.scrollLeft + 12 || (activeIndex + 1) * PITCH > el.scrollLeft + el.clientWidth - 12) {
+    const target = Math.max(0, Math.min(Math.max(0, el.scrollWidth - el.clientWidth), center));
+    const dist = Math.abs(el.scrollLeft - target);
+    if (!positioned.current || dist > el.clientWidth * 2.5) {
+      positioned.current = true;
+      el.scrollLeft = target;
+      const next = calcView(el.scrollLeft, el.clientWidth, totalW);
+      setView((v) => (sameView(v, next) ? v : next));
+    } else if (dist > el.clientWidth * 0.35 || activeIndex * PITCH < el.scrollLeft + 12 || (activeIndex + 1) * PITCH > el.scrollLeft + el.clientWidth - 12) {
       el.scrollTo({ left: target, behavior: "smooth" });
     }
-  }, [activeIndex, items.length]);
+  }, [activeIndex, items.length, totalW]);
 
-  const totalW = Math.max(0, items.length * PITCH - GAP);
-  const first = Math.max(0, Math.floor(view.left / PITCH) - OVERSCAN);
-  const last = Math.min(items.length, Math.ceil((view.left + view.width) / PITCH) + OVERSCAN);
+  const first = Math.max(0, view.bucket - OVERSCAN);
+  const last = Math.min(items.length, view.bucket + Math.ceil(view.width / PITCH) + OVERSCAN + 1);
   const visible = items.slice(first, last);
-  const fadeLeft = view.left > 4;
-  const fadeRight = totalW - view.width - view.left > 4;
+
+  const onScroll = () => {
+    if (scrollRaf.current) return;
+    scrollRaf.current = requestAnimationFrame(() => {
+      scrollRaf.current = 0;
+      const el = scroller.current;
+      if (!el) return;
+      const next = calcView(el.scrollLeft, el.clientWidth, totalW);
+      setView((v) => (sameView(v, next) ? v : next));
+    });
+  };
 
   return (
     <div className="filmstrip glass" role="listbox" aria-label={t.filmstrip}>
       <div
-        className={`filmstrip-scroller ${fadeLeft ? "fade-left" : ""} ${fadeRight ? "fade-right" : ""}`}
+        className={`filmstrip-scroller ${view.fadeLeft ? "fade-left" : ""} ${view.fadeRight ? "fade-right" : ""}`}
         ref={scroller}
-        onScroll={(e) => setView({ left: e.currentTarget.scrollLeft, width: e.currentTarget.clientWidth })}
+        onScroll={onScroll}
         onWheel={(e) => {
           if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
             e.currentTarget.scrollLeft += e.deltaY;
@@ -89,7 +135,7 @@ export function Filmstrip({ items, current, marks, onChoose }: Props) {
                 style={{ left: idx * PITCH, ...(turn ? ({ "--turn": `${turn * 90}deg` } as React.CSSProperties) : undefined) }}
                 onClick={() => onChoose(idx)}
               >
-                <img src={imageUrl("thumb", f.id, f.mtime, THUMB_EDGE)} alt="" loading="lazy" decoding="async" draggable={false} />
+                <img src={imageUrl("thumb", f.id, f.mtime, THUMB_EDGE)} alt="" decoding="async" draggable={false} />
                 {flag === 1 && <i className="pick" />}
                 {flag === -1 && <i className="reject" />}
                 {rating > 0 && <i className="stars">{rating}</i>}

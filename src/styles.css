@@ -968,6 +968,142 @@ kbd {
   box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.12);
 }
 
+/* Custom frameless Windows titlebar: blends seamlessly into every view & theme. */
+:root[data-win-chrome="1"] {
+  --safe-top: 32px;
+}
+
+:root[data-win-chrome="1"] .welcome {
+  padding-top: calc(var(--safe-top) + 24px);
+}
+
+:root[data-win-chrome="1"] .lib-sidebar,
+:root[data-win-chrome="1"] .lib-inspector {
+  margin-top: calc(var(--safe-top) + 2px);
+  height: calc(100% - 10px - var(--safe-top) - var(--safe-bottom));
+}
+
+:root[data-win-chrome="1"] .toolbar {
+  top: calc(var(--safe-top) + 2px);
+}
+
+:root[data-win-chrome="1"] .viewer-bar {
+  min-height: calc(var(--bar) + var(--safe-top) + 2px);
+  padding-top: calc(var(--safe-top) + 2px);
+}
+
+:root[data-win-chrome="1"] .look-wall-header {
+  margin-top: calc(var(--safe-top) + 6px);
+}
+
+:root[data-win-chrome="1"] .keys-overlay {
+  padding-top: calc(var(--safe-top) + 16px);
+}
+
+.win-titlebar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 32px;
+  z-index: 88;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text);
+  user-select: none;
+  -webkit-user-select: none;
+  transition: opacity 0.2s, color 0.14s;
+}
+
+.win-titlebar.dark {
+  color: rgba(245, 245, 247, 0.9);
+}
+
+.win-titlebar.unfocused {
+  color: var(--text-2);
+}
+
+.win-titlebar.dark.unfocused {
+  color: rgba(235, 235, 245, 0.48);
+}
+
+:root[data-immersive="1"] .win-titlebar {
+  opacity: 0;
+}
+
+:root[data-immersive="1"] .win-titlebar:hover {
+  opacity: 1;
+}
+
+.win-titlebar-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 12px;
+  font-size: 12px;
+  font-weight: 560;
+  letter-spacing: -0.005em;
+  color: inherit;
+  opacity: 0.72;
+  pointer-events: none;
+}
+
+.win-brand-mark {
+  flex: none;
+  color: inherit;
+}
+
+.win-brand-dot {
+  fill: var(--green);
+}
+
+.win-controls {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  flex: none;
+}
+
+.win-ctl {
+  width: 46px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+  border-radius: 0;
+  transition: background 0.1s, color 0.1s;
+}
+
+.win-ctl:hover {
+  background: var(--fill);
+}
+
+.win-ctl:active {
+  background: var(--fill-2);
+}
+
+.win-titlebar.dark .win-ctl:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.win-titlebar.dark .win-ctl:active {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.win-ctl.close:hover,
+.win-titlebar.dark .win-ctl.close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+
+.win-ctl.close:active,
+.win-titlebar.dark .win-ctl.close:active {
+  background: #c50f1f;
+  color: #ffffff;
+}
+
 .tag-dot {
   flex: none;
   display: inline-block;
@@ -2145,6 +2281,20 @@ kbd {
   min-height: var(--bar);
 }
 
+.toolbar-side:not(.end) {
+  overflow: hidden;
+}
+
+@media (max-width: 1460px) {
+  .library.with-sidebar.with-inspector .toolbar-title {
+    display: none;
+  }
+
+  .library.with-sidebar.with-inspector .toolbar-side:not(.end) {
+    flex: 0 0 auto;
+  }
+}
+
 /* The controls never give way; the folder's name does. */
 .toolbar-side.end {
   justify-content: flex-end;
@@ -2152,6 +2302,8 @@ kbd {
 }
 
 .toolbar-center {
+  flex: 0 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -2161,6 +2313,7 @@ kbd {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  overflow: hidden;
   line-height: 1.2;
   padding: 0 6px;
 }
@@ -2177,6 +2330,8 @@ kbd {
 .toolbar-title span {
   font-size: 11px;
   color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -2210,7 +2365,9 @@ kbd {
   display: flex;
   align-items: center;
   gap: 6px;
-  width: clamp(160px, 20vw, 232px);
+  flex: 0 1 auto;
+  width: clamp(120px, 16vw, 224px);
+  min-width: 96px;
   height: 28px;
   padding: 0 7px 0 9px;
   border-radius: var(--r-full);
@@ -3185,6 +3342,7 @@ kbd {
 .viewer-main {
   position: absolute;
   inset: 0;
+  isolation: isolate;
 }
 
 .viewer.with-info .viewer-main {
@@ -3322,7 +3480,6 @@ kbd {
   left: 0;
   overflow: hidden;
   transform-origin: 0 0;
-  will-change: transform;
 }
 
 .canvas-full {
@@ -3336,9 +3493,6 @@ kbd {
   height: 100%;
   display: block;
   pointer-events: none;
-  /* Keep each layer on the compositor so pan and zoom never repaint the image. */
-  transform: translateZ(0);
-  backface-visibility: hidden;
 }
 
 .tier.full {
@@ -3676,6 +3830,7 @@ kbd {
 
 .status-pill {
   position: absolute;
+  z-index: 3;
   top: calc(var(--bar) + var(--safe-top) + 12px);
   left: 50%;
   transform: translateX(-50%);
@@ -4473,6 +4628,7 @@ kbd {
 
 .edge {
   position: absolute;
+  z-index: 3;
   top: 50%;
   width: 40px;
   height: 40px;
@@ -4514,6 +4670,7 @@ kbd {
 /* The dock: grouped translucent floating capsules for rating/flagging, inspection, adjustments, and compare. */
 .dock {
   position: absolute;
+  z-index: 4;
   left: 50%;
   bottom: calc(14px + var(--safe-bottom));
   transform: translateX(-50%);
@@ -5032,6 +5189,7 @@ kbd {
   display: flex;
   align-items: center;
   gap: 8px;
+  max-width: 100%;
   padding: 6px 8px 6px 12px;
   border-radius: var(--r-xl);
   box-shadow: var(--shadow), var(--specular);
@@ -5049,6 +5207,8 @@ kbd {
 }
 
 .stack-strip {
+  max-width: 100%;
+  overflow: hidden;
   padding: 6px 8px;
 }
 
@@ -5070,20 +5230,40 @@ kbd {
 }
 
 .stack-strip-frames {
-  display: flex;
-  gap: 4px;
+  flex: 1 1 auto;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
   padding: 2px;
 }
 
+.stack-strip-frames.fade-left {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 22px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 22px, #000 100%);
+}
+
+.stack-strip-frames.fade-right {
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 22px), transparent 100%);
+}
+
+.stack-strip-frames.fade-left.fade-right {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 22px, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 22px, #000 calc(100% - 22px), transparent 100%);
+}
+
 .stack-strip-frames::-webkit-scrollbar {
   display: none;
 }
 
+.stack-strip-track {
+  position: relative;
+  height: 46px;
+}
+
 .stack-strip-frames button {
-  flex: none;
+  position: absolute;
+  top: 0;
   width: 66px;
   height: 46px;
   opacity: 0.62;
@@ -5098,6 +5278,11 @@ kbd {
   opacity: 1;
 }
 
+.stack-strip-action {
+  flex: none;
+  white-space: nowrap;
+}
+
 /* Live Photos: the movie over the still, and the timeline a burst is made into one with. */
 .cell-badges .cell-live {
   letter-spacing: 0.04em;
@@ -5106,9 +5291,15 @@ kbd {
 .live-stage {
   position: absolute;
   inset: 0;
+  z-index: 1;
   background: #070709;
+  opacity: 0;
   pointer-events: none;
-  transform: translateZ(0);
+  transition: opacity 0.1s ease-out;
+}
+
+.live-stage.ready {
+  opacity: 1;
 }
 
 .live-layer {
@@ -5123,6 +5314,7 @@ kbd {
 
 .live-mark {
   position: absolute;
+  z-index: 3;
   left: calc(12px + var(--safe-left));
   display: inline-flex;
   align-items: center;
@@ -5147,6 +5339,13 @@ kbd {
   padding: 6px 8px;
   width: min(calc(100vw - 24px), 860px);
   max-width: 100%;
+}
+
+.live-editor > button,
+.live-editor > .live-format,
+.live-editor > .live-length {
+  flex: none;
+  white-space: nowrap;
 }
 
 .viewer.with-info .live-editor {
@@ -7329,9 +7528,9 @@ textarea.text {
     display: none;
   }
 
+  .stack-strip-track,
   .stack-strip-frames button {
-    width: 52px;
-    height: 38px;
+    height: 40px;
   }
 }
 
