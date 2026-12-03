@@ -6,7 +6,7 @@ import { importLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { actionFor, isTyping, keyOf, ratingOf, tagOf } from "../lib/shortcuts";
 import { useShallow } from "zustand/react/shallow";
-import { cropOf, flagOf, focalBandOf, folderName, framesOf, lookOf, tagsOf, turnOf, UNRATED, useStore, visibleEntries, type Entry, type FlagFilter, type FocalBand, type SortBy, type TypeFilter } from "../lib/store";
+import { cropOf, flagOf, focalBandOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries, type Entry, type FlagFilter, type FocalBand, type SortBy, type TypeFilter } from "../lib/store";
 import { turnRect } from "../lib/turn";
 import { ContextMenu, IconButton, Menu, Segmented, Stars, tipProps, type MenuItem } from "../ui/controls";
 import { Icon } from "../ui/Icon";
@@ -312,7 +312,7 @@ export function Library() {
       tagFilter: st.tagFilter,
       order: st.order,
       filter: st.filter,
-      minStars: st.minStars,
+      starFilter: st.starFilter,
       hdr: st.hdr,
       hdrOnly: st.hdrOnly,
       cameras: st.cameras,
@@ -354,7 +354,7 @@ export function Library() {
       s.subfolder,
       s.query,
       s.filter,
-      s.minStars,
+      s.starFilter,
       s.hdrOnly,
       s.hdrOnly ? s.hdr : null,
       s.typeFilter,
@@ -507,7 +507,7 @@ export function Library() {
   // A new folder, filter or order starts ranges afresh.
   useEffect(() => {
     anchor.current = { id: null, base: [] };
-  }, [s.folder, s.subfolder, s.filter, s.minStars, s.hdrOnly, s.tagFilter]);
+  }, [s.folder, s.subfolder, s.filter, s.starFilter, s.hdrOnly, s.tagFilter]);
   useEffect(() => setSelecting(false), [s.folder]);
   /** The cell under a point of the window, and how far down it the point is. */
   const cellAt = (at: { clientX: number; clientY: number }) => {
@@ -1034,15 +1034,22 @@ export function Library() {
   const showExifTypes = (exifFacets.typeCounts.raw > 0 && exifFacets.typeCounts.jpg > 0) || exifFacets.typeCounts.live > 0 || s.typeFilter !== "all";
   const showExifSection = showExifTypes || exifFacets.hasFocal || exifFacets.cameras.length > 0 || exifFacets.lenses.length > 0 || exifFiltering;
   const starItems: MenuItem[] = [
-    ...[0, UNRATED, 1, 2, 3, 4, 5].map((n) => ({
-      label: n === 0 ? t.anyStars : n === UNRATED ? t.unrated : t.starsAtLeast(n),
-      checked: s.minStars === n,
-      onSelect: () => act.setMinStars(n),
+    {
+      label: t.anyStars,
+      checked: s.starFilter.length === 0,
+      onSelect: () => act.setStarFilter([]),
+    },
+    "divider" as const,
+    ...[0, 1, 2, 3, 4, 5].map((n) => ({
+      label: t.starsExact(n),
+      checked: s.starFilter.includes(n),
+      keepOpen: true,
+      onSelect: () => act.toggleStarFilter(n),
     })),
     // Offered where there is something to narrow to, and always while it narrows.
-    ...(hdrCount || s.hdrOnly ? ["divider" as const, { label: `${t.hdrOnly} · ${hdrCount}`, checked: s.hdrOnly, onSelect: () => act.setHdrOnly(!s.hdrOnly) }] : []),
+    ...(hdrCount || s.hdrOnly ? ["divider" as const, { label: `${t.hdrOnly} · ${hdrCount}`, checked: s.hdrOnly, keepOpen: true, onSelect: () => act.setHdrOnly(!s.hdrOnly) }] : []),
   ];
-  const filtering = s.minStars !== 0 || s.hdrOnly;
+  const filtering = s.starFilter.length > 0 || s.hdrOnly;
 
   const sorts: [SortBy, string][] = [
     ["name", t.sortName],
@@ -1142,7 +1149,7 @@ export function Library() {
   const tagTargets = useMemo(() => frames(s.selection.length ? s.selection : s.cursor ? [s.cursor] : []), [frames, s.selection, s.cursor]);
   const anyFilter =
     s.filter !== "all" ||
-    s.minStars !== 0 ||
+    s.starFilter.length > 0 ||
     s.hdrOnly ||
     exifFiltering ||
     s.subfolder != null ||
@@ -1245,8 +1252,8 @@ export function Library() {
       const lbl = s.filter === "picked" ? t.filterPicked : s.filter === "rejected" ? t.filterRejected : t.filterUnflagged;
       chips.push({ key: "flag", label: lbl, clear: () => act.setFilter("all") });
     }
-    if (s.minStars !== 0) {
-      chips.push({ key: "stars", label: s.minStars === UNRATED ? t.unrated : `${s.minStars}★+`, clear: () => act.setMinStars(0) });
+    for (const n of s.starFilter) {
+      chips.push({ key: `star-${n}`, label: n === 0 ? t.unrated : `${n}★`, clear: () => act.toggleStarFilter(n) });
     }
     if (s.hdrOnly) chips.push({ key: "hdr", label: "HDR", clear: () => act.setHdrOnly(false) });
     if (s.typeFilter !== "all") {
@@ -1266,7 +1273,7 @@ export function Library() {
     }
     if (s.query.trim()) chips.push({ key: "q", label: `“${s.query.trim()}”`, clear: () => act.setQuery("") });
     return chips;
-  }, [s.filter, s.minStars, s.hdrOnly, s.typeFilter, s.focalFilter, s.cameraFilter, s.lensFilter, s.subfolder, s.tagFilter, s.tags, s.query, here, t]);
+  }, [s.filter, s.starFilter, s.hdrOnly, s.typeFilter, s.focalFilter, s.cameraFilter, s.lensFilter, s.subfolder, s.tagFilter, s.tags, s.query, here, t]);
 
   return (
     <div className={`library ${showSidebar ? "with-sidebar" : ""} ${showInspector ? "with-inspector" : ""}`}>
@@ -1322,18 +1329,24 @@ export function Library() {
             <section className="sb-section">
               <header>{t.sidebarRating}</header>
               <div className="sb-stars-row" role="group" aria-label={t.stars}>
-                <button className={s.minStars === 0 ? "on" : ""} onClick={() => act.setMinStars(0)}>
+                <button className={s.starFilter.length === 0 ? "on" : ""} aria-pressed={s.starFilter.length === 0} onClick={() => act.setStarFilter([])}>
                   {t.filterAll}
                 </button>
-                <button className={s.minStars === UNRATED ? "on" : ""} {...tipProps(t.unrated)} onClick={() => act.setMinStars(s.minStars === UNRATED ? 0 : UNRATED)}>
+                <button
+                  className={s.starFilter.includes(0) ? "on" : ""}
+                  aria-pressed={s.starFilter.includes(0)}
+                  {...tipProps(t.unrated)}
+                  onClick={() => act.toggleStarFilter(0)}
+                >
                   0★
                 </button>
                 {[1, 2, 3, 4, 5].map((n) => (
                   <button
                     key={n}
-                    className={s.minStars === n ? "on" : ""}
-                    {...tipProps(t.starsAtLeast(n))}
-                    onClick={() => act.setMinStars(s.minStars === n ? 0 : n)}
+                    className={s.starFilter.includes(n) ? "on" : ""}
+                    aria-pressed={s.starFilter.includes(n)}
+                    {...tipProps(t.starsExact(n))}
+                    onClick={() => act.toggleStarFilter(n)}
                   >
                     {n}★
                   </button>
@@ -1660,8 +1673,14 @@ export function Library() {
                 <Menu
                   label={t.stars}
                   items={starItems}
-                  className={`${filtering ? "on" : ""} ${s.hdrOnly ? "wide" : ""}`}
-                  button={<><Icon name="star" fill={filtering} />{s.minStars !== 0 && <b>{s.minStars === UNRATED ? 0 : s.minStars}</b>}{s.hdrOnly && <b>HDR</b>}</>}
+                  className={`${filtering ? "on" : ""} ${s.starFilter.length > 1 || s.hdrOnly ? "wide" : ""}`}
+                  button={
+                    <>
+                      <Icon name="star" fill={filtering} />
+                      {s.starFilter.length > 0 && <b>{s.starFilter.join(",")}</b>}
+                      {s.hdrOnly && <b>HDR</b>}
+                    </>
+                  }
                 />
               )}
               <Menu label={t.sort} items={viewItems} className={customSort ? "on" : ""} button={<Icon name="sort" />} />

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { NO_LOOK, imageUrl, isRawPath } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { keyCaps } from "../lib/shortcuts";
-import { UNRATED, lookOf, useStore, visibleEntries, type ThemeMode } from "../lib/store";
+import { lookOf, useStore, visibleEntries, type ThemeMode } from "../lib/store";
 import { Icon } from "../ui/Icon";
 import { TagDot } from "./Tags";
 import { chooseFolder, openFile } from "./Welcome";
@@ -36,7 +36,7 @@ export function CommandPalette() {
   const library = useStore((s) => s.library);
   const looks = useStore((s) => s.looks);
   const filter = useStore((s) => s.filter);
-  const minStars = useStore((s) => s.minStars);
+  const starFilter = useStore((s) => s.starFilter);
   const hdrOnly = useStore((s) => s.hdrOnly);
   const typeFilter = useStore((s) => s.typeFilter);
   const tagFilter = useStore((s) => s.tagFilter);
@@ -327,7 +327,7 @@ export function CommandPalette() {
           group: t.commandGroupFilters,
           label: `${t.sidebarFilters}: ${t.allPhotos}`,
           icon: "allPhotos",
-          active: filter === "all" && minStars === 0 && !hdrOnly && typeFilter === "all" && !tagFilter.length && !cameraFilter && !lensFilter,
+          active: filter === "all" && starFilter.length === 0 && !hdrOnly && typeFilter === "all" && !tagFilter.length && !cameraFilter && !lensFilter,
           keywords: "filter all reset 全部 重置 筛选",
           run: () => {
             if (viewer) st.closeViewer();
@@ -375,11 +375,11 @@ export function CommandPalette() {
           group: t.commandGroupFilters,
           label: `${t.stars}: ${t.unrated}`,
           icon: "star",
-          active: minStars === UNRATED,
+          active: starFilter.includes(0),
           keywords: "stars unrated 0 star 未打星",
           run: () => {
             if (viewer) st.closeViewer();
-            st.setMinStars(minStars === UNRATED ? 0 : UNRATED);
+            st.toggleStarFilter(0);
           },
         },
       );
@@ -387,13 +387,13 @@ export function CommandPalette() {
         list.push({
           id: `filter-star-${n}`,
           group: t.commandGroupFilters,
-          label: `${t.stars}: ${t.starsAtLeast(n)}`,
+          label: `${t.stars}: ${t.starsExact(n)}`,
           icon: "star",
-          active: minStars === n,
+          active: starFilter.includes(n),
           keywords: `star rating ${n} 星`,
           run: () => {
             if (viewer) st.closeViewer();
-            st.setMinStars(minStars === n ? 0 : n);
+            st.toggleStarFilter(n);
           },
         });
       }
@@ -524,7 +524,7 @@ export function CommandPalette() {
     }
 
     return list;
-  }, [open, folder, viewer, info, settings, filter, minStars, hdrOnly, typeFilter, tagFilter, cameraFilter, lensFilter, cameras, lenses, tags, library, looks, selection, cursor, itemById, t]);
+  }, [open, folder, viewer, info, settings, filter, starFilter, hdrOnly, typeFilter, tagFilter, cameraFilter, lensFilter, cameras, lenses, tags, library, looks, selection, cursor, itemById, t]);
 
   const results = useMemo<CmdItem[]>(() => {
     if (!open) return [];

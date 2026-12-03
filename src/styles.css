@@ -327,13 +327,15 @@ p {
 .icon-button b {
   font-size: 11px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 /* A menu button that says more than an icon and a digit. */
 .menu-anchor.wide > .icon-button {
   width: auto;
   min-width: var(--ctl);
-  padding: 0 7px;
+  padding: 0 9px;
+  gap: 4px;
 }
 
 /* Buttons with words on them: one shape in sheets and in the bars over a photo. */

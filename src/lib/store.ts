@@ -28,8 +28,21 @@ export type FlagFilter = "all" | "picked" | "unflagged" | "rejected";
 export type FocalBand = "wide" | "standard" | "midtele" | "tele";
 /** File type filter in the library sidebar. */
 export type TypeFilter = "all" | "raw" | "jpg" | "live";
-/** The star filter that shows only the photos no star was given. */
+/** Legacy sentinel kept for reading older saved sessions that stored `minStars = -1`. */
 export const UNRATED = -1;
+
+function normalizeStarFilter(stars: number[]): number[] {
+  return [...new Set(stars.filter((n) => Number.isInteger(n) && n >= 0 && n <= 5))].sort((a, b) => a - b);
+}
+
+function parseStarFilter(saved?: Pick<Session, "starFilter" | "minStars"> | null): number[] {
+  if (Array.isArray(saved?.starFilter)) return normalizeStarFilter(saved.starFilter);
+  if (saved?.minStars === UNRATED) return [0];
+  if (typeof saved?.minStars === "number" && saved.minStars >= 1 && saved.minStars <= 5) {
+    return Array.from({ length: 6 - saved.minStars }, (_, i) => saved.minStars! + i);
+  }
+  return [];
+}
 
 export function focalBandOf(mm: number | undefined): FocalBand | null {
   if (!mm || !Number.isFinite(mm) || mm <= 0) return null;
@@ -299,8 +312,8 @@ type State = {
   /** Only photos with one of these tags are shown; empty shows all. */
   tagFilter: string[];
   filter: FlagFilter;
-  /** Only photos with at least this many stars are shown; [UNRATED]: only those without any. */
-  minStars: number;
+  /** Exact star ratings to show (0 = unrated, 1..5); empty shows every rating. */
+  starFilter: number[];
   /** Only HDR photos are shown. */
   hdrOnly: boolean;
   /** EXIF quick filters in the library sidebar. */
@@ -346,7 +359,8 @@ type State = {
   refresh: (manual?: boolean) => Promise<void>;
   setSubfolder: (subfolder: string | null) => void;
   setFilter: (filter: FlagFilter) => void;
-  setMinStars: (n: number) => void;
+  setStarFilter: (stars: number[]) => void;
+  toggleStarFilter: (star: number) => void;
   setHdrOnly: (on: boolean) => void;
   setCameraFilter: (camera: string | null) => void;
   setLensFilter: (lens: string | null) => void;
@@ -502,7 +516,7 @@ export type Entry = {
   stack: { key: string; kind: StackKind; index: number; total: number; open: boolean } | null;
 };
 
-type Shown = Pick<State, "items" | "filter" | "minStars" | "hdr" | "hdrOnly" | "flags" | "ratings" | "dates" | "stacks" | "stackOf" | "expanded" | "tagged" | "tagFilter" | "order"> & {
+type Shown = Pick<State, "items" | "filter" | "starFilter" | "hdr" | "hdrOnly" | "flags" | "ratings" | "dates" | "stacks" | "stackOf" | "expanded" | "tagged" | "tagFilter" | "order"> & {
   subfolder?: string | null;
   query?: string;
   cameras?: Record<string, string>;
@@ -543,7 +557,7 @@ export function visibleEntries(s: Shown): Entry[] {
     if (s.lensFilter && s.lenses?.[it.id] !== s.lensFilter) return false;
     if (s.focalFilter && focalBandOf(s.focals?.[it.id]) !== s.focalFilter) return false;
     const stars = s.ratings[it.id] || 0;
-    return s.minStars === UNRATED ? stars === 0 : stars >= s.minStars;
+    return s.starFilter.length === 0 || s.starFilter.includes(stars);
   });
   const single = (it: Item): Entry => ({ id: it.id, item: it, members: [it], stack: null });
   let entries: Entry[];
@@ -606,7 +620,7 @@ function rankOf(order: string[]): (it: Item) => number {
 
 /** Every photo of the folder in the order shown, whatever the filters hide and with stacks open. */
 function allInOrder(s: State): Item[] {
-  return visibleItems({ ...s, filter: "all", minStars: 0, hdrOnly: false, tagFilter: [], subfolder: null, query: "", cameraFilter: null, lensFilter: null, focalFilter: null, typeFilter: "all", settings: { ...s.settings, stacks: false } });
+  return visibleItems({ ...s, filter: "all", starFilter: [], hdrOnly: false, tagFilter: [], subfolder: null, query: "", cameraFilter: null, lensFilter: null, focalFilter: null, typeFilter: "all", settings: { ...s.settings, stacks: false } });
 }
 
 /** Every photo that passes the filters, in grid order; the frames of a stack stay together. Scans arrive sorted by name. */
@@ -776,9 +790,9 @@ export const useStore = create<State>((set, get) => {
 
   const saveNow = () => {
     clearTimeout(saveTimer);
-    const { folder, flags, looks, crops, turns, viewer, filter, minStars, hdrOnly, loading, subfolder, tags, tagged, tagFilter, order } = get();
+    const { folder, flags, looks, crops, turns, viewer, filter, starFilter, hdrOnly, loading, subfolder, tags, tagged, tagFilter, order } = get();
     if (!folder || loading) return;
-    const session: Session = { flags, looks, crops, turns, cursor: position(), viewer: !!viewer, filter, minStars, hdrOnly, subfolder, tags, tagged, tagFilter, order };
+    const session: Session = { flags, looks, crops, turns, cursor: position(), viewer: !!viewer, filter, starFilter, hdrOnly, subfolder, tags, tagged, tagFilter, order };
     api
       .saveSession(folder, session, resultDirs(get().items))
       .then((changes) => changes && takeResults(folder, session, changes))
@@ -1162,7 +1176,7 @@ export const useStore = create<State>((set, get) => {
     const item = items.find((it) => it.paths.includes(file)) ?? items.find((it) => it.paths.some((p) => p.toLowerCase() === lower));
     if (!item) return false;
     if (!visibleItems(get()).some((it) => it.id === item.id))
-      set({ filter: "all", minStars: 0, hdrOnly: false, cameraFilter: null, lensFilter: null, focalFilter: null, typeFilter: "all", tagFilter: [], subfolder: null, query: "" });
+      set({ filter: "all", starFilter: [], hdrOnly: false, cameraFilter: null, lensFilter: null, focalFilter: null, typeFilter: "all", tagFilter: [], subfolder: null, query: "" });
     const cell = cellOf(item.id);
     set({ selection: [cell], cursor: cell });
     get().openViewer(item.id);
@@ -1205,7 +1219,7 @@ export const useStore = create<State>((set, get) => {
     order: [],
     tagFilter: [],
     filter: "all",
-    minStars: 0,
+    starFilter: [],
     hdrOnly: false,
     cameraFilter: null,
     lensFilter: null,
@@ -1368,7 +1382,7 @@ export const useStore = create<State>((set, get) => {
             loading: false,
             reading: null,
             filter: (saved?.filter as FlagFilter) ?? "all",
-            minStars: saved?.minStars ?? 0,
+            starFilter: parseStarFilter(saved),
             hdrOnly: saved?.hdrOnly ?? false,
             selection: at ? [at.id] : [],
             cursor: at?.id ?? null,
@@ -1493,8 +1507,14 @@ export const useStore = create<State>((set, get) => {
       set({ filter, selection: [], cursor: null });
       save();
     },
-    setMinStars: (minStars) => {
-      set({ minStars, selection: [], cursor: null });
+    setStarFilter: (stars) => {
+      set({ starFilter: normalizeStarFilter(stars), selection: [], cursor: null });
+      save();
+    },
+    toggleStarFilter: (star) => {
+      const cur = get().starFilter;
+      const next = cur.includes(star) ? cur.filter((n) => n !== star) : normalizeStarFilter([...cur, star]);
+      set({ starFilter: next, selection: [], cursor: null });
       save();
     },
     setHdrOnly: (hdrOnly) => {
@@ -1519,7 +1539,7 @@ export const useStore = create<State>((set, get) => {
     clearFilters: () => {
       set({
         filter: "all",
-        minStars: 0,
+        starFilter: [],
         hdrOnly: false,
         cameraFilter: null,
         lensFilter: null,

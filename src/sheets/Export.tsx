@@ -51,7 +51,7 @@ export function useScopes(): { scopes: Record<Scope, Item[]>; initial: Scope } {
     s.flags,
     s.selection,
     s.filter,
-    s.minStars,
+    s.starFilter,
     s.hdrOnly,
     s.hdr,
     s.typeFilter,

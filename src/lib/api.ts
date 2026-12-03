@@ -203,7 +203,10 @@ export type Session = {
   cursor: string | null;
   viewer: boolean;
   filter: string;
-  minStars: number;
+  /** Legacy minimum-star filter kept for reading older saved sessions. */
+  minStars?: number;
+  /** Exact star ratings to show (0 = unrated, 1..5); empty shows every rating. */
+  starFilter?: number[];
   hdrOnly?: boolean;
   /** File name -> look id chosen for that photo (absent: as shot). */
   looks?: Record<string, string>;
