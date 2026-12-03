@@ -1,15 +1,35 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { chooseEditor, editorName } from "../lib/editor";
 import { importLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { ACTIONS, DEFAULT_KEYS, comboOf, keyCaps, type Action } from "../lib/shortcuts";
-import { useStore, wheelModeOf, type Settings, type SettingsTab, type WheelMode } from "../lib/store";
-import { Row, Segmented, Sheet, Toggle } from "../ui/controls";
+import {
+  DEFAULT_INSPECTOR_LAYOUT,
+  INSPECTOR_CARD_FIELDS,
+  useStore,
+  wheelModeOf,
+  type InspectorCardId,
+  type InspectorFieldId,
+  type Settings,
+  type SettingsTab,
+  type WheelMode,
+} from "../lib/store";
+import { Row, Segmented, Sheet, Toggle, tipProps } from "../ui/controls";
 import { Icon } from "../ui/Icon";
 import { GROUPS, type Group } from "./Keys";
 import { UpdateSettings } from "./Update";
+
+const INSPECTOR_CARD_ICONS: Record<InspectorCardId, string> = {
+  histogram: "activity",
+  exposure: "aperture",
+  tags: "tag",
+  camera: "camera",
+  recipe: "sparkles",
+  file: "info",
+  crop: "crop",
+};
 
 const REPO = "https://github.com/kinyokun/sift";
 /** What Nikon asks of everyone using the engine that official builds include. */
@@ -41,6 +61,269 @@ function Binding({ value }: { value: string }) {
 }
 
 type Tab = SettingsTab;
+
+function InspectorSettings() {
+  const t = useT();
+  const layout = useStore((s) => s.settings.inspector);
+  const setSettings = useStore((s) => s.setSettings);
+  const [expanded, setExpanded] = useState<InspectorCardId | null>(null);
+  const [dragState, setDragState] = useState<{ id: InspectorCardId; offsetY: number } | null>(null);
+
+  const cardElsRef = useRef<Map<InspectorCardId, HTMLDivElement>>(new Map());
+  const dragRef = useRef<{
+    id: InspectorCardId;
+    startClientY: number;
+    lastClientY: number;
+    grabOffset: number;
+    currentOffsetY: number;
+    active: boolean;
+  } | null>(null);
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => cleanupRef.current?.(), []);
+
+  // Re-anchor the dragged card right under the cursor whenever DOM order or expanded height shifts.
+  useLayoutEffect(() => {
+    const drag = dragRef.current;
+    if (!drag?.active) return;
+    const el = cardElsRef.current.get(drag.id);
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const layoutTop = rect.top - drag.currentOffsetY;
+    const nextOffset = drag.lastClientY - drag.grabOffset - layoutTop;
+    if (Math.abs(nextOffset - drag.currentOffsetY) > 0.5) {
+      drag.currentOffsetY = nextOffset;
+      setDragState({ id: drag.id, offsetY: nextOffset });
+    }
+  }, [layout.order, expanded]);
+
+  const hiddenCards = new Set(layout.hiddenCards);
+  const hiddenFields = new Set(layout.hiddenFields);
+
+  const isDefault =
+    layout.hiddenCards.length === 0 &&
+    layout.hiddenFields.length === 0 &&
+    layout.order.every((id, i) => id === DEFAULT_INSPECTOR_LAYOUT.order[i]);
+
+  const toggleCard = (id: InspectorCardId, visible: boolean) => {
+    const next = visible ? layout.hiddenCards.filter((c) => c !== id) : [...new Set([...layout.hiddenCards, id])];
+    setSettings({ inspector: { ...layout, hiddenCards: next } });
+  };
+
+  const toggleField = (field: InspectorFieldId) => {
+    const next = hiddenFields.has(field)
+      ? layout.hiddenFields.filter((f) => f !== field)
+      : [...layout.hiddenFields, field];
+    setSettings({ inspector: { ...layout, hiddenFields: next } });
+  };
+
+  const moveCardBy = (id: InspectorCardId, delta: -1 | 1) => {
+    const idx = layout.order.indexOf(id);
+    const nextIdx = idx + delta;
+    if (idx === -1 || nextIdx < 0 || nextIdx >= layout.order.length) return;
+    const nextOrder = [...layout.order];
+    nextOrder.splice(idx, 1);
+    nextOrder.splice(nextIdx, 0, id);
+    setSettings({ inspector: { ...layout, order: nextOrder } });
+  };
+
+  const startDrag = (id: InspectorCardId, e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest("button:not(.insp-cfg-grip), input, .switch")) return;
+    const el = cardElsRef.current.get(id);
+    if (!el) return;
+
+    cleanupRef.current?.();
+    const rect = el.getBoundingClientRect();
+    dragRef.current = {
+      id,
+      startClientY: e.clientY,
+      lastClientY: e.clientY,
+      grabOffset: e.clientY - rect.top,
+      currentOffsetY: 0,
+      active: false,
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      if (!drag.active) {
+        if (Math.abs(ev.clientY - drag.startClientY) < 4) return;
+        drag.active = true;
+        document.body.classList.add("insp-dragging");
+        setExpanded(null);
+      }
+      ev.preventDefault();
+      drag.lastClientY = ev.clientY;
+      const cardEl = cardElsRef.current.get(drag.id);
+      if (cardEl) {
+        const r = cardEl.getBoundingClientRect();
+        const layoutTop = r.top - drag.currentOffsetY;
+        const nextOffset = ev.clientY - drag.grabOffset - layoutTop;
+        drag.currentOffsetY = nextOffset;
+        setDragState({ id: drag.id, offsetY: nextOffset });
+      }
+
+      const current = useStore.getState().settings.inspector;
+      const fromIdx = current.order.indexOf(drag.id);
+      if (fromIdx === -1) return;
+      let targetIdx = fromIdx;
+      for (let i = 0; i < current.order.length; i++) {
+        if (i === fromIdx) continue;
+        const sibEl = cardElsRef.current.get(current.order[i]);
+        if (!sibEl) continue;
+        const sr = sibEl.getBoundingClientRect();
+        const mid = sr.top + sr.height / 2;
+        if (i < fromIdx && ev.clientY < mid) {
+          targetIdx = i;
+          break;
+        }
+        if (i > fromIdx && ev.clientY > mid) {
+          targetIdx = i;
+        }
+      }
+      if (targetIdx !== fromIdx) {
+        const nextOrder = [...current.order];
+        nextOrder.splice(fromIdx, 1);
+        nextOrder.splice(targetIdx, 0, drag.id);
+        useStore.getState().setSettings({ inspector: { ...current, order: nextOrder } });
+      }
+    };
+
+    const endDrag = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", endDrag);
+      window.removeEventListener("pointercancel", endDrag);
+      cleanupRef.current = null;
+      document.body.classList.remove("insp-dragging");
+      dragRef.current = null;
+      setDragState(null);
+    };
+
+    cleanupRef.current = endDrag;
+    window.addEventListener("pointermove", onMove, { passive: false });
+    window.addEventListener("pointerup", endDrag);
+    window.addEventListener("pointercancel", endDrag);
+  };
+
+  return (
+    <div className="form insp-cfg">
+      <div className="insp-cfg-head">
+        <p>{t.inspectorSettingsHint}</p>
+        <button
+          className="link insp-cfg-reset"
+          disabled={isDefault}
+          onClick={() =>
+            setSettings({
+              inspector: {
+                order: [...DEFAULT_INSPECTOR_LAYOUT.order],
+                hiddenCards: [],
+                hiddenFields: [],
+              },
+            })
+          }
+        >
+          {t.inspectorReset}
+        </button>
+      </div>
+
+      <div className="insp-cfg-list">
+        {layout.order.map((id) => {
+          const isHidden = hiddenCards.has(id);
+          const fields = INSPECTOR_CARD_FIELDS[id];
+          const isExpanded = expanded === id && !dragState;
+          const isDragging = dragState?.id === id;
+          const shownCount = fields ? fields.filter((f) => !hiddenFields.has(f)).length : 0;
+          const title = t.inspectorCardNames[id] ?? id;
+
+          return (
+            <div
+              key={id}
+              ref={(node) => {
+                if (node) cardElsRef.current.set(id, node);
+                else cardElsRef.current.delete(id);
+              }}
+              data-card-id={id}
+              className={`insp-cfg-card ${isHidden ? "is-hidden" : ""} ${isDragging ? "dragging" : ""} ${isExpanded ? "expanded" : ""}`}
+              style={isDragging ? { transform: `translate3d(0, ${dragState.offsetY}px, 0)` } : undefined}
+            >
+              <div className="insp-cfg-row" onPointerDown={(e) => startDrag(id, e)}>
+                <button
+                  type="button"
+                  className="insp-cfg-grip"
+                  aria-label={`${title} · ${t.inspectorDragHint}`}
+                  {...tipProps(t.inspectorDragHint)}
+                  onKeyDown={(e) => {
+                    if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      moveCardBy(id, -1);
+                    } else if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      moveCardBy(id, 1);
+                    }
+                  }}
+                >
+                  <Icon name="grip" size={14} />
+                </button>
+                <span className="insp-cfg-icon">
+                  <Icon name={INSPECTOR_CARD_ICONS[id]} size={13} />
+                </span>
+                <span className="insp-cfg-title">{title}</span>
+                {isHidden ? (
+                  <span className="insp-cfg-status">{t.inspectorHidden}</span>
+                ) : (
+                  fields && (
+                    <button
+                      type="button"
+                      className={`insp-cfg-expand ${isExpanded ? "open" : ""}`}
+                      aria-expanded={isExpanded}
+                      onClick={() => setExpanded(isExpanded ? null : id)}
+                    >
+                      <span className="tabular">{t.inspectorFieldsCount(shownCount, fields.length)}</span>
+                      <Icon name="chevronRight" size={12} />
+                    </button>
+                  )
+                )}
+                {isHidden && fields && (
+                  <button
+                    type="button"
+                    className={`insp-cfg-expand ${isExpanded ? "open" : ""}`}
+                    aria-expanded={isExpanded}
+                    onClick={() => setExpanded(isExpanded ? null : id)}
+                  >
+                    <Icon name="chevronRight" size={12} />
+                  </button>
+                )}
+                <Toggle checked={!isHidden} label={title} onChange={(on) => toggleCard(id, on)} />
+              </div>
+
+              {fields && isExpanded && (
+                <div className="insp-cfg-fields">
+                  {fields.map((fid) => {
+                    const on = !hiddenFields.has(fid);
+                    return (
+                      <button
+                        key={fid}
+                        type="button"
+                        data-field-id={fid}
+                        aria-pressed={on}
+                        className={`insp-cfg-chip ${on ? "on" : ""}`}
+                        onClick={() => toggleField(fid)}
+                      >
+                        <Icon name={on ? "check" : "plus"} size={11} />
+                        <span>{t.inspectorFieldNames[fid] ?? fid}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 export function SettingsSheet({ onClose }: { onClose: () => void }) {
   const t = useT();
@@ -89,6 +372,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
   const reload = () => useStore.getState().reload();
   const tabs: { value: Tab; label: string; icon: string }[] = [
     { value: "general", label: t.general, icon: "gear" },
+    { value: "inspector", label: t.inspectorTab, icon: "inspector" },
     ...(mobile ? [] : [{ value: "keys" as const, label: t.shortcuts, icon: "keyboard" }]),
     { value: "looks", label: t.looks, icon: "look" },
     { value: "about", label: t.about, icon: "info" },
@@ -257,6 +541,8 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
           )}
         </div>
       )}
+
+      {tab === "inspector" && <InspectorSettings />}
 
       {tab === "keys" && (
         <div className="form">

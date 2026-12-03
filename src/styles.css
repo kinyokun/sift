@@ -3098,6 +3098,11 @@ kbd {
   color: var(--text);
 }
 
+.lib-inspector .info-customize-btn:hover {
+  background: var(--fill-2);
+  color: var(--text);
+}
+
 .batch-stack-preview {
   position: relative;
   height: 112px;
@@ -3780,6 +3785,24 @@ kbd {
 .info-head-main {
   flex: 1;
   min-width: 0;
+}
+
+.info-customize-btn {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-top: -2px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-2);
+  transition: background 0.12s, color 0.12s;
+}
+
+.info-customize-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
 }
 
 .info-filename {
@@ -5528,6 +5551,10 @@ kbd {
   background: linear-gradient(155deg, #409cff, #007aff);
 }
 
+.settings-nav-icon.tone-inspector {
+  background: linear-gradient(155deg, #32d74b, #1fa463);
+}
+
 .settings-nav-icon.tone-keys {
   background: linear-gradient(155deg, #bf5af2, #8944ab);
 }
@@ -5602,6 +5629,226 @@ kbd {
 
 .keys-search-bar input::placeholder {
   color: var(--text-2);
+}
+
+/* Inspector layout customization: drag-to-reorder cards & toggle individual metadata fields. */
+.insp-cfg {
+  gap: 12px;
+}
+
+.insp-cfg-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 2px;
+}
+
+.insp-cfg-head p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.45;
+}
+
+.insp-cfg-reset {
+  flex: none;
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  padding-top: 1px;
+}
+
+.insp-cfg-reset:disabled {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+.insp-cfg-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.insp-cfg-card {
+  position: relative;
+  border-radius: var(--r-lg);
+  background: var(--fill);
+  border: 0.5px solid var(--hairline);
+  transition: background 0.14s, border-color 0.14s, opacity 0.14s, box-shadow 0.16s;
+}
+
+.insp-cfg-card:hover {
+  border-color: var(--glass-edge);
+}
+
+.insp-cfg-card.is-hidden .insp-cfg-icon,
+.insp-cfg-card.is-hidden .insp-cfg-title {
+  opacity: 0.48;
+}
+
+.insp-cfg-card.is-hidden .insp-cfg-fields {
+  opacity: 0.55;
+}
+
+.insp-cfg-card.dragging {
+  z-index: 10;
+  background: var(--surface);
+  border-color: color-mix(in srgb, var(--tint) 58%, transparent);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.24), 0 0 0 1.5px color-mix(in srgb, var(--tint) 36%, transparent);
+  transition: box-shadow 0.14s, background 0.14s, border-color 0.14s;
+}
+
+body.insp-dragging,
+body.insp-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+.insp-cfg-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 12px 6px 8px;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.insp-cfg-grip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 28px;
+  border-radius: 6px;
+  color: var(--text-2);
+  opacity: 0.6;
+  cursor: grab;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+
+.insp-cfg-grip:hover,
+.insp-cfg-grip:focus-visible {
+  opacity: 1;
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.insp-cfg-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  border: 0.5px solid var(--hairline);
+  color: var(--text-2);
+  transition: opacity 0.14s;
+}
+
+.insp-cfg-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: opacity 0.14s;
+}
+
+.insp-cfg-status {
+  flex: none;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--text-2);
+  padding: 2px 8px;
+  border-radius: var(--r-full);
+  background: var(--surface-2);
+}
+
+.insp-cfg-expand {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 7px 0 8px;
+  border-radius: var(--r-full);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+
+.insp-cfg-expand:hover {
+  background: var(--fill-2);
+  color: var(--text);
+}
+
+.insp-cfg-expand svg {
+  transition: transform 0.16s var(--spring);
+}
+
+.insp-cfg-expand.open svg {
+  transform: rotate(90deg);
+}
+
+.insp-cfg-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 12px 12px;
+  border-top: 0.5px solid var(--hairline);
+  background: color-mix(in srgb, var(--surface) 45%, transparent);
+  border-radius: 0 0 var(--r-lg) var(--r-lg);
+  transition: opacity 0.14s;
+}
+
+.insp-cfg-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px 0 7px;
+  border-radius: var(--r-full);
+  font-size: 11.5px;
+  font-weight: 530;
+  color: var(--text-2);
+  background: var(--surface-2);
+  border: 0.5px solid var(--hairline);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s, transform 0.1s;
+}
+
+.insp-cfg-chip:hover {
+  background: var(--fill-2);
+  color: var(--text);
+}
+
+.insp-cfg-chip:active {
+  transform: scale(0.97);
+}
+
+.insp-cfg-chip.on {
+  background: color-mix(in srgb, var(--tint) 16%, transparent);
+  border-color: color-mix(in srgb, var(--tint) 40%, transparent);
+  color: color-mix(in srgb, var(--tint) 76%, var(--text));
+  font-weight: 580;
+}
+
+.insp-cfg-chip.on:hover {
+  background: color-mix(in srgb, var(--tint) 22%, transparent);
 }
 
 .export-summary {

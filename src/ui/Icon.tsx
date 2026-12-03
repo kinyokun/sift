@@ -65,6 +65,7 @@ const PATHS: Record<string, string> = {
   sparkles: "M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6zM18.5 15l.8 2.2L21.5 18l-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z",
   mapPin: "M12 21s-6.5-5.8-6.5-11a6.5 6.5 0 1 1 13 0c0 5.2-6.5 11-6.5 11zM12 10a2.2 2.2 0 1 0 0-4.4a2.2 2.2 0 0 0 0 4.4z",
   activity: "M3 12h4l2.5-6 4 12 2.5-6H21",
+  grip: "M9 6.5h.01M9 12h.01M9 17.5h.01M15 6.5h.01M15 12h.01M15 17.5h.01",
 };
 
 type Props = { name: keyof typeof PATHS | string; size?: number; fill?: boolean; className?: string };
@@ -78,7 +79,7 @@ export function Icon({ name, size = 20, fill = false, className }: Props) {
       viewBox="0 0 24 24"
       fill={fill ? "currentColor" : "none"}
       stroke="currentColor"
-      strokeWidth={name === "more" ? 2.600 : 1.700}
+      strokeWidth={name === "more" || name === "grip" ? 2.600 : 1.700}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"

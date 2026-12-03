@@ -1,9 +1,9 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { imageUrl, isHeifPath, type CameraCrop, type GpsInfo, type Item, type Meta, type Tag } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { tiltOf } from "../lib/level";
-import { flagOf, turnOf, useStore } from "../lib/store";
+import { flagOf, turnOf, useStore, type InspectorCardId, type InspectorFieldId } from "../lib/store";
 import { IconButton, Stars, tipProps } from "../ui/controls";
 import { Icon } from "../ui/Icon";
 import { Histogram } from "./Histogram";
@@ -113,12 +113,17 @@ export function PhotoInspector(props: PhotoInspectorProps) {
   const t = useT();
   const platform = useStore((s) => s.info?.platform);
   const keys = useStore((s) => s.settings.keys);
+  const layout = useStore((s) => s.settings.inspector);
   const turns = useStore((s) => s.turns);
   const rawClip = useStore((s) => s.rawClip[item.id]);
   const checkRawClip = useStore((s) => s.checkRawClip);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copyTimer = useRef(0);
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+
+  const hiddenCards = new Set<InspectorCardId>(layout.hiddenCards);
+  const hiddenFields = new Set<InspectorFieldId>(layout.hiddenFields);
+  const showField = (id: InspectorFieldId) => !hiddenFields.has(id);
 
   const x = meta?.exif;
   const d = meta?.details ?? null;
@@ -242,11 +247,11 @@ export function PhotoInspector(props: PhotoInspectorProps) {
   const turn = turnOf(turns, item);
 
   const cameraRows: InfoRow[] = [
-    camera && { id: "camera", label: t.camera, value: camera, copy: camera },
-    x?.lens && { id: "lens", label: t.lens, value: x.lens, copy: x.lens },
-    shooting && { id: "shooting", label: t.shooting, value: shooting, copy: shooting },
-    shutterDetail && { id: "shutter-detail", label: t.shutterInfo, value: shutterDetail, copy: shutterDetail },
-    focusDof && {
+    showField("camera") && camera && { id: "camera", label: t.camera, value: camera, copy: camera },
+    showField("lens") && x?.lens && { id: "lens", label: t.lens, value: x.lens, copy: x.lens },
+    showField("shooting") && shooting && { id: "shooting", label: t.shooting, value: shooting, copy: shooting },
+    showField("shutter") && shutterDetail && { id: "shutter-detail", label: t.shutterInfo, value: shutterDetail, copy: shutterDetail },
+    showField("focus") && focusDof && {
       id: "focus-dof",
       label: t.focusDistance,
       value: (
@@ -257,7 +262,7 @@ export function PhotoInspector(props: PhotoInspectorProps) {
       ),
       copy: focusDof.copy,
     },
-    cropModeLabel && {
+    showField("cropMode") && cropModeLabel && {
       id: "crop-mode",
       label: t.cropMode,
       value: cropModeLabel,
@@ -274,11 +279,11 @@ export function PhotoInspector(props: PhotoInspectorProps) {
         </button>
       ),
     },
-    stabLabel && { id: "stab", label: t.stabilization, value: stabLabel, copy: stabLabel },
-    drLabel && { id: "dr", label: t.dynamicRange, value: drLabel, copy: drLabel },
-    wbText && { id: "wb", label: t.whiteBalance, value: wbText, copy: wbText },
-    hdrText && { id: "hdr", label: t.hdr, value: hdrText, copy: hdrText },
-    look && {
+    showField("stab") && stabLabel && { id: "stab", label: t.stabilization, value: stabLabel, copy: stabLabel },
+    showField("dr") && drLabel && { id: "dr", label: t.dynamicRange, value: drLabel, copy: drLabel },
+    showField("wb") && wbText && { id: "wb", label: t.whiteBalance, value: wbText, copy: wbText },
+    showField("hdr") && hdrText && { id: "hdr", label: t.hdr, value: hdrText, copy: hdrText },
+    showField("look") && look && {
       id: "look",
       label: t.look,
       value: (
@@ -300,8 +305,8 @@ export function PhotoInspector(props: PhotoInspectorProps) {
         </button>
       ),
     },
-    meta?.af?.mode && { id: "af", label: t.afMode, value: meta.af.mode, copy: meta.af.mode },
-    levelText && {
+    showField("af") && meta?.af?.mode && { id: "af", label: t.afMode, value: meta.af.mode, copy: meta.af.mode },
+    showField("level") && levelText && {
       id: "level",
       label: t.level,
       value: (
@@ -316,12 +321,12 @@ export function PhotoInspector(props: PhotoInspectorProps) {
       ),
       copy: levelText,
     },
-    d?.temperature_c != null && { id: "temp", label: t.temperature, value: `${d.temperature_c} °C`, copy: `${d.temperature_c} °C` },
+    showField("temp") && d?.temperature_c != null && { id: "temp", label: t.temperature, value: `${d.temperature_c} °C`, copy: `${d.temperature_c} °C` },
   ].filter(Boolean) as InfoRow[];
 
   const fileRows: InfoRow[] = [
-    takenDisplay && { id: "taken", label: t.taken, value: takenDisplay, copy: takenDisplay },
-    gpsText && {
+    showField("taken") && takenDisplay && { id: "taken", label: t.taken, value: takenDisplay, copy: takenDisplay },
+    showField("gps") && gpsText && {
       id: "gps",
       label: t.gpsLocation,
       value: (
@@ -345,15 +350,15 @@ export function PhotoInspector(props: PhotoInspectorProps) {
         </button>
       ),
     },
-    dimText && { id: "dim", label: t.dimensions, value: dimText, copy: dimText },
-    sizeText && { id: "size", label: t.fileSize, value: sizeText, copy: sizeText },
-    d?.raw_format && { id: "raw-fmt", label: t.rawFormat, value: d.raw_format, copy: d.raw_format },
-    x?.body_serial && { id: "body-serial", label: t.bodySerial, value: x.body_serial, copy: x.body_serial },
-    x?.lens_serial && { id: "lens-serial", label: t.lensSerial, value: x.lens_serial, copy: x.lens_serial },
-    d?.firmware && { id: "firmware", label: t.firmware, value: d.firmware, copy: d.firmware },
-    x?.artist && { id: "artist", label: t.artist, value: x.artist, copy: x.artist },
-    x?.copyright && { id: "copyright", label: t.copyright, value: x.copyright, copy: x.copyright },
-    folderPath && {
+    showField("dim") && dimText && { id: "dim", label: t.dimensions, value: dimText, copy: dimText },
+    showField("size") && sizeText && { id: "size", label: t.fileSize, value: sizeText, copy: sizeText },
+    showField("rawFormat") && d?.raw_format && { id: "raw-fmt", label: t.rawFormat, value: d.raw_format, copy: d.raw_format },
+    showField("serial") && x?.body_serial && { id: "body-serial", label: t.bodySerial, value: x.body_serial, copy: x.body_serial },
+    showField("serial") && x?.lens_serial && { id: "lens-serial", label: t.lensSerial, value: x.lens_serial, copy: x.lens_serial },
+    showField("firmware") && d?.firmware && { id: "firmware", label: t.firmware, value: d.firmware, copy: d.firmware },
+    showField("author") && x?.artist && { id: "artist", label: t.artist, value: x.artist, copy: x.artist },
+    showField("author") && x?.copyright && { id: "copyright", label: t.copyright, value: x.copyright, copy: x.copyright },
+    showField("location") && folderPath && {
       id: "location",
       label: t.location,
       value: <span className="info-path">{folderPath}</span>,
@@ -391,6 +396,196 @@ export function PhotoInspector(props: PhotoInspectorProps) {
   };
 
   const cls = variant === "viewer-docked" ? "info-side" : variant === "viewer-floating" ? "info-panel solid" : "lib-inspector-inner";
+
+  const cards: Record<InspectorCardId, ReactNode> = {
+    histogram: (
+      <div className="info-hist-card" data-card="histogram">
+        <Histogram request={histogram} crop={crop} clippingOn={clippingOn} onToggleClipping={onToggleClipping} />
+        {item.raw && showField("rawClip") && (
+          <div className="raw-clip-slot">
+            {!rawClip && (
+              <button className="raw-clip-trigger" {...tipProps(t.rawCheckHint)} onClick={() => void checkRawClip(item.id)}>
+                <Icon name="activity" size={12} />
+                <span>{t.rawCheck}</span>
+              </button>
+            )}
+            {rawClip === "loading" && (
+              <div className="raw-clip-bar loading">
+                <i className="raw-clip-dot" />
+                <span>{t.rawChecking}</span>
+              </div>
+            )}
+            {rawClip === "error" && (
+              <div className="raw-clip-bar muted">
+                <span>{t.rawUnsupported}</span>
+              </div>
+            )}
+            {rawClip && typeof rawClip === "object" && (
+              <div className={`raw-clip-bar ${rawClip.hard_clipped ? "clipped" : "safe"}`}>
+                <div className="raw-clip-main">
+                  <i className="raw-clip-dot" />
+                  <strong>
+                    {rawClip.hard_clipped
+                      ? t.rawClipped(rawClip.clipped_pct)
+                      : rawClip.headroom_ev >= 0.15
+                        ? t.rawHeadroom(rawClip.headroom_ev)
+                        : t.rawSafe}
+                  </strong>
+                  <span className="raw-clip-bits">{rawClip.bit_depth}-bit</span>
+                </div>
+                {(rawClip.hard_clipped || rawClip.crushed_pct >= 0.5) && (
+                  <div className="raw-clip-sub tabular">
+                    {rawClip.hard_clipped && (
+                      <span className="raw-clip-ch">
+                        <span className="ch-r">R {formatPct(rawClip.channel_clipped_pct[0])}</span>
+                        <span className="ch-g">G {formatPct(rawClip.channel_clipped_pct[1])}</span>
+                        <span className="ch-b">B {formatPct(rawClip.channel_clipped_pct[2])}</span>
+                      </span>
+                    )}
+                    {rawClip.crushed_pct >= 0.5 && <span>{t.rawCrushed(rawClip.crushed_pct)}</span>}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    ),
+    exposure: hasExposureGrid ? (
+      <section className="info-section" data-card="exposure">
+        <div className="info-section-head">
+          <header>{t.exposure}</header>
+          {exposureText && (
+            <button className={`info-copy-all ${copiedId === "exposure-all" ? "copied" : ""}`} onClick={() => copyText("exposure-all", exposureText)}>
+              <Icon name={copiedId === "exposure-all" ? "check" : "copy"} size={11} />
+              <span>{copiedId === "exposure-all" ? t.valueCopied : t.copyExposure}</span>
+            </button>
+          )}
+        </div>
+        <div className="exif-grid">
+          <button
+            className={`exif-tile ${copiedId === "focal" ? "copied" : ""}`}
+            disabled={!focalValue}
+            {...tipProps(focalValue ? (copiedId === "focal" ? t.valueCopied : t.copyValue) : "")}
+            onClick={() => copyText("focal", [focalValue, equivalent].filter(Boolean).join(" "))}
+          >
+            <small>{t.focalLabel}</small>
+            <strong>{focalValue || "—"}</strong>
+            {equivalent && <em>{equivalent}</em>}
+          </button>
+          <button
+            className={`exif-tile ${copiedId === "aperture" ? "copied" : ""}`}
+            disabled={!apertureValue}
+            {...tipProps(apertureValue ? (copiedId === "aperture" ? t.valueCopied : t.copyValue) : "")}
+            onClick={() => copyText("aperture", apertureValue)}
+          >
+            <small>{t.apertureLabel}</small>
+            <strong>{apertureValue || "—"}</strong>
+          </button>
+          <button
+            className={`exif-tile ${copiedId === "shutter" ? "copied" : ""}`}
+            disabled={!shutterValue}
+            {...tipProps(shutterValue ? (copiedId === "shutter" ? t.valueCopied : t.copyValue) : "")}
+            onClick={() => copyText("shutter", shutterValue)}
+          >
+            <small>{t.shutterLabel}</small>
+            <strong>{shutterValue || "—"}</strong>
+          </button>
+          <button
+            className={`exif-tile ${copiedId === "iso" ? "copied" : ""}`}
+            disabled={!isoValue}
+            {...tipProps(isoValue ? (copiedId === "iso" ? t.valueCopied : t.copyValue) : "")}
+            onClick={() => copyText("iso", isoValue)}
+          >
+            <small>{t.isoLabel}</small>
+            <strong>{x?.iso ? `${x.iso}` : "—"}</strong>
+          </button>
+        </div>
+      </section>
+    ) : null,
+    tags:
+      tags.length > 0 || onOpenTags ? (
+        <section className="info-section" data-card="tags">
+          <div className="info-section-head">
+            <header>{t.tags}</header>
+            {onOpenTags && (
+              <button className="info-copy-all" onClick={onOpenTags} {...tipProps(t.addTag, [keys.tags])}>
+                <Icon name="plus" size={11} />
+                <span>{t.addTag}</span>
+              </button>
+            )}
+          </div>
+          {tags.length > 0 && (
+            <div className="info-tags">
+              {tags.map((tag) => (
+                <button
+                  key={tag.id}
+                  className={copiedId === `tag-${tag.id}` ? "copied" : ""}
+                  {...tipProps(copiedId === `tag-${tag.id}` ? t.valueCopied : t.copyValue)}
+                  onClick={() => copyText(`tag-${tag.id}`, tag.name)}
+                >
+                  <TagDot color={tag.color} />
+                  {tag.name}
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : null,
+    camera:
+      cameraRows.length > 0 ? (
+        <section className="info-section" data-card="camera">
+          <header>{t.inspectorCamera}</header>
+          <div className="info-rows">{cameraRows.map(renderRow)}</div>
+        </section>
+      ) : null,
+    recipe:
+      recipe.length > 0 ? (
+        <section className="info-section" data-card="recipe">
+          <div className="info-section-head">
+            <header>{t.recipeCard}</header>
+            <button className={`info-copy-all ${copiedId === "recipe-all" ? "copied" : ""}`} onClick={() => copyText("recipe-all", recipeCopyText)}>
+              <Icon name={copiedId === "recipe-all" ? "check" : "copy"} size={11} />
+              <span>{copiedId === "recipe-all" ? t.valueCopied : t.copyRecipe}</span>
+            </button>
+          </div>
+          <div className="recipe-grid">
+            {recipe.map((p) => {
+              const label = t.recipeKeys[p.key] ?? p.key;
+              const val = t.localizeCameraValue(p.value);
+              const isNonZero = p.value !== "0" && p.value !== "Off";
+              return (
+                <button
+                  key={p.key}
+                  className={`recipe-chip ${isNonZero ? "active" : ""} ${copiedId === `rcp-${p.key}` ? "copied" : ""}`}
+                  {...tipProps(copiedId === `rcp-${p.key}` ? t.valueCopied : t.copyValue)}
+                  onClick={() => copyText(`rcp-${p.key}`, `${label}: ${val}`)}
+                >
+                  <small>{label}</small>
+                  <strong className="tabular">{val}</strong>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      ) : null,
+    file:
+      fileRows.length > 0 ? (
+        <section className="info-section" data-card="file">
+          <header>{t.inspectorFile}</header>
+          <div className="info-rows">{fileRows.map(renderRow)}</div>
+        </section>
+      ) : null,
+    crop: crop ? (
+      <section className="info-section" data-card="crop">
+        <header>{t.cropBefore}</header>
+        <div className="before-crop">
+          <img src={imageUrl("thumb", item.id, item.mtime, 512)} alt="" draggable={false} />
+          <i style={{ left: `${crop[0] * 100}%`, top: `${crop[1] * 100}%`, width: `${crop[2] * 100}%`, height: `${crop[3] * 100}%` }} />
+        </div>
+      </section>
+    ) : null,
+  };
 
   return (
     <aside className={cls}>
@@ -483,194 +678,18 @@ export function PhotoInspector(props: PhotoInspectorProps) {
             </div>
           )}
         </div>
+        <button
+          className="info-customize-btn"
+          aria-label={t.inspectorCustomize}
+          {...tipProps(t.inspectorCustomize)}
+          onClick={() => useStore.getState().openSettings("inspector")}
+        >
+          <Icon name="sliders" size={13} />
+        </button>
       </div>
 
-      <div className="info-hist-card">
-        <Histogram request={histogram} crop={crop} clippingOn={clippingOn} onToggleClipping={onToggleClipping} />
-        {item.raw && (
-          <div className="raw-clip-slot">
-            {!rawClip && (
-              <button className="raw-clip-trigger" {...tipProps(t.rawCheckHint)} onClick={() => void checkRawClip(item.id)}>
-                <Icon name="activity" size={12} />
-                <span>{t.rawCheck}</span>
-              </button>
-            )}
-            {rawClip === "loading" && (
-              <div className="raw-clip-bar loading">
-                <i className="raw-clip-dot" />
-                <span>{t.rawChecking}</span>
-              </div>
-            )}
-            {rawClip === "error" && (
-              <div className="raw-clip-bar muted">
-                <span>{t.rawUnsupported}</span>
-              </div>
-            )}
-            {rawClip && typeof rawClip === "object" && (
-              <div className={`raw-clip-bar ${rawClip.hard_clipped ? "clipped" : "safe"}`}>
-                <div className="raw-clip-main">
-                  <i className="raw-clip-dot" />
-                  <strong>
-                    {rawClip.hard_clipped
-                      ? t.rawClipped(rawClip.clipped_pct)
-                      : rawClip.headroom_ev >= 0.15
-                        ? t.rawHeadroom(rawClip.headroom_ev)
-                        : t.rawSafe}
-                  </strong>
-                  <span className="raw-clip-bits">{rawClip.bit_depth}-bit</span>
-                </div>
-                {(rawClip.hard_clipped || rawClip.crushed_pct >= 0.5) && (
-                  <div className="raw-clip-sub tabular">
-                    {rawClip.hard_clipped && (
-                      <span className="raw-clip-ch">
-                        <span className="ch-r">R {formatPct(rawClip.channel_clipped_pct[0])}</span>
-                        <span className="ch-g">G {formatPct(rawClip.channel_clipped_pct[1])}</span>
-                        <span className="ch-b">B {formatPct(rawClip.channel_clipped_pct[2])}</span>
-                      </span>
-                    )}
-                    {rawClip.crushed_pct >= 0.5 && <span>{t.rawCrushed(rawClip.crushed_pct)}</span>}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {hasExposureGrid && (
-        <section className="info-section">
-          <div className="info-section-head">
-            <header>{t.exposure}</header>
-            {exposureText && (
-              <button className={`info-copy-all ${copiedId === "exposure-all" ? "copied" : ""}`} onClick={() => copyText("exposure-all", exposureText)}>
-                <Icon name={copiedId === "exposure-all" ? "check" : "copy"} size={11} />
-                <span>{copiedId === "exposure-all" ? t.valueCopied : t.copyExposure}</span>
-              </button>
-            )}
-          </div>
-          <div className="exif-grid">
-            <button
-              className={`exif-tile ${copiedId === "focal" ? "copied" : ""}`}
-              disabled={!focalValue}
-              {...tipProps(focalValue ? (copiedId === "focal" ? t.valueCopied : t.copyValue) : "")}
-              onClick={() => copyText("focal", [focalValue, equivalent].filter(Boolean).join(" "))}
-            >
-              <small>{t.focalLabel}</small>
-              <strong>{focalValue || "—"}</strong>
-              {equivalent && <em>{equivalent}</em>}
-            </button>
-            <button
-              className={`exif-tile ${copiedId === "aperture" ? "copied" : ""}`}
-              disabled={!apertureValue}
-              {...tipProps(apertureValue ? (copiedId === "aperture" ? t.valueCopied : t.copyValue) : "")}
-              onClick={() => copyText("aperture", apertureValue)}
-            >
-              <small>{t.apertureLabel}</small>
-              <strong>{apertureValue || "—"}</strong>
-            </button>
-            <button
-              className={`exif-tile ${copiedId === "shutter" ? "copied" : ""}`}
-              disabled={!shutterValue}
-              {...tipProps(shutterValue ? (copiedId === "shutter" ? t.valueCopied : t.copyValue) : "")}
-              onClick={() => copyText("shutter", shutterValue)}
-            >
-              <small>{t.shutterLabel}</small>
-              <strong>{shutterValue || "—"}</strong>
-            </button>
-            <button
-              className={`exif-tile ${copiedId === "iso" ? "copied" : ""}`}
-              disabled={!isoValue}
-              {...tipProps(isoValue ? (copiedId === "iso" ? t.valueCopied : t.copyValue) : "")}
-              onClick={() => copyText("iso", isoValue)}
-            >
-              <small>{t.isoLabel}</small>
-              <strong>{x?.iso ? `${x.iso}` : "—"}</strong>
-            </button>
-          </div>
-        </section>
-      )}
-
-      {(tags.length > 0 || onOpenTags) && (
-        <section className="info-section">
-          <div className="info-section-head">
-            <header>{t.tags}</header>
-            {onOpenTags && (
-              <button className="info-copy-all" onClick={onOpenTags} {...tipProps(t.addTag, [keys.tags])}>
-                <Icon name="plus" size={11} />
-                <span>{t.addTag}</span>
-              </button>
-            )}
-          </div>
-          {tags.length > 0 && (
-            <div className="info-tags">
-              {tags.map((tag) => (
-                <button
-                  key={tag.id}
-                  className={copiedId === `tag-${tag.id}` ? "copied" : ""}
-                  {...tipProps(copiedId === `tag-${tag.id}` ? t.valueCopied : t.copyValue)}
-                  onClick={() => copyText(`tag-${tag.id}`, tag.name)}
-                >
-                  <TagDot color={tag.color} />
-                  {tag.name}
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
-
-      {cameraRows.length > 0 && (
-        <section className="info-section">
-          <header>{t.inspectorCamera}</header>
-          <div className="info-rows">{cameraRows.map(renderRow)}</div>
-        </section>
-      )}
-
-      {recipe.length > 0 && (
-        <section className="info-section">
-          <div className="info-section-head">
-            <header>{t.recipeCard}</header>
-            <button className={`info-copy-all ${copiedId === "recipe-all" ? "copied" : ""}`} onClick={() => copyText("recipe-all", recipeCopyText)}>
-              <Icon name={copiedId === "recipe-all" ? "check" : "copy"} size={11} />
-              <span>{copiedId === "recipe-all" ? t.valueCopied : t.copyRecipe}</span>
-            </button>
-          </div>
-          <div className="recipe-grid">
-            {recipe.map((p) => {
-              const label = t.recipeKeys[p.key] ?? p.key;
-              const val = t.localizeCameraValue(p.value);
-              const isNonZero = p.value !== "0" && p.value !== "Off";
-              return (
-                <button
-                  key={p.key}
-                  className={`recipe-chip ${isNonZero ? "active" : ""} ${copiedId === `rcp-${p.key}` ? "copied" : ""}`}
-                  {...tipProps(copiedId === `rcp-${p.key}` ? t.valueCopied : t.copyValue)}
-                  onClick={() => copyText(`rcp-${p.key}`, `${label}: ${val}`)}
-                >
-                  <small>{label}</small>
-                  <strong className="tabular">{val}</strong>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {fileRows.length > 0 && (
-        <section className="info-section">
-          <header>{t.inspectorFile}</header>
-          <div className="info-rows">{fileRows.map(renderRow)}</div>
-        </section>
-      )}
-
-      {crop && (
-        <section className="info-section">
-          <header>{t.cropBefore}</header>
-          <div className="before-crop">
-            <img src={imageUrl("thumb", item.id, item.mtime, 512)} alt="" draggable={false} />
-            <i style={{ left: `${crop[0] * 100}%`, top: `${crop[1] * 100}%`, width: `${crop[2] * 100}%`, height: `${crop[3] * 100}%` }} />
-          </div>
-        </section>
+      {layout.order.map((cardId) =>
+        !hiddenCards.has(cardId) && cards[cardId] ? <Fragment key={cardId}>{cards[cardId]}</Fragment> : null,
       )}
     </aside>
   );

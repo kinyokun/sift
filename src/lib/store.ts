@@ -56,7 +56,74 @@ export function focalBandOf(mm: number | undefined): FocalBand | null {
 /** "custom": the order the photos were dragged into in the grid (`State.order`). */
 export type SortBy = "name" | "time" | "rating" | "size" | "custom";
 export type SheetName = "export" | "rename" | "findraw" | "transfer" | "settings" | "help" | "keys" | "update" | "changelog" | "delete" | "photos";
-export type SettingsTab = "general" | "keys" | "looks" | "about";
+export type SettingsTab = "general" | "inspector" | "keys" | "looks" | "about";
+
+/** Cards shown in the right-hand Photo Inspector, reorderable and toggleable in Settings. */
+export type InspectorCardId = "histogram" | "exposure" | "tags" | "camera" | "recipe" | "file" | "crop";
+
+/** Individual info rows/controls inside Inspector cards that can be toggled on/off. */
+export type InspectorFieldId =
+  | "rawClip"
+  | "camera"
+  | "lens"
+  | "shooting"
+  | "shutter"
+  | "focus"
+  | "cropMode"
+  | "stab"
+  | "dr"
+  | "wb"
+  | "hdr"
+  | "look"
+  | "af"
+  | "level"
+  | "temp"
+  | "taken"
+  | "gps"
+  | "dim"
+  | "size"
+  | "rawFormat"
+  | "serial"
+  | "firmware"
+  | "author"
+  | "location";
+
+export type InspectorLayout = {
+  order: InspectorCardId[];
+  hiddenCards: InspectorCardId[];
+  hiddenFields: InspectorFieldId[];
+};
+
+export const INSPECTOR_CARD_IDS: InspectorCardId[] = ["histogram", "exposure", "tags", "camera", "recipe", "file", "crop"];
+
+export const INSPECTOR_CARD_FIELDS: Partial<Record<InspectorCardId, InspectorFieldId[]>> = {
+  histogram: ["rawClip"],
+  camera: ["camera", "lens", "shooting", "shutter", "focus", "cropMode", "stab", "dr", "wb", "hdr", "look", "af", "level", "temp"],
+  file: ["taken", "gps", "dim", "size", "rawFormat", "serial", "firmware", "author", "location"],
+};
+
+const ALL_INSPECTOR_FIELDS = new Set<InspectorFieldId>(
+  Object.values(INSPECTOR_CARD_FIELDS).flat() as InspectorFieldId[],
+);
+
+export const DEFAULT_INSPECTOR_LAYOUT: InspectorLayout = {
+  order: [...INSPECTOR_CARD_IDS],
+  hiddenCards: [],
+  hiddenFields: [],
+};
+
+export function normalizeInspectorLayout(raw?: Partial<InspectorLayout> | null): InspectorLayout {
+  const validCards = new Set<InspectorCardId>(INSPECTOR_CARD_IDS);
+  const savedOrder = Array.isArray(raw?.order) ? raw.order.filter((id): id is InspectorCardId => validCards.has(id as InspectorCardId)) : [];
+  const order = [...new Set([...savedOrder, ...INSPECTOR_CARD_IDS])];
+  const hiddenCards = Array.isArray(raw?.hiddenCards)
+    ? [...new Set(raw.hiddenCards.filter((id): id is InspectorCardId => validCards.has(id as InspectorCardId)))]
+    : [];
+  const hiddenFields = Array.isArray(raw?.hiddenFields)
+    ? [...new Set(raw.hiddenFields.filter((id): id is InspectorFieldId => ALL_INSPECTOR_FIELDS.has(id as InspectorFieldId)))]
+    : [];
+  return { order, hiddenCards, hiddenFields };
+}
 
 /** What the delete sheet asks about: photos by id. `forGood`: they would not go into a trash. `why`: the
  * trash did not take them, and this is what the system said. `busy` while they are being deleted. */
@@ -165,6 +232,8 @@ export type Settings = {
   editor: string | null;
   /** Hand the editor the RAW of a pair rather than its JPEG. */
   editorRaw: boolean;
+  /** Custom card order & field visibility for the right-hand Photo Inspector. */
+  inspector: InspectorLayout;
 };
 
 const SETTINGS_KEY = "sift.settings";
@@ -235,6 +304,7 @@ const defaults: Settings = {
   tagNames: [],
   editor: null,
   editorRaw: true,
+  inspector: DEFAULT_INSPECTOR_LAYOUT,
 };
 
 function loadSettings(): Settings {
@@ -254,7 +324,8 @@ function loadSettings(): Settings {
     const { wheelZoom, ...rest } = saved;
     const wheel = typeof wheelZoom === "boolean" ? (wheelZoom ? "zoom" : "pan") : null;
     const sidebarWidth = typeof rest.sidebarWidth === "number" ? Math.max(180, Math.min(360, Math.round(rest.sidebarWidth))) : defaults.sidebarWidth;
-    const loaded: Settings = { ...defaults, wheel, ...rest, sidebarWidth, keys, keysVersion: KEYS_VERSION };
+    const inspector = normalizeInspectorLayout(rest.inspector);
+    const loaded: Settings = { ...defaults, wheel, ...rest, sidebarWidth, inspector, keys, keysVersion: KEYS_VERSION };
     applyTheme(loaded.theme);
     return loaded;
   } catch {
