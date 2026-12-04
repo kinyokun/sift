@@ -1,6 +1,7 @@
 //! `xmp:Rating`, `xmp:Label`, and `dc:subject` reading and length-preserving
 //! rewriting of XMP packets.
 
+use crate::curve::Curve;
 use crate::io::{find, rfind};
 
 const NS_XMP: &str = "http://ns.adobe.com/xap/1.0/";
@@ -413,13 +414,98 @@ pub fn set_exposure(xmp: &[u8], ev: f32) -> Option<Patch> {
     Some(refit(out, xmp.len(), at))
 }
 
-/// True when `xmp` is a Sift-created packet carrying no rating, label, tags, or exposure.
+/// Locates the `<crs:ToneCurvePV2012>…</crs:ToneCurvePV2012>` element.
+fn locate_curve_block(xmp: &[u8]) -> Option<(usize, usize)> {
+    const OPEN: &[u8] = b"<crs:ToneCurvePV2012>";
+    const CLOSE: &[u8] = b"</crs:ToneCurvePV2012>";
+    let start = find(xmp, OPEN)?;
+    let close = start + find(&xmp[start..], CLOSE)?;
+    Some((start, close + CLOSE.len()))
+}
+
+/// The tone curve stored in Adobe Camera Raw `crs:ToneCurvePV2012`
+/// (`<rdf:Seq><rdf:li>x, y</rdf:li>…`), unless it is the straight line.
+pub fn read_curve(xmp: &[u8]) -> Option<Curve> {
+    let (start, end) = locate_curve_block(xmp)?;
+    let block = std::str::from_utf8(&xmp[start..end]).ok()?;
+    let mut points = Vec::new();
+    for item in block.split("<rdf:li>").skip(1) {
+        let (x, y) = item.split("</rdf:li>").next()?.split_once(',')?;
+        let v = |s: &str| s.trim().parse::<f32>().ok().map(|v| v.round().clamp(0.0, 255.0) as u8);
+        points.push([v(x)?, v(y)?]);
+    }
+    Curve::new(points).filter(|c| !c.is_identity())
+}
+
+fn curve_xml(curve: &Curve) -> String {
+    let mut xml = String::from("<crs:ToneCurvePV2012><rdf:Seq>");
+    for [x, y] in curve.points() {
+        xml.push_str(&format!("<rdf:li>{x}, {y}</rdf:li>"));
+    }
+    xml.push_str("</rdf:Seq></crs:ToneCurvePV2012>");
+    xml
+}
+
+/// Sets or clears Adobe Camera Raw `crs:ToneCurvePV2012` in an XMP packet,
+/// naming it `Custom` in `crs:ToneCurveName2012` as Lightroom does.
+pub fn set_curve(xmp: &[u8], curve: Option<&Curve>) -> Option<Patch> {
+    let curve = curve.filter(|c| !c.is_identity());
+    if curve.is_none() && locate_curve_block(xmp).is_none() && locate_prop(xmp, b"crs:ToneCurveName2012").is_none() {
+        return Some(Patch::Same(xmp.to_vec()));
+    }
+    let mut out = xmp.to_vec();
+    // The name first: it is in the opening tag, before where the curve goes.
+    match (locate_prop(&out, b"crs:ToneCurveName2012"), curve) {
+        (Some(span), Some(_)) => {
+            out.splice(span.val_start..span.val_end, b"Custom".iter().copied());
+        }
+        (Some(span), None) => {
+            out.drain(span.full_start..span.after);
+        }
+        (None, Some(_)) => {
+            let d = find(&out, b"<rdf:Description")?;
+            let close = d + out[d..].iter().position(|&b| b == b'>')?;
+            let at = if out[close - 1] == b'/' { close - 1 } else { close };
+            let mut add = String::new();
+            if find(&out[..close], b"xmlns:crs=").is_none() {
+                add.push_str(&format!(" xmlns:crs=\"{NS_CRS}\""));
+            }
+            add.push_str(" crs:ToneCurveName2012=\"Custom\"");
+            out.splice(at..at, add.bytes());
+        }
+        (None, None) => {}
+    }
+    let snippet = curve.map(curve_xml).unwrap_or_default();
+    if let Some((start, end)) = locate_curve_block(&out) {
+        out.splice(start..end, snippet.bytes());
+        let pad_at = start + snippet.len();
+        return Some(refit(out, xmp.len(), pad_at));
+    }
+    if snippet.is_empty() {
+        let pad_at = find(&out, b"<rdf:Description").unwrap_or(0);
+        return Some(refit(out, xmp.len(), pad_at));
+    }
+    let d = find(&out, b"<rdf:Description")?;
+    let close = d + out[d..].iter().position(|&b| b == b'>')?;
+    if out[close - 1] == b'/' {
+        let replacement = format!(">{snippet}</rdf:Description>");
+        let pad_at = close - 1 + replacement.len();
+        out.splice(close - 1..=close, replacement.bytes());
+        Some(refit(out, xmp.len(), pad_at))
+    } else {
+        let end_desc = close + 1 + find(&out[close + 1..], b"</rdf:Description>")?;
+        out.splice(end_desc..end_desc, snippet.bytes());
+        Some(refit(out, xmp.len(), end_desc + snippet.len()))
+    }
+}
+/// True when `xmp` is a Sift-created packet carrying no rating, label, tags, exposure, or curve.
 pub fn is_empty_sift_packet(xmp: &[u8]) -> bool {
     find(xmp, b"x:xmptk=\"Sift\"").is_some()
         && read_rating(xmp).unwrap_or(0) == 0
         && read_label(xmp).is_none()
         && read_subjects(xmp).is_empty()
         && read_exposure(xmp).is_none()
+        && read_curve(xmp).is_none()
 }
 
 /// A standalone packet, used for sidecars and for files that have no XMP yet.
@@ -593,5 +679,35 @@ mod tests {
         let cleared = same(set_exposure(&minus, 0.0));
         assert_eq!(read_exposure(&cleared), None);
         assert!(is_empty_sift_packet(&cleared));
+    }
+
+    #[test]
+    fn curve_round_trips_with_its_name_and_clears() {
+        let padded = format!(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Sift\"><rdf:RDF><rdf:Description rdf:about=\"\" xmlns:xmp=\"{NS_XMP}\"/></rdf:RDF></x:xmpmeta>{}<?xpacket end=\"w\"?>",
+            " ".repeat(512)
+        );
+        let s = Curve::new([[0, 0], [64, 50], [192, 210], [255, 255]]).unwrap();
+        let with = same(set_curve(padded.as_bytes(), Some(&s)));
+        assert_eq!(with.len(), padded.len());
+        assert_eq!(read_curve(&with), Some(s));
+        assert!(find(&with, b"crs:ToneCurveName2012=\"Custom\"").is_some());
+        assert!(find(&with, b"<rdf:li>64, 50</rdf:li>").is_some());
+        assert!(!is_empty_sift_packet(&with));
+
+        let other = Curve::new([[0, 20], [255, 235]]).unwrap();
+        let changed = same(set_curve(&with, Some(&other)));
+        assert_eq!(read_curve(&changed), Some(other));
+
+        let exposed = same(set_exposure(&changed, 0.7));
+        let cleared = same(set_curve(&exposed, None));
+        assert_eq!(read_curve(&cleared), None);
+        assert!(find(&cleared, b"ToneCurveName2012").is_none());
+        assert_eq!(read_exposure(&cleared), Some(0.7));
+        assert!(is_empty_sift_packet(&same(set_exposure(&cleared, 0.0))));
+
+        // Lightroom's own straight line reads as no curve.
+        let line = b"<rdf:Description><crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurvePV2012></rdf:Description>";
+        assert_eq!(read_curve(line), None);
     }
 }

@@ -7,11 +7,13 @@ import { importLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { tiltOf } from "../lib/level";
 import { APPLE, NO_KEYS, RATE_ACTIONS, actionFor, isTyping, keyCaps, keyOf, ratingOf, tagOf, type Action } from "../lib/shortcuts";
-import { cropOf, exposureOf, flagOf, lookOf, turnOf, useStore, wheelModeOf } from "../lib/store";
+import { CURVE_PRESETS, LINEAR, encodeCurve, isLinear, parseCurve, type Point } from "../lib/curve";
+import { cropOf, curveOf, exposureOf, flagOf, lookOf, turnOf, useStore, wheelModeOf } from "../lib/store";
 import { fitCrop, turnRect, turnedSize } from "../lib/turn";
 import { IconButton, Menu, NumberSlider, Stars, tipProps, type MenuItem } from "../ui/controls";
 import { Icon } from "../ui/Icon";
 import { CROP_RATIOS, GUIDE_MODES, ROTATABLE_GUIDES, centeredCrop, parseRatio, ratioOf, swapRatio, type Crop } from "./Overlay";
+import { CurveEditor } from "./CurveEditor";
 import { PhotoInspector, exposureLine, formatShutter } from "./Inspector";
 import { LookWall } from "./LookWall";
 import { LiveEditor, LiveMovie, LivePreview, MIN_LIVE_FRAMES, type LiveDraft } from "./Live";
@@ -112,6 +114,7 @@ export function Viewer() {
   const flags = useStore((s) => s.flags);
   const looks = useStore((s) => s.looks);
   const exposures = useStore((s) => s.exposures);
+  const curves = useStore((s) => s.curves);
   const library = useStore((s) => s.library);
   const crops = useStore((s) => s.crops);
   const quarters = useStore((s) => s.turns);
@@ -145,6 +148,9 @@ export function Viewer() {
   const evCommitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingEv = useRef<{ ids: string[]; value: number } | null>(null);
   const [showEv, setShowEv] = useState(false);
+  // The curve being drawn, shown at once and saved when the point is let go.
+  const [draftCurve, setDraftCurve] = useState<{ id: string; points: Point[] } | null>(null);
+  const [showCurve, setShowCurve] = useState(false);
   const [active, setActive] = useState(0);
   const [picking, setPicking] = useState<number | null>(null);
   // A refresh of the folder can take photos out of the viewer: the other panes follow their photos, not their places.
@@ -259,13 +265,14 @@ export function Viewer() {
       if (passed) return;
       const now = useStore.getState();
       const nextLook = lookOf(now.looks, next);
-      const nextRawEv = now.info?.nikon_sdk && next.paths.some(isNefPath) ? exposureOf(now.exposures, next) : 0;
+      const nextRawEv = next.paths.some(isRawPath) ? exposureOf(now.exposures, next) : 0;
+      const nextCurve = curveOf(now.curves, next);
       // Skip pre-decoding full resolution for HEIC / HDR HEIC photos while browsing fitted,
       // matching Pane's lazy-on-zoom strategy so Apple Photos browsing stays stutter-free.
-      if (!nextLook && !nextRawEv && (isHeifPath(next.id) || (settings.showHdr && !!meta?.hdr))) return;
+      if (!nextLook && !nextRawEv && !nextCurve && (isHeifPath(next.id) || (settings.showHdr && !!meta?.hdr))) return;
       const full = new Image();
       full.decoding = "async";
-      full.src = fullUrlOf(next, meta, { mobile, autoDevelop: settings.autoDevelop, hdr: settings.showHdr, nikon: !!now.info?.nikon_sdk, look: nextLook, rawEv: nextRawEv });
+      full.src = fullUrlOf(next, meta, { mobile, autoDevelop: settings.autoDevelop, hdr: settings.showHdr, nikon: !!now.info?.nikon_sdk, look: nextLook, rawEv: nextRawEv, curve: nextCurve });
       full.decode?.().catch(() => {});
       aheadFull.current = full;
     }, hurried ? HURRY_MS : 0);
@@ -304,7 +311,7 @@ export function Viewer() {
     if (dock.current) ro.observe(dock.current);
     if (strip.current) ro.observe(strip.current);
     return () => ro.disconnect();
-  }, [immersive, compare, showInfo, showStrip, showFilmstrip, showEv, !!crop, !!live]);
+  }, [immersive, compare, showInfo, showStrip, showFilmstrip, showEv, showCurve, !!crop, !!live]);
 
   useEffect(() => {
     if (immersive) document.documentElement.dataset.immersive = "1";
@@ -518,8 +525,8 @@ export function Viewer() {
     setPlaying(false);
     try {
       const st = useStore.getState();
-      // Each frame as it was edited while culling: its look, exposure and crop.
-      const edits = liveFrames.map((f) => ({ files: f.paths, look: lookOf(st.looks, f), ev: exposureOf(st.exposures, f), crop: cropOf(st.crops, f) }));
+      // Each frame as it was edited while culling: its look, exposure, curve and crop.
+      const edits = liveFrames.map((f) => ({ files: f.paths, look: lookOf(st.looks, f), ev: exposureOf(st.exposures, f), curve: curveOf(st.curves, f), crop: cropOf(st.crops, f) }));
       const saved = await api.saveLivePhoto(liveFrames.map((f) => f.id), live.cover - live.start, liveTurn, settings.liveHeif, edits, liveHasRaw && settings.liveRaw);
       endLive();
       useStore.getState().notify(`${info?.platform === "macos" ? "livePhotoSaved" : "livePhotoSavedElsewhere"}:${fileName(saved)}`);
@@ -808,6 +815,7 @@ export function Viewer() {
   useEffect(() => {
     flushPendingEv();
     setDraftEv(null);
+    setDraftCurve(null);
     setPreviewEv(0);
   }, [current?.id, flushPendingEv]);
   useEffect(() => flushPendingEv, [flushPendingEv]);
@@ -816,11 +824,12 @@ export function Viewer() {
   const copyImage = () => {
     if (!current || mobile) return;
     const look = lookOf(looks, current);
-    const rawEv = info?.nikon_sdk && current.paths.some(isNefPath) ? exposureOf(exposures, current) : 0;
+    const rawEv = current.paths.some(isRawPath) ? exposureOf(exposures, current) : 0;
     const evNow = rawEv || previewEv;
-    const src = look || evNow ? (current.paths.find(isRawPath) ?? current.id) : current.id;
+    const curve = curveOf(curves, current);
+    const src = look || evNow || curve ? (current.paths.find(isRawPath) ?? current.id) : current.id;
     api
-      .copyImage(src, turnOf(quarters, current), look, evNow)
+      .copyImage(src, turnOf(quarters, current), look, evNow, curve)
       .then(() => useStore.getState().notify("copied"))
       .catch((e) => useStore.getState().notify(`copyFailed:${e}`));
   };
@@ -920,6 +929,7 @@ export function Viewer() {
         if (slideshow) stopSlideshow();
         else if (crop) chooseCrop(null);
         else if (live) endLive();
+        else if (showCurve) setShowCurve(false);
         else if (showEv) setShowEv(false);
         else if (immersive) setImmersive(false);
         else if (picking !== null) setPicking(null);
@@ -1054,7 +1064,18 @@ export function Viewer() {
     if (compare && (link || curtainOn)) panes.forEach((p, i) => i !== from && i < indices.length && p.current?.nudge(n));
   };
   const sdk = !!info?.nikon_sdk;
-  const canRawEv = sdk && current.paths.some(isNefPath);
+  // A RAW file is developed again with its exposure (by Nikon's SDK for a NEF); other photos only preview it.
+  const canRawEv = current.paths.some(isRawPath);
+  const nikonDevelops = sdk && current.paths.some(isNefPath);
+  const savedCurve = curveOf(curves, current);
+  const shownPoints = draftCurve?.id === current.id ? draftCurve.points : (parseCurve(savedCurve) ?? LINEAR);
+  const changeCurve = (points: Point[], done: boolean) => {
+    const id = current.id;
+    if (!done) return setDraftCurve({ id, points });
+    useStore.getState().setCurve(editTargets(current), encodeCurve(points));
+    setDraftCurve(null);
+  };
+  const curveTag = nikonDevelops ? "Nikon SDK" : canRawEv ? "RAW" : "";
   const savedEv = canRawEv ? exposureOf(exposures, current) : 0;
   const activeEv = canRawEv ? (draftEv?.id === current.id ? draftEv.value : savedEv) : previewEv;
   const changeEv = (next: number) => {
@@ -1151,16 +1172,16 @@ export function Viewer() {
   // The histogram follows what is on screen (look + EV); a look or RAW EV still rendering is not asked for twice.
   const lookFrom = lookSource(current, { mobile, nikon: sdk });
   const histEv = canRawEv ? savedEv : previewEv;
-  const usesNikonRender = canRawEv && (!!currentLook || savedEv !== 0);
-  const histogramOf = !currentLook && !usesNikonRender
+  const rendered = !!currentLook || (canRawEv && savedEv !== 0) || !!savedCurve;
+  const histogramOf = !rendered
     ? { path: current.id, look: null, edge: 0, ev: histEv }
     : status
       ? null
-      : { ...lookFrom, look: currentLook, ev: histEv };
+      : { ...lookFrom, look: currentLook, ev: histEv, curve: savedCurve };
   // Looks go by their name alone: who renders them is not part of what they are called.
   const lookName = currentLook === NO_LOOK ? t.original : chosenLook?.name;
   const evBadge = canRawEv && savedEv !== 0 ? `${savedEv > 0 ? "+" : ""}${savedEv.toFixed(1)} EV` : "";
-  const idlePill = [lookName, evBadge].filter(Boolean).join(" · ");
+  const idlePill = [lookName, evBadge, savedCurve ? t.toneCurve : ""].filter(Boolean).join(" · ");
   const pill =
     status === "developing"
       ? t.developing
@@ -1170,7 +1191,9 @@ export function Viewer() {
           ? t.lookRendering
           : status === "ev"
             ? t.exposureRendering
-            : status === "failed"
+            : status === "curve"
+              ? t.curveRendering
+              : status === "failed"
               ? t.developFailed
               : idlePill;
   // A recipe that only lives in this photo can be kept, unless the library already has it by name.
@@ -1236,9 +1259,11 @@ export function Viewer() {
                     active={!curtainOn && active === i}
                     dimmed={flagOf(flags, item) === -1}
                     look={lookOf(looks, item)}
-                    rawEv={sdk && item.paths.some(isNefPath) ? exposureOf(exposures, item) : 0}
+                    rawEv={item.paths.some(isRawPath) ? exposureOf(exposures, item) : 0}
+                    curve={curveOf(curves, item)}
+                    draftCurve={active === i && draftCurve?.id === item.id ? (isLinear(draftCurve.points) ? null : encodeCurve(draftCurve.points)) : undefined}
                     ev={
-                      sdk && item.paths.some(isNefPath)
+                      item.paths.some(isRawPath)
                         ? active === i && draftEv?.id === item.id
                           ? draftEv.value
                           : exposureOf(exposures, item)
@@ -1373,13 +1398,43 @@ export function Viewer() {
         )}
 
         <div className="dock" ref={dock}>
-          {((showStrip && stack) || showFilmstrip || (showEv && !crop && !live)) && (
+          {((showStrip && stack) || showFilmstrip || ((showEv || showCurve) && !crop && !live)) && (
             <div className="stack-strip-holder" ref={strip}>
+              {showCurve && !crop && !live && (
+                <div className="curve-bar glass">
+                  <CurveEditor points={shownPoints} label={t.toneCurve} onChange={changeCurve} />
+                  <div className="curve-side">
+                    <div className="curve-head" {...tipProps(t.toneCurveHint)}>
+                      <Icon name="curve" size={15} />
+                      <span>{t.toneCurve}</span>
+                      {curveTag && <em className="ev-mode-tag">{savedCurve ? t.exposureSaved : curveTag}</em>}
+                    </div>
+                    <div className="segmented curve-presets" role="group" aria-label={t.toneCurve}>
+                      {CURVE_PRESETS.map((p) => {
+                        const on = encodeCurve(shownPoints) === encodeCurve(p.points);
+                        return (
+                          <button key={p.id} className={on ? "on" : ""} aria-pressed={on} onClick={() => changeCurve(p.points, true)}>
+                            {t.curvePresets[p.id]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="curve-actions">
+                      {savedCurve && (
+                        <button className="button" onClick={() => changeCurve(LINEAR, true)}>
+                          {t.exposureReset}
+                        </button>
+                      )}
+                      <IconButton icon="x" size={14} label={t.cancel} onClick={() => setShowCurve(false)} />
+                    </div>
+                  </div>
+                </div>
+              )}
               {showEv && !crop && !live && (
                 <div className={`ev-bar glass ${canRawEv ? "raw-ev" : ""}`} {...tipProps(canRawEv ? t.rawExposureHint : t.exposureHint)}>
                   <Icon name="exposure" size={15} />
                   <span>{canRawEv ? t.rawExposure : t.exposurePreview}</span>
-                  {canRawEv && <em className="ev-mode-tag">{savedEv !== 0 ? t.exposureSaved : "Nikon SDK"}</em>}
+                  {canRawEv && <em className="ev-mode-tag">{savedEv !== 0 ? t.exposureSaved : nikonDevelops ? "Nikon SDK" : "RAW"}</em>}
                   <NumberSlider
                     label={canRawEv ? t.rawExposure : t.exposurePreview}
                     min={canRawEv ? -5 : -2}
@@ -1538,6 +1593,7 @@ export function Viewer() {
               <Icon name="exposure" size={18} />
               {!mobile && activeEv !== 0 && <span className="dock-pill-label">{`${activeEv > 0 ? "+" : ""}${activeEv.toFixed(1)} EV`}</span>}
             </button>
+            <IconButton icon="curve" label={t.toneCurve} active={showCurve || !!savedCurve} onClick={() => setShowCurve((v) => !v)} />
             <Menu label={t.crop} up className={cropRatio || savedCrop ? "on" : ""} items={cropItems} button={<Icon name="crop" />} keys={[keys.crop]} />
             <IconButton icon="rotate" label={t.actions.rotateRight} onClick={() => rotate(1)} keys={[keys.rotateRight]} />
             <i className="dock-sep" />

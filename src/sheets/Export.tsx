@@ -4,7 +4,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useEffect, useMemo, useState, type PointerEvent } from "react";
 import { api, isRawPath, type CropBox, type CopyReport, type ExportKind, type FrameOptions, type FrameStyle, type Item, type Output, type Progress, type Rename, type TagFolder } from "../lib/api";
 import { useT } from "../lib/i18n";
-import { cropOf, exposureOf, flagOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries } from "../lib/store";
+import { cropOf, curveOf, exposureOf, flagOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries } from "../lib/store";
 import { TagDot } from "../components/Tags";
 import { IconButton, NumberSlider, Row, Segmented, Sheet, Toggle } from "../ui/controls";
 import { MarkPanel, markReady, photoArea, pickPicture, savedMarks, toWatermark, usePictures, type MarkPreset } from "./Watermark";
@@ -192,13 +192,15 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
   const untaggedLeft = byTag && left.includes(UNTAGGED) ? (groups.find((g) => g.id === UNTAGGED)?.shots.length ?? 0) : 0;
   const ready = shots.length > 0 && (!byTag || folders.length > 0);
   const hasRaw = items.some((it) => it.paths.some(isRawPath));
-  // Looks and RAW exposure adjustments chosen while culling are applied on export.
+  // Looks, RAW exposure and tone curves chosen while culling are applied on export.
   const chosen = useStore((s) => s.looks);
   const savedExposures = useStore((s) => s.exposures);
+  const savedCurves = useStore((s) => s.curves);
   const cropped = useStore((s) => s.crops);
   const turned = useStore((s) => s.turns);
   const looks: Record<string, string> = {};
   const exposures: Record<string, number> = {};
+  const curves: Record<string, string> = {};
   const sources: Record<string, string> = {};
   const crops: Record<string, CropBox> = {};
   const turns: Record<string, number> = {};
@@ -206,16 +208,18 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
   for (const it of items) {
     const look = lookOf(chosen, it);
     const ev = exposureOf(savedExposures, it);
+    const curve = curveOf(savedCurves, it);
     const crop = cropOf(cropped, it);
     const turn = turnOf(turned, it);
-    if (look || ev || crop || turn) styled++;
+    if (look || ev || curve || crop || turn) styled++;
     for (const p of it.paths) {
       if (look) looks[p] = look;
       if (ev) exposures[p] = ev;
+      if (curve) curves[p] = curve;
       if (crop) crops[p] = crop;
       if (turn) turns[p] = turn;
     }
-    if (look || ev) sources[it.id] = it.paths.find(isRawPath) ?? it.id;
+    if (look || ev || curve) sources[it.id] = it.paths.find(isRawPath) ?? it.id;
   }
   // The copy job gets every file of a shot; a look is rendered from its RAW even when only JPEGs are wanted.
   // The movie of a Live Photo goes with its still.
@@ -248,14 +252,15 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
   const sampleCrop = sampleItem ? cropOf(cropped, sampleItem) : null;
   const sampleLook = sampleItem ? lookOf(chosen, sampleItem) : null;
   const sampleEv = sampleItem ? exposureOf(savedExposures, sampleItem) : 0;
-  const samplePath = sampleItem && (sampleLook || sampleEv) ? (sampleItem.paths.find(isRawPath) ?? sampleItem.id) : sample;
+  const sampleCurve = sampleItem ? curveOf(savedCurves, sampleItem) : null;
+  const samplePath = sampleItem && (sampleLook || sampleEv || sampleCurve) ? (sampleItem.paths.find(isRawPath) ?? sampleItem.id) : sample;
   useEffect(() => {
     if (!previewing || !samplePath) return;
     let url: string | null = null;
     let stale = false;
     const timer = setTimeout(async () => {
       try {
-        const bytes = await api.previewExport(samplePath, mode === "frame" ? options : null, output, sampleTurn, sampleCrop, sampleLook, sampleEv);
+        const bytes = await api.previewExport(samplePath, mode === "frame" ? options : null, output, sampleTurn, sampleCrop, sampleLook, sampleEv, sampleCurve);
         if (stale) return;
         url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
         setPreview(url);
@@ -268,7 +273,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
       clearTimeout(timer);
       if (url) URL.revokeObjectURL(url);
     };
-  }, [previewing, mode, samplePath, JSON.stringify(options), JSON.stringify(output.watermark), sampleTurn, JSON.stringify(sampleCrop), sampleLook, sampleEv]);
+  }, [previewing, mode, samplePath, JSON.stringify(options), JSON.stringify(output.watermark), sampleTurn, JSON.stringify(sampleCrop), sampleLook, sampleEv, sampleCurve]);
 
   const setMark = (patch: Partial<MarkPreset>, more: Partial<Saved> = {}) => {
     const id = mark.id;
@@ -312,8 +317,8 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
       if (rename) localStorage.setItem(byTag ? LAST_TAG_RENAME_KEY : LAST_RENAME_KEY, rename.template);
       const result =
         mode === "copy"
-          ? await api.exportFiles(wanted, dest, kind, rename, looks, crops, folders, turns, output, exposures)
-          : await api.exportFramed(shots.map((shot) => shot[0]), dest, options, output.size, rename, looks, sources, crops, folders, turns, output, exposures);
+          ? await api.exportFiles(wanted, dest, kind, rename, looks, crops, folders, turns, output, exposures, curves)
+          : await api.exportFramed(shots.map((shot) => shot[0]), dest, options, output.size, rename, looks, sources, crops, folders, turns, output, exposures, curves);
       setReport(result);
     } catch (e) {
       useStore.getState().notify(String(e));

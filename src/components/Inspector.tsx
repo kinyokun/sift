@@ -71,7 +71,7 @@ export type PhotoInspectorProps = {
   crop: [number, number, number, number] | null;
   tags: Tag[];
   /** What the histogram is taken from; `null` while a look or RAW EV is still rendering. */
-  histogram: { path: string; look: string | null; edge: number; ev?: number } | null;
+  histogram: { path: string; look: string | null; edge: number; ev?: number; curve?: string | null } | null;
   /** Keeps the in-camera recipe as a look of its own; absent when the photo has none to keep. */
   onSaveLook?: () => void;
   /** Applies the camera's recorded crop region (e.g. DX / 1:1 / APS-C) as a non-destructive crop. */

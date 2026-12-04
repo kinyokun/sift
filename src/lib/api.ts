@@ -215,8 +215,8 @@ export type ExportKind = "all" | "raw" | "jpeg";
 /** A crop as normalised [x, y, width, height] of the photo as turned, and the angle in degrees (clockwise)
  * the photo is straightened by before it is cut, when it is. */
 export type CropBox = [number, number, number, number, number?];
-/** A frame of a Live Photo as it was edited while culling: every file of its shot, its look, exposure and crop. */
-export type LiveFrame = { files: string[]; look: string | null; ev: number; crop: CropBox | null };
+/** A frame of a Live Photo as it was edited while culling: every file of its shot, its look, exposure, tone curve and crop. */
+export type LiveFrame = { files: string[]; look: string | null; ev: number; curve: string | null; crop: CropBox | null };
 /** Where on a picture the watermark goes: a corner, the middle of a side, or the centre. */
 export type MarkPlace = "nw" | "n" | "ne" | "w" | "c" | "e" | "sw" | "s" | "se";
 export type MarkKind = "picture" | "text";
@@ -271,6 +271,8 @@ export type Session = {
   looks?: Record<string, string>;
   /** File name -> RAW exposure compensation in EV (-5..+5, absent: 0). */
   exposures?: Record<string, number>;
+  /** File name -> tone curve as `x,y,x,y,…` (absent: none). */
+  curves?: Record<string, string>;
   /** File name -> confirmed crop as normalised [x, y, width, height]. */
   crops?: Record<string, CropBox>;
   /** File name -> quarter turns clockwise (1 to 3) the photo was given. */
@@ -293,6 +295,7 @@ export type SessionChanges = {
   flags?: Record<string, number | null>;
   looks?: Record<string, string | null>;
   exposures?: Record<string, number | null>;
+  curves?: Record<string, string | null>;
   crops?: Record<string, CropBox | null>;
   turns?: Record<string, number | null>;
   tagged?: Record<string, string[] | null>;
@@ -315,10 +318,10 @@ export const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 export const shotKey = (dir: string | undefined, path: string) => (dir ? `${dir}/${fileName(path)}` : fileName(path));
 
 /** URL of a rendition served by the app's `sift://` protocol. */
-/** `sdr`: an HDR photo comes as an ordinary picture. `ev`: optional exposure compensation in EV. */
-export function imageUrl(kind: ImageKind, path: string, version: number, edge = 0, look?: string, sdr = false, ev = 0): string {
+/** `sdr`: an HDR photo comes as an ordinary picture. `ev`: optional exposure compensation in EV; `curve`: a tone curve (`x,y,x,y,…`). */
+export function imageUrl(kind: ImageKind, path: string, version: number, edge = 0, look?: string, sdr = false, ev = 0, curve?: string | null): string {
   const evNorm = Number.isFinite(ev) ? Math.round(ev * 10) / 10 : 0;
-  const extra = (look ? `&l=${encodeURIComponent(look)}` : "") + (sdr ? "&sdr=1" : "") + (evNorm ? `&ev=${evNorm}` : "");
+  const extra = (look ? `&l=${encodeURIComponent(look)}` : "") + (sdr ? "&sdr=1" : "") + (evNorm ? `&ev=${evNorm}` : "") + (curve ? `&c=${curve}` : "");
   return `${convertFileSrc(kind, "sift")}?p=${encodeURIComponent(path)}&v=${version}&e=${edge}${extra}`;
 }
 
@@ -352,6 +355,8 @@ export const api = {
   syncXmpTags: (paths: string[], tags: string[]) => invoke<"embedded" | "sidecar" | "none">("sync_xmp_tags", { paths, tags }),
   /** Writes RAW exposure compensation (`crs:Exposure2012`) to `.xmp` sidecars (never modifies RAW files). */
   syncXmpExposure: (paths: string[], ev: number) => invoke<"embedded" | "sidecar" | "none">("sync_xmp_exposure", { paths, ev }),
+  /** Writes a tone curve (`crs:ToneCurvePV2012`; null clears it) to `.xmp` sidecars (never modifies RAW files). */
+  syncXmpCurve: (paths: string[], curve: string | null) => invoke<"embedded" | "sidecar" | "none">("sync_xmp_curve", { paths, curve }),
   /** Deletes shots, each given as its files: into the trash, or with `forGood` at once. `failed` are the shots,
    * by their place in the list, that are still there, and `reason` is why the first of them is. */
   deletePhotos: (shots: string[][], forGood: boolean) => invoke<{ failed: number[]; reason: string | null }>("delete_photos", { shots, forGood }),
@@ -369,15 +374,16 @@ export const api = {
     turns: Record<string, number>,
     output: Output,
     exposures: Record<string, number> = {},
-  ) => invoke<CopyReport>("export_files", { shots, dest, plan: { kind, rename, looks, exposures, crops, folders, turns, output } }),
+    curves: Record<string, string> = {},
+  ) => invoke<CopyReport>("export_files", { shots, dest, plan: { kind, rename, looks, exposures, curves, crops, folders, turns, output } }),
   listLooks: () => invoke<LookInfo[]>("list_looks"),
   importLooks: (sources: string[]) => invoke<LookInfo[]>("import_looks", { sources }),
   removeLook: (id: string) => invoke<LookInfo[]>("remove_look", { id }),
   /** Saves the Picture Control a photo was shot with to the look library; resolves to its id. */
   saveCameraLook: (path: string) => invoke<string>("save_camera_look", { path }),
-  /** `crop` is a rectangle of the upright photo; `ev` is exposure compensation in EV. */
-  histogram: (path: string, look: string | null, edge: number, crop: [number, number, number, number] | null, ev = 0) =>
-    invoke<Histogram>("histogram", { path, look, edge, crop, ev }),
+  /** `crop` is a rectangle of the upright photo; `ev` is exposure compensation in EV, `curve` a tone curve. */
+  histogram: (path: string, look: string | null, edge: number, crop: [number, number, number, number] | null, ev = 0, curve: string | null = null) =>
+    invoke<Histogram>("histogram", { path, look, edge, crop, ev, curve }),
   /** True sensor-level RAW highlight clipping & headroom diagnostics (decoded on demand). */
   rawClipStats: (path: string) => invoke<RawClipStats>("raw_clip_stats", { path }),
   exportNames: (shots: string[][], rename: Rename) => invoke<string[]>("export_names", { shots, rename }),
@@ -397,16 +403,17 @@ export const api = {
     turns: Record<string, number>,
     output: Output,
     exposures: Record<string, number> = {},
-  ) => invoke<CopyReport>("export_framed", { request: { files, dest, options, max_edge: maxEdge, rename, looks, exposures, sources, crops, folders, turns, output } }),
-  /** A small JPEG of a photo as it will be exported: rendered with look/EV, turned, cropped, watermarked and framed. */
-  previewExport: (path: string, options: FrameOptions | null, output: Output, turn: number, crop: CropBox | null, look: string | null = null, ev = 0) =>
-    invoke<ArrayBuffer>("preview_export", { path, options, output, turn, crop, look, ev }),
+    curves: Record<string, string> = {},
+  ) => invoke<CopyReport>("export_framed", { request: { files, dest, options, max_edge: maxEdge, rename, looks, exposures, curves, sources, crops, folders, turns, output } }),
+  /** A small JPEG of a photo as it will be exported: rendered with look/EV/curve, turned, cropped, watermarked and framed. */
+  previewExport: (path: string, options: FrameOptions | null, output: Output, turn: number, crop: CropBox | null, look: string | null = null, ev = 0, curve: string | null = null) =>
+    invoke<ArrayBuffer>("preview_export", { path, options, output, turn, crop, look, ev, curve }),
   /** Opens files in another program (an `.app` on macOS, an `.exe` on Windows). */
   openWith: (paths: string[], program: string) => invoke<void>("open_with", { paths, program }),
   /** Starts dragging files out of the window while the mouse button is down (macOS, Windows). */
   dragOut: (paths: string[], icon: string, turn: number) => invoke<void>("drag_out", { paths, icon, turn }),
   /** Puts a photo's picture on the clipboard, turned by `turn` quarter turns (desktop). */
-  copyImage: (path: string, turn: number, look: string | null = null, ev = 0) => invoke<void>("copy_image", { path, turn, look, ev }),
+  copyImage: (path: string, turn: number, look: string | null = null, ev = 0, curve: string | null = null) => invoke<void>("copy_image", { path, turn, look, ev, curve }),
   /** Files the system asked Sift to open (Open With, a double click, the command line) since the last call. */
   takeOpened: () => invoke<string[]>("take_opened"),
   /** The folder to open for a path, and the photo in it to show when the path is a photo. Fails with a toast code. */

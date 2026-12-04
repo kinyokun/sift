@@ -26,6 +26,7 @@
 //!
 //! macOS and 64-bit Windows are supported.
 
+use crate::curve::{Curve, NIKON_RECORD};
 use crate::{Error, Result};
 use image::RgbImage;
 use std::path::{Path, PathBuf};
@@ -89,6 +90,10 @@ pub struct Recipe {
     pub recorded: Option<Vec<u8>>,
     /// Relative linear RAW exposure compensation in EV (`-5.0..=+5.0`, `0.0` = as shot).
     pub ev: f64,
+    /// A tone curve, developed as the Picture Control's custom curve (see
+    /// [`with_curve`]): of [`Recipe::recorded`], or of what the camera
+    /// recorded when there is none (Standard's for [`Base::Standard`]).
+    pub curve: Option<Curve>,
 }
 
 /// What [`Engine::render`] produced.
@@ -102,7 +107,7 @@ pub struct Rendered {
 impl Recipe {
     /// A Picture Control with every slider as the camera recorded it.
     pub fn base(base: Base) -> Recipe {
-        Recipe { base, classic: [f64::NAN; 4], detail: [f64::NAN; 3], flexible: [0.0; FLEXIBLE_VALUES], recorded: None, ev: 0.0 }
+        Recipe { base, classic: [f64::NAN; 4], detail: [f64::NAN; 3], flexible: [0.0; FLEXIBLE_VALUES], recorded: None, ev: 0.0, curve: None }
     }
 
     /// `<base>\t<values>` of a render request. Includes the trailing EV value when `with_ev` is set.
@@ -451,6 +456,85 @@ pub fn record_look(nef: &mut [u8], np3: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// The NP3 file `np3` with `curve` as its custom tone curve, so that
+/// [`record_look`] has the SDK develop it. A curve already in the look comes
+/// first and `curve` after it, as one curve. With `standard`, or when the
+/// look is Auto (whose curve the camera picks for each picture), the look
+/// becomes Standard with its usual sliders.
+///
+/// Like Picture Control Utility, the SDK only develops a custom curve when
+/// the sliders the curve stands in for are marked as not set: contrast and
+/// brightness of a classic Picture Control, and contrast, highlights,
+/// shadows, white and black level of Flexible Color. Their values are lost
+/// with the curve.
+pub fn with_curve(np3: &[u8], curve: &Curve, standard: bool) -> Result<Vec<u8>> {
+    let bad = |what: &str| Error::Decode(format!("cannot add a tone curve: {what}"));
+    if np3.len() < 12 || !np3.starts_with(b"NCP") {
+        return Err(bad("not an NP3 file"));
+    }
+    let mut records: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut pos = 4;
+    while pos + 8 <= np3.len() {
+        let word = |o: usize| u32::from_be_bytes(np3[o..o + 4].try_into().unwrap());
+        let (tag, len) = (word(pos), word(pos + 4) as usize);
+        if tag == 0 || pos + 8 + len > np3.len() {
+            break;
+        }
+        records.push((tag, np3[pos + 8..pos + 8 + len].to_vec()));
+        pos += 8 + len;
+    }
+    fn set(records: &mut Vec<(u32, Vec<u8>)>, tag: u32, value: &[u8]) {
+        match records.iter_mut().find(|r| r.0 == tag) {
+            Some(r) => r.1 = value.to_vec(),
+            None => records.push((tag, value.to_vec())),
+        }
+    }
+    let base = records.iter().find(|r| r.0 == 0x300 && r.1.len() >= 2).map(|r| u16::from_be_bytes([r.1[0], r.1[1]])).ok_or_else(|| bad("no base Picture Control"))?;
+    let base = if standard || base == 0x02cf {
+        set(&mut records, 0x100, b"0310");
+        set(&mut records, 0x300, &[0, 1]);
+        for (tag, value) in [(0xa00, [0x80, 4]), (0xb00, [0x80, 4]), (0x600, [0x8c, 4]), (0x1600, [0x88, 4]), (0x700, [0x84, 4]), (0x1700, [0xff, 4]), (0x1800, [0xff, 4])] {
+            set(&mut records, tag, &value);
+        }
+        for tag in [0xf00, 0x1000, 0x1100, 0x1200, 0x1300] {
+            set(&mut records, tag, &[0xff, 1]);
+        }
+        0x0001
+    } else {
+        base
+    };
+    if base == 0x0020 {
+        for tag in [0x1900, 0x1a00, 0x1b00, 0x1c00, 0x1d00] {
+            set(&mut records, tag, &[1, 1]);
+        }
+    } else {
+        set(&mut records, 0x800, &[1, 4]);
+        set(&mut records, 0x900, &[1, 4]);
+    }
+    // The look's own curve, from its samples (what NX Studio also writes).
+    let own = records.iter().find(|r| r.0 == 2 && r.1.len() == NIKON_RECORD && r.1[8] >= 2).map(|r| {
+        let s: Vec<f64> = r.1[64..].chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]]) as f64 / 32767.0 * 255.0).collect();
+        move |x: f64| {
+            let p = (x / 255.0 * 256.0).clamp(0.0, 256.0);
+            let i = (p as usize).min(255);
+            s[i] + (s[i + 1] - s[i]) * (p - i as f64)
+        }
+    });
+    let curve = match own {
+        Some(first) => curve.after(first),
+        None => curve.clone(),
+    };
+    set(&mut records, 2, &curve.nikon_record());
+    let mut out = b"NCP\0".to_vec();
+    for (tag, value) in &records {
+        out.extend_from_slice(&tag.to_be_bytes());
+        out.extend_from_slice(&(value.len() as u32).to_be_bytes());
+        out.extend_from_slice(value);
+    }
+    out.extend_from_slice(&[0; 4]);
+    Ok(out)
+}
+
 /// The helper program, relative to the root (see [`Engine::bundled`]). The
 /// SDK looks for its own files around the program that loads it, so on macOS
 /// it sits where a bundle's executables do.
@@ -654,10 +738,7 @@ mod client {
                 return Err(Failure::Refused("this Nikon helper version does not support RAW EV".into()));
             }
             let path = nef.to_str().ok_or_else(|| Failure::Refused("file name is not valid UTF-8".into()))?;
-            let key = match &recipe.recorded {
-                Some(np3) => self.send_recorded(pool, nef, np3).map_err(broken)?,
-                None => None,
-            };
+            let key = if recipe.recorded.is_some() || recipe.curve.is_some() { self.send_recorded(pool, nef, recipe).map_err(broken)? } else { None };
             self.photo = Some(nef.to_path_buf());
             let key = key.map_or("-".to_string(), |k| format!("{k:016x}"));
             self.out.write_all(format!("render\t{max_edge}\t{}\t{key}\t{path}\n", recipe.encode(self.supports_ev)).as_bytes()).map_err(broken)?;
@@ -683,15 +764,16 @@ mod client {
     }
 
     impl Helper {
-        /// Hands the helper a copy of `nef` with the look `np3` recorded in
-        /// it, unless it already has that copy. `None` when the file cannot
-        /// take the look (or be read): it is then developed from the
-        /// recipe's settings.
-        fn send_recorded(&mut self, pool: &Pool, nef: &Path, np3: &[u8]) -> std::io::Result<Option<u64>> {
+        /// Hands the helper a copy of `nef` with the recipe's look (and
+        /// curve) recorded in it, unless it already has that copy. `None`
+        /// when the file cannot take the look (or be read): it is then
+        /// developed from the recipe's settings.
+        fn send_recorded(&mut self, pool: &Pool, nef: &Path, recipe: &Recipe) -> std::io::Result<Option<u64>> {
             use std::hash::{Hash, Hasher};
             let stamp = std::fs::metadata(nef).ok().map(|m| (m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH)));
+            let standard = recipe.recorded.is_none() && recipe.base == Base::Standard;
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            (nef, stamp, np3).hash(&mut hasher);
+            (nef, stamp, &recipe.recorded, &recipe.curve, standard).hash(&mut hasher);
             let key = hasher.finish();
             if self.sent == Some(key) {
                 return Ok(Some(key));
@@ -708,8 +790,14 @@ mod client {
                     }
                 }
             };
+            let look = match (&recipe.recorded, &recipe.curve) {
+                (Some(np3), None) => Ok(np3.clone()),
+                (Some(np3), Some(curve)) => with_curve(np3, curve, false),
+                (None, Some(curve)) => recorded_look(&source.bytes).and_then(|np3| with_curve(&np3, curve, standard)),
+                (None, None) => return Ok(None),
+            };
             let mut copy = source.bytes.clone();
-            if record_look(&mut copy, np3).is_err() {
+            if look.and_then(|np3| record_look(&mut copy, &np3)).is_err() {
                 return Ok(None);
             }
             self.out.write_all(format!("source\t{key:016x}\t{}\n", copy.len()).as_bytes())?;
@@ -839,6 +927,42 @@ mod tests {
         record_look(&mut plain, &[b"NCP\0".to_vec(), rec(0x300, &[0, 0xc3]), vec![0; 4]].concat()).unwrap();
         assert!(crate::look::parse_np3(&recorded_look(&plain).unwrap()).unwrap().curve.is_none());
         assert!(recorded_look(b"II*\0 not a NEF").is_err() && recorded_look(&[0xff, 0xd8, 0xff, 0xd9]).is_err());
+    }
+
+    #[test]
+    fn a_curve_goes_into_the_look_and_frees_the_sliders_it_stands_in_for() {
+        let records = |np3: &[u8]| -> std::collections::HashMap<u32, Vec<u8>> {
+            let (mut out, mut pos) = (std::collections::HashMap::new(), 4);
+            while pos + 8 <= np3.len() {
+                let word = |o: usize| u32::from_be_bytes(np3[o..o + 4].try_into().unwrap());
+                let (tag, len) = (word(pos), word(pos + 4) as usize);
+                if tag == 0 {
+                    break;
+                }
+                out.insert(tag, np3[pos + 8..pos + 8 + len].to_vec());
+                pos += 8 + len;
+            }
+            out
+        };
+        let s = Curve::new([[0, 0], [64, 30], [192, 225], [255, 255]]).unwrap();
+        // The Auto shot of the skeleton becomes Standard, contrast and brightness not set.
+        let shot = recorded_look(&nef(true)).unwrap();
+        let curved = with_curve(&shot, &s, false).unwrap();
+        let r = records(&curved);
+        assert_eq!((&r[&0x300][..], &r[&0x800][..], &r[&0x900][..], &r[&0x600][..]), (&[0, 1][..], &[1, 4][..], &[1, 4][..], &[0x8c, 4][..]));
+        assert_eq!(r[&2], s.nikon_record());
+        let mut file = nef(true);
+        record_look(&mut file, &curved).unwrap();
+        assert!(file[44 + 10 + 50 + 28..].starts_with(b"STANDARD\0"));
+        assert_eq!(&file[file.len() - NIKON_RECORD..], &s.nikon_record()[..]);
+
+        // Flexible Color keeps its base and gives up its tone sliders; a curve it had comes first.
+        let np3 = [b"NCP\0".to_vec(), rec(0x300, &[0, 0x20]), rec(0x1900, &[0x90, 1]), rec(0x1e00, &[0xb8, 1]), rec(2, &Curve::new([[0, 40], [255, 255]]).unwrap().nikon_record()), vec![0; 4]].concat();
+        let r = records(&with_curve(&np3, &Curve::identity(), false).unwrap());
+        assert_eq!((&r[&0x300][..], &r[&0x1900][..], &r[&0x1e00][..]), (&[0, 0x20][..], &[1, 1][..], &[0xb8, 1][..]));
+        let combined = &r[&2];
+        assert_eq!((combined[8], combined[9], combined[10]), (20, 0, 40), "the look's lift stays");
+        assert!(with_curve(b"not a look", &s, false).is_err());
     }
 
     #[test]

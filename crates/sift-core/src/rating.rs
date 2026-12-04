@@ -190,6 +190,7 @@ enum XmpOp<'a> {
     Flag(i8),
     Subjects(&'a [String]),
     Exposure(f32),
+    Curve(Option<&'a crate::curve::Curve>),
 }
 
 impl XmpOp<'_> {
@@ -199,6 +200,7 @@ impl XmpOp<'_> {
             XmpOp::Flag(f) => xmp::set_label(old, xmp::flag_to_label(f)),
             XmpOp::Subjects(s) => xmp::set_subjects(old, s),
             XmpOp::Exposure(ev) => xmp::set_exposure(old, ev),
+            XmpOp::Curve(c) => xmp::set_curve(old, c),
         }
     }
 
@@ -208,6 +210,7 @@ impl XmpOp<'_> {
             XmpOp::Flag(f) => xmp::flag_to_label(f).is_none(),
             XmpOp::Subjects(s) => s.iter().all(|t| t.trim().is_empty()),
             XmpOp::Exposure(ev) => !ev.is_finite() || (ev * 10.0).round() == 0.0,
+            XmpOp::Curve(c) => c.is_none_or(|c| c.is_identity()),
         }
     }
 
@@ -221,9 +224,9 @@ impl XmpOp<'_> {
             XmpOp::Rating(r) => xmp::minimal_packet_with(r, None, &[]),
             XmpOp::Flag(f) => xmp::minimal_packet_with(0, xmp::flag_to_label(f), &[]),
             XmpOp::Subjects(s) => xmp::minimal_packet_with(0, None, s),
-            XmpOp::Exposure(ev) => {
+            XmpOp::Exposure(_) | XmpOp::Curve(_) => {
                 let base = xmp::minimal_packet_with(0, None, &[]);
-                match xmp::set_exposure(&base, ev) {
+                match self.patch(&base) {
                     Some(Patch::Same(v) | Patch::Resized(v)) => v,
                     None => base,
                 }
@@ -365,6 +368,11 @@ pub fn write_subjects(path: &Path, subjects: &[String]) -> Result<Stored> {
 /// Writes Adobe Camera Raw `crs:Exposure2012` to the `.xmp` sidecar (never modifying RAW files).
 pub fn write_exposure(path: &Path, ev: f32) -> Result<Stored> {
     run_with_mtime(path, || write_op_inner(path, XmpOp::Exposure(ev)))
+}
+
+/// Writes Adobe Camera Raw `crs:ToneCurvePV2012` (none clears it) to the `.xmp` sidecar (never modifying RAW files).
+pub fn write_curve(path: &Path, curve: Option<&crate::curve::Curve>) -> Result<Stored> {
+    run_with_mtime(path, || write_op_inner(path, XmpOp::Curve(curve)))
 }
 
 fn write_op_inner(path: &Path, op: XmpOp<'_>) -> Result<Stored> {

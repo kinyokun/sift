@@ -29,7 +29,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = ".sift.json";
 /// What a session keeps per file name, besides tags.
-const PLAIN: [&str; 5] = ["flags", "looks", "crops", "turns", "exposures"];
+const PLAIN: [&str; 6] = ["flags", "looks", "crops", "turns", "exposures", "curves"];
 /// The custom order, kept as one value (a list of file names) under the name `""`.
 const ORDER: &str = "order";
 

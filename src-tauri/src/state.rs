@@ -8,6 +8,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::UNIX_EPOCH;
 
 pub type LookBaseEntry = ((PathBuf, u32), Arc<image::RgbImage>);
+/// A RAW file decoded into linear data, with the modification time it had.
+pub type LinearEntry = (PathBuf, Option<std::time::SystemTime>, Arc<sift_core::develop::Linear>);
 
 /// Byte budget for the in-memory hot cache serving `sift://` requests (96 MiB).
 pub const MEM_CACHE_BYTES: usize = 96 * 1024 * 1024;
@@ -306,6 +308,10 @@ pub struct AppState {
     pub look_base: Mutex<VecDeque<LookBaseEntry>>,
     /// Nikon's own NEF renderer, when the user has installed the SDK.
     pub nikon: RwLock<Option<Arc<sift_core::nikon::Engine>>>,
+    /// The RAW file last developed again for its exposure or tone curve, kept
+    /// linear and whole (a few hundred MB at most): the next change to the
+    /// same photo needs no decoding.
+    pub linear: Mutex<Option<LinearEntry>>,
     /// The results files of the folders beside their photos, as last read or written.
     pub shared: crate::results::Shared,
 }
@@ -334,6 +340,7 @@ impl AppState {
             looks: Mutex::new(HashMap::new()),
             look_base: Mutex::new(VecDeque::with_capacity(4)),
             nikon: RwLock::new(None),
+            linear: Mutex::new(None),
             shared: Default::default(),
         }
     }
@@ -457,6 +464,22 @@ impl AppState {
         }
         looks.insert(id.to_string(), look.clone());
         Ok(look)
+    }
+
+    /// `path` decoded into linear data, kept for the next request. Requests
+    /// for it wait while it is decoded, so it is decoded once.
+    pub fn linear(&self, path: &Path) -> sift_core::Result<Arc<sift_core::develop::Linear>> {
+        let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let mut slot = self.linear.lock().unwrap();
+        if let Some((p, m, hit)) = slot.as_ref() {
+            if p == path && *m == modified {
+                return Ok(hit.clone());
+            }
+        }
+        *slot = None;
+        let decoded = Arc::new(sift_core::develop::Linear::decode(path)?);
+        *slot = Some((path.to_path_buf(), modified, decoded.clone()));
+        Ok(decoded)
     }
 
     /// Cached base RGB image for look rendering at `edge` (capacity 3).

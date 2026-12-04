@@ -6,7 +6,7 @@ import { importLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { actionFor, isTyping, keyOf, ratingOf, tagOf } from "../lib/shortcuts";
 import { useShallow } from "zustand/react/shallow";
-import { cropOf, exposureOf, flagOf, focalBandOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries, type Entry, type FlagFilter, type FocalBand, type SortBy, type TypeFilter } from "../lib/store";
+import { cropOf, curveOf, exposureOf, flagOf, focalBandOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries, type Entry, type FlagFilter, type FocalBand, type SortBy, type TypeFilter } from "../lib/store";
 import { turnRect } from "../lib/turn";
 import { ContextMenu, IconButton, Menu, Segmented, Stars, tipProps, type MenuItem } from "../ui/controls";
 import { Icon } from "../ui/Icon";
@@ -15,6 +15,7 @@ import { useWheelSize } from "../lib/wheelSize";
 import { chooseFolder, importPhotos, openFile } from "./Welcome";
 import { MAX_PANES } from "./Compare";
 import { BatchInspector, PhotoInspector } from "./Inspector";
+import { lookSource } from "./Pane";
 import { TagDot, TagMenu, tagsOn, type TagMenuHandle } from "./Tags";
 
 const GAP = 6;
@@ -307,6 +308,7 @@ export function Library() {
       flags: st.flags,
       looks: st.looks,
       exposures: st.exposures,
+      curves: st.curves,
       crops: st.crops,
       turns: st.turns,
       metas: st.metas,
@@ -1901,9 +1903,11 @@ export function Library() {
               histogram={(() => {
                 const look = lookOf(s.looks, inspectedSingle);
                 const ev = exposureOf(s.exposures, inspectedSingle);
+                const curve = curveOf(s.curves, inspectedSingle);
                 const raw = inspectedSingle.paths.find(isRawPath);
                 const nikon = !!s.info?.nikon_sdk && !!raw && isNefPath(raw);
-                if (nikon && (look || ev !== 0)) return { path: raw, look, edge: 2560, ev };
+                // As the viewer renders it (`fullUrlOf`).
+                if ((nikon && look) || (raw && ev !== 0) || curve) return { ...lookSource(inspectedSingle, { mobile: !!s.info?.mobile, nikon: !!s.info?.nikon_sdk }), look, ev: raw ? ev : 0, curve };
                 return { path: inspectedSingle.id, look, edge: 0, ev };
               })()}
               rating={s.ratings[inspectedSingle.id] || 0}

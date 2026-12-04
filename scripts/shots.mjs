@@ -1333,6 +1333,49 @@ await session("burst-pick", desktop, async (page, shot) => {
   await page.waitForTimeout(200);
   console.log(`[burst-pick] one turn more on one frame: ${await page.locator(".stack-strip-frames button.quarter").count()} frames a quarter turned (want ${count - 1})`);
 });
+// Tone curves (run on a folder with a NEF, other RAW files and a JPEG; NEF by the SDK when the bridge has it):
+// a point dragged shows at once on a quick copy, the render follows, and the curve is kept.
+await session("curve", desktop, async (page, shot) => {
+  await openLibrary(page);
+  const cells = await page.locator(".cell").count();
+  for (let i = 0; i < cells; i++) {
+    await page.locator(".cell").nth(i).dblclick();
+    await page.locator(".tier.full.ready").first().waitFor({ timeout: 30000 });
+    const name = await page.evaluate(() => document.querySelector(".viewer .tier.full.ready")?.getAttribute("src")?.match(/p=([^&]+)/)?.[1]);
+    const file = decodeURIComponent(name ?? "").split("/").pop();
+    await page.locator('.dock [aria-label="曲线"]').click();
+    const editor = page.locator(".curve-editor");
+    await editor.waitFor();
+    const box = await editor.boundingBox();
+    // The editor's square sits 6 of 267 units in from each side.
+    const at = (x, y) => [box.x + ((x + 6) / 267) * box.width, box.y + ((255 + 6 - y) / 267) * box.height];
+    const [sx, sy] = at(64, 64);
+    await page.mouse.move(sx, sy);
+    await page.mouse.down();
+    const started = Date.now();
+    const [tx, ty] = at(64, 30);
+    await page.mouse.move(tx, ty, { steps: 6 });
+    await page.locator("canvas.tier.full.ready").waitFor({ timeout: 10000 }).catch(() => {});
+    const preview = (await page.locator("canvas.tier.full.ready").count()) ? `${Date.now() - started} ms` : "none";
+    await shot(`${i}-dragging`);
+    await page.mouse.up();
+    const committed = Date.now();
+    await page.waitForFunction(() => [...document.querySelectorAll("img.tier.full.ready")].some((img) => /[?&]c=/.test(img.getAttribute("src") ?? "")), null, { timeout: 60000 }).catch(() => {});
+    const rendered = await page.evaluate(() => [...document.querySelectorAll("img.tier.full.ready")].map((img) => img.getAttribute("src")).find((s) => /[?&]c=/.test(s ?? "")));
+    console.log(`[curve] ${file}: preview ${preview}, render ${rendered ? `${Date.now() - committed} ms` : "none"} (${decodeURIComponent(rendered ?? "").replace(/^.*\/img\//, "").replace(/p=[^&]*&/, "")}), canvas left ${await page.locator("canvas.tier").count()}, pill "${await page.locator(".status-pill").textContent().catch(() => "")}"`);
+    await shot(`${i}-rendered`);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await page.locator(".viewer").waitFor({ state: "detached" });
+  }
+  // Kept with the folder's progress, and on the next visit shown from the start.
+  await page.reload();
+  await page.locator(".cell img").first().waitFor({ timeout: 20000 });
+  await page.locator(".cell").first().dblclick();
+  await page.waitForFunction(() => [...document.querySelectorAll("img.tier.full.ready")].some((img) => /[?&]c=/.test(img.getAttribute("src") ?? "")), null, { timeout: 60000 }).catch(() => {});
+  console.log(`[curve] after a reload: curve button on ${await page.locator('.dock [aria-label="曲线"].on').count()} (want 1), pill "${await page.locator(".status-pill").textContent().catch(() => "")}"`);
+  await shot("reloaded");
+});
 await session("compare-phone", phone, async (page, shot) => {
   await openLibrary(page);
   await page.locator(".cell").nth(2).tap();

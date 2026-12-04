@@ -67,6 +67,7 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
         "sync_xmp_flag" => json(&commands::write_xmp_flag(state, &arg::<Vec<String>>(args, "paths")?, arg(args, "flag")?)?),
         "sync_xmp_tags" => json(&commands::write_xmp_tags(state, &arg::<Vec<String>>(args, "paths")?, &arg::<Vec<String>>(args, "tags")?)?),
         "sync_xmp_exposure" => json(&commands::write_xmp_exposure(state, &arg::<Vec<String>>(args, "paths")?, arg(args, "ev")?)?),
+        "sync_xmp_curve" => json(&commands::write_xmp_curve(state, &arg::<Vec<String>>(args, "paths")?, arg::<Option<String>>(args, "curve")?.as_deref())?),
         "delete_photos" => json(&commands::delete_shots(state, &arg::<Vec<Vec<String>>>(args, "shots")?, arg(args, "forGood")?)?),
         "locate_eyes" => json(&commands::eyes_of(state, arg(args, "path")?, &arg::<Vec<sift_core::af::AfBox>>(args, "af")?)?),
         "load_session" => ok(commands::session_of(state, &arg::<String>(args, "folder")?)),
@@ -80,8 +81,8 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
             let options = arg::<Option<sift_core::frame::FrameOptions>>(args, "options")?;
             let crop = arg::<Option<commands::Crop>>(args, "crop")?;
             let look = arg::<Option<String>>(args, "look")?;
-            let ev = arg::<Option<f32>>(args, "ev")?.unwrap_or(0.0);
-            let jpeg = commands::export_preview(state, &arg::<String>(args, "path")?, options.as_ref(), &arg(args, "output")?, arg(args, "turn")?, crop.as_ref(), look.as_deref(), ev)?;
+            let tone = protocol::Tone::new(arg::<Option<f32>>(args, "ev")?.unwrap_or(0.0), arg::<Option<String>>(args, "curve")?.as_deref());
+            let jpeg = commands::export_preview(state, &arg::<String>(args, "path")?, options.as_ref(), &arg(args, "output")?, arg(args, "turn")?, crop.as_ref(), look.as_deref(), &tone)?;
             Ok(([(header::CONTENT_TYPE, "image/jpeg")], jpeg).into_response())
         }
         "set_watermark" => {
@@ -105,7 +106,7 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
             arg::<Option<String>>(args, "look")?.as_deref(),
             arg(args, "edge")?,
             arg(args, "crop")?,
-            arg::<Option<f32>>(args, "ev")?.unwrap_or(0.0),
+            &protocol::Tone::new(arg::<Option<f32>>(args, "ev")?.unwrap_or(0.0), arg::<Option<String>>(args, "curve")?.as_deref()),
         )?),
         "raw_clip_stats" => json(&commands::raw_clip_of(state, &arg::<String>(args, "path")?)?),
         "import_looks" => {

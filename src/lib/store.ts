@@ -22,6 +22,7 @@ import {
   type UpdateOffer,
   type UpdateProgress,
 } from "./api";
+import { encodeCurve, isLinear, parseCurve } from "./curve";
 import { DEFAULT_KEYS, OLD_DEFAULT_KEYS, resolveKeys, type Action } from "./shortcuts";
 import { quarter, turnRect } from "./turn";
 
@@ -382,6 +383,8 @@ type State = {
   looks: Record<string, string>;
   /** File name -> saved RAW exposure compensation in EV (-5..+5); saved with the folder's progress and used on export. */
   exposures: Record<string, number>;
+  /** File name -> saved tone curve (`x,y,x,y,…`, see `curve.ts`); saved with the folder's progress and used on export. */
+  curves: Record<string, string>;
   /** File name -> confirmed crop; saved with the folder's progress and used on export. */
   crops: Record<string, CropBox>;
   /** File name -> quarter turns clockwise the photo was given (absent: as the camera says); saved with the
@@ -501,6 +504,8 @@ type State = {
   setLook: (ids: string[], look: string | null) => void;
   /** Saves RAW exposure compensation in EV (-5..+5) for photos; `0` resets to as shot. */
   setExposure: (ids: string[], ev: number) => void;
+  /** Saves a tone curve for photos; `null` (or the straight line) takes it off. */
+  setCurve: (ids: string[], curve: string | null) => void;
   setLibrary: (library: LookInfo[]) => void;
   /** Confirms a crop for photos; `null` restores the full frame. */
   setCrop: (ids: string[], crop: CropBox | null) => void;
@@ -568,6 +573,15 @@ export function exposureOf(exposures: Record<string, number>, item: Item): numbe
     if (typeof ev === "number" && Number.isFinite(ev) && Math.abs(ev) >= 0.05) return Math.round(ev * 10) / 10;
   }
   return 0;
+}
+
+/** The saved tone curve of a shot (`x,y,x,y,…`), or null. */
+export function curveOf(curves: Record<string, string>, item: Item): string | null {
+  for (const p of item.paths) {
+    const c = curves[shotKey(item.dir, p)];
+    if (c) return c;
+  }
+  return null;
 }
 
 /** The flag of a shot: any of its files may carry it. */
@@ -868,6 +882,7 @@ export const useStore = create<State>((set, get) => {
       flags: patched(s.flags, changes.flags, sent.flags),
       looks: patched(s.looks, changes.looks, sent.looks),
       exposures: patched(s.exposures, changes.exposures, sent.exposures),
+      curves: patched(s.curves, changes.curves, sent.curves),
       crops: patched(s.crops, changes.crops, sent.crops),
       turns: patched(s.turns, changes.turns, sent.turns),
       tagged: patched(s.tagged, changes.tagged, sent.tagged),
@@ -925,9 +940,9 @@ export const useStore = create<State>((set, get) => {
 
   const saveNow = () => {
     clearTimeout(saveTimer);
-    const { folder, flags, looks, exposures, crops, turns, viewer, filter, starFilter, hdrOnly, loading, subfolder, tags, tagged, tagFilter, order } = get();
+    const { folder, flags, looks, exposures, curves, crops, turns, viewer, filter, starFilter, hdrOnly, loading, subfolder, tags, tagged, tagFilter, order } = get();
     if (!folder || loading) return;
-    const session: Session = { flags, looks, exposures, crops, turns, cursor: position(), viewer: !!viewer, filter, starFilter, hdrOnly, subfolder, tags, tagged, tagFilter, order };
+    const session: Session = { flags, looks, exposures, curves, crops, turns, cursor: position(), viewer: !!viewer, filter, starFilter, hdrOnly, subfolder, tags, tagged, tagFilter, order };
     api
       .saveSession(folder, session, resultDirs(get().items))
       .then((changes) => changes && takeResults(folder, session, changes))
@@ -1314,6 +1329,7 @@ export const useStore = create<State>((set, get) => {
       flags: rekey(s.flags, keys),
       looks: rekey(s.looks, keys),
       exposures: rekey(s.exposures, keys),
+      curves: rekey(s.curves, keys),
       crops: rekey(s.crops, keys),
       turns: rekey(s.turns, keys),
       tagged: rekey(s.tagged, keys),
@@ -1389,6 +1405,7 @@ export const useStore = create<State>((set, get) => {
     rawClip: {},
     looks: {},
     exposures: {},
+    curves: {},
     crops: {},
     turns: {},
     library: [],
@@ -1499,6 +1516,7 @@ export const useStore = create<State>((set, get) => {
         flags: {},
         looks: {},
         exposures: {},
+        curves: {},
         crops: {},
         turns: {},
         tags: [],
@@ -1544,6 +1562,7 @@ export const useStore = create<State>((set, get) => {
             flags: patched(saved?.flags ?? {}, changes.flags),
             looks: patched(saved?.looks ?? {}, changes.looks),
             exposures: patched(saved?.exposures ?? {}, changes.exposures),
+            curves: patched(saved?.curves ?? {}, changes.curves),
             crops: patched(saved?.crops ?? {}, changes.crops),
             turns: patched(saved?.turns ?? {}, changes.turns),
             tagged: patched(saved?.tagged ?? {}, changes.tagged),
@@ -1568,6 +1587,7 @@ export const useStore = create<State>((set, get) => {
             flags: baseFlags,
             looks: saved?.looks ?? {},
             exposures: saved?.exposures ?? {},
+            curves: saved?.curves ?? {},
             crops: saved?.crops ?? {},
             turns: saved?.turns ?? {},
             tags,
@@ -1643,6 +1663,7 @@ export const useStore = create<State>((set, get) => {
         focals: {},
         rawClip: {},
         exposures: {},
+        curves: {},
         cameraFilter: null,
         lensFilter: null,
         focalFilter: null,
@@ -2039,6 +2060,26 @@ export const useStore = create<State>((set, get) => {
       save();
       if (settings.xmpSync && rawPaths.length) {
         void api.syncXmpExposure(rawPaths, clamped).catch(() => {});
+      }
+    },
+    setCurve: (ids, curve) => {
+      const { itemById, curves, settings } = get();
+      const points = parseCurve(curve);
+      const value = points && !isLinear(points) ? encodeCurve(points) : null;
+      const next = { ...curves };
+      const rawPaths: string[] = [];
+      for (const id of ids) {
+        const item = itemById.get(id);
+        for (const p of item?.paths ?? []) {
+          if (value) next[shotKey(item!.dir, p)] = value;
+          else delete next[shotKey(item!.dir, p)];
+          if (isRawPath(p)) rawPaths.push(p);
+        }
+      }
+      set({ curves: next });
+      save();
+      if (settings.xmpSync && rawPaths.length) {
+        void api.syncXmpCurve(rawPaths, value).catch(() => {});
       }
     },
     setLibrary: (library) => set({ library }),

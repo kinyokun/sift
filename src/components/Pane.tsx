@@ -1,5 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { NO_LOOK, imageUrl, isHeifPath, isNefPath, isRawPath, isWebPicture, type CropBox, type Item, type Meta } from "../lib/api";
+import { CurvePreview } from "./CurvePreview";
 import { tiltOf } from "../lib/level";
 import type { WheelMode } from "../lib/store";
 import { ZOOM_PAST, ZOOM_REST_MS } from "../lib/wheelSize";
@@ -53,10 +54,14 @@ type Props = {
   showLevel?: boolean;
   /** Mark blown highlights and crushed shadows on the photo. */
   clip?: boolean;
-  /** Committed linear RAW exposure compensation in EV (-5..+5) developed by Nikon SDK. */
+  /** Committed exposure compensation in EV (-5..+5) a RAW file is developed with (by Nikon's SDK for a NEF). */
   rawEv?: number;
-  /** Live desired exposure compensation in EV (including active slider drag or non-Nikon preview). */
+  /** Live desired exposure compensation in EV (including active slider drag, or the preview of a photo without RAW). */
   ev?: number;
+  /** Committed tone curve (`x,y,x,y,…`), rendered by the app (by Nikon's SDK for a NEF). */
+  curve?: string | null;
+  /** The curve being drawn, shown at once on a quick copy of the picture until the render has it; undefined while none is. */
+  draftCurve?: string | null;
   guides: number;
   flip: number;
   crop: Crop | null;
@@ -73,7 +78,7 @@ type Props = {
   onShown?: (id: string) => void;
 };
 
-export type PaneStatus = "developing" | "original" | "look" | "ev" | "failed" | null;
+export type PaneStatus = "developing" | "original" | "look" | "ev" | "curve" | "failed" | null;
 
 /** The file and size a look is rendered from. Looks start from the RAW when
  * there is one, so they are not stacked on the in-camera look. */
@@ -90,13 +95,14 @@ const TINY_PREVIEW_EDGE = 2048;
 export function fullUrlOf(
   item: Item,
   meta: Meta | null,
-  opts: { mobile: boolean; autoDevelop: boolean; hdr: boolean; nikon: boolean; look: string | null; rawEv?: number; zoomed?: boolean },
+  opts: { mobile: boolean; autoDevelop: boolean; hdr: boolean; nikon: boolean; look: string | null; rawEv?: number; curve?: string | null; zoomed?: boolean },
 ): string {
   const raw = item.paths.find(isRawPath);
   const source = lookSource(item, opts);
-  const rawEv = opts.rawEv && Math.abs(opts.rawEv) >= 0.05 ? Math.round(opts.rawEv * 10) / 10 : 0;
-  if (opts.nikon && raw && isNefPath(raw) && (opts.look || rawEv)) {
-    return imageUrl("look", source.path, item.mtime, source.edge, opts.look ?? undefined, false, rawEv);
+  // Exposure is developed from the RAW; a photo without one only previews it.
+  const rawEv = raw && opts.rawEv && Math.abs(opts.rawEv) >= 0.05 ? Math.round(opts.rawEv * 10) / 10 : 0;
+  if ((opts.nikon && raw && isNefPath(raw) && opts.look) || rawEv || opts.curve) {
+    return imageUrl("look", source.path, item.mtime, source.edge, opts.look ?? undefined, false, rawEv, opts.curve);
   }
   if (opts.look === NO_LOOK && raw) return imageUrl("orig", raw, item.mtime);
   if (opts.look && opts.look !== NO_LOOK) return imageUrl("look", source.path, item.mtime, source.edge, opts.look);
@@ -194,7 +200,7 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
   const [readyUrl, setReadyUrl] = useState<string | null>(null);
   // Last successfully loaded full URL for the current photo (along with the RAW EV baked into it),
   // kept visible while upgrading from an embedded preview (`full`) to full-sensor RAW (`dev`), look, or new EV.
-  const [settledFull, setSettledFull] = useState<{ id: string; url: string; ev: number } | null>(null);
+  const [settledFull, setSettledFull] = useState<{ id: string; url: string; ev: number; curve: string | null } | null>(null);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   // `view` and `fitMode` in here run ahead of the painted state during a
   // gesture, so a render must not write the older state values back.
@@ -208,16 +214,20 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
   /** Set while a new photo is given the zoom of the one before, which is not the user zooming. */
   const restoring = useRef(false);
 
-  const nikonRaw = props.nikon && item.paths.some(isNefPath);
-  const committedRawEv = nikonRaw && props.rawEv && Math.abs(props.rawEv) >= 0.05 ? Math.round(props.rawEv * 10) / 10 : 0;
-  const original = props.look === NO_LOOK && item.paths.some(isRawPath);
+  const hasRaw = item.paths.some(isRawPath);
+  const committedRawEv = hasRaw && props.rawEv && Math.abs(props.rawEv) >= 0.05 ? Math.round(props.rawEv * 10) / 10 : 0;
+  const committedCurve = props.curve || null;
+  const original = props.look === NO_LOOK && hasRaw;
   const styled = !!props.look && props.look !== NO_LOOK;
   const rawEvActive = committedRawEv !== 0;
+  const curveActive = !!committedCurve;
+  // Rendered by the app rather than shown from the file as it is.
+  const toned = original || styled || rawEvActive || curveActive;
   const wantDev = !!meta?.raw && meta.low_res && props.autoDevelop && (Math.max(meta.preview_width, meta.preview_height) <= TINY_PREVIEW_EDGE || zoomed);
-  const isInterimPreview = !!meta?.raw && meta.low_res && props.autoDevelop && !wantDev && !original && !styled && !rawEvActive;
-  const develop = original || styled || rawEvActive || wantDev;
+  const isInterimPreview = !!meta?.raw && meta.low_res && props.autoDevelop && !wantDev && !toned;
+  const develop = toned || wantDev;
   const screenUrl = screenUrlOf(item, props.hdr);
-  const fullUrl = fullUrlOf(item, meta, { ...props, rawEv: committedRawEv, zoomed });
+  const fullUrl = fullUrlOf(item, meta, { ...props, rawEv: committedRawEv, curve: committedCurve, zoomed });
   live.current.fullUrl = fullUrl;
   // A picture shown from the file itself from the start has nothing larger to come.
   const fullSame = fullUrl === screenUrl;
@@ -225,9 +235,15 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
   const prevFullUrl = settledFull?.id === item.id && settledFull.url !== fullUrl ? settledFull.url : null;
   // The clipping warning is taken from what is on screen; a look or RAW EV still
   // rendering is not asked for a second time.
-  const clipEv = nikonRaw ? committedRawEv : props.ev && Math.abs(props.ev) >= 0.05 ? Math.round(props.ev * 10) / 10 : 0;
-  const clipFrom = original || styled || rawEvActive ? { ...lookSource(item, props), look: props.look ?? undefined } : { path: item.id, edge: 0, look: undefined };
-  const clipUrl = props.clip && wantFull && (fullReady || !(original || styled || rawEvActive)) ? imageUrl("clip", clipFrom.path, item.mtime, clipFrom.edge, clipFrom.look, false, clipEv) : null;
+  const clipEv = hasRaw ? committedRawEv : props.ev && Math.abs(props.ev) >= 0.05 ? Math.round(props.ev * 10) / 10 : 0;
+  const clipFrom = toned ? { ...lookSource(item, props), look: props.look ?? undefined } : { path: item.id, edge: 0, look: undefined };
+  const clipUrl = props.clip && wantFull && (fullReady || !toned) ? imageUrl("clip", clipFrom.path, item.mtime, clipFrom.edge, clipFrom.look, false, clipEv, committedCurve) : null;
+  // A curve not yet in the picture on screen is put on a quick copy of the picture without one, in the
+  // webview, until the render arrives: while it is drawn, and on a photo that has one until then.
+  const desiredCurve = props.draftCurve !== undefined ? props.draftCurve : committedCurve;
+  const paintedCurve = fullReady ? committedCurve : prevFullUrl && settledFull ? settledFull.curve : null;
+  const previewBase = !props.look && !committedRawEv ? screenUrl : imageUrl("look", lookSource(item, props).path, item.mtime, lookSource(item, props).edge || SCREEN_EDGE, props.look ?? undefined, false, committedRawEv);
+  const curvePreview = wantFull && desiredCurve !== paintedCurve;
 
   useLayoutEffect(() => {
     const el = box.current;
@@ -343,17 +359,17 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
     // For HEIC / HDR HEIC, the 2048px `screen` rendition is already crisp when fitted;
     // defer full-res decoding (and full-res HDR gain-map generation) until zoomed, cropped,
     // look-styled, or clipping-checked so flipping through Apple Photos stays stutter-free.
-    const heavy = !props.look && !committedRawEv && !props.clip && !props.crop && (isHeifPath(item.id) || (props.hdr && !!meta?.hdr));
+    const heavy = !props.look && !committedRawEv && !committedCurve && !props.clip && !props.crop && (isHeifPath(item.id) || (props.hdr && !!meta?.hdr));
     if (!heavy || held.current || !live.current.fitMode) {
       const timer = setTimeout(() => setFullOf(item.id), FULL_RES_DELAY_MS);
       return () => clearTimeout(timer);
     }
   }, [item.id, meta]);
 
-  // Trigger full-resolution load immediately when look, RAW EV, clipping, or crop becomes active.
+  // Trigger full-resolution load immediately when look, RAW EV, a curve, clipping, or crop becomes active.
   useEffect(() => {
-    if ((props.look || committedRawEv || props.clip || props.crop) && fullOf !== item.id) setFullOf(item.id);
-  }, [item.id, props.look, committedRawEv, props.clip, props.crop]);
+    if ((props.look || committedRawEv || committedCurve || props.draftCurve !== undefined || props.clip || props.crop) && fullOf !== item.id) setFullOf(item.id);
+  }, [item.id, props.look, committedRawEv, committedCurve, props.draftCurve, props.clip, props.crop]);
 
   // Keep a fitted image fitted when the pane or the chrome changes size.
   useLayoutEffect(() => {
@@ -383,13 +399,14 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
 
   // A look or RAW EV is shown as soon as it is chosen, without waiting for the usual delay; one that
   // comes with the photo waits like any full-size picture.
-  const chosen = useRef({ id: item.id, look: props.look, rawEv: committedRawEv });
+  const chosen = useRef({ id: item.id, look: props.look, rawEv: committedRawEv, curve: committedCurve });
   useEffect(() => {
-    if (chosen.current.id === item.id && ((props.look && chosen.current.look !== props.look) || (committedRawEv !== chosen.current.rawEv))) {
+    const was = chosen.current;
+    if (was.id === item.id && ((props.look && was.look !== props.look) || committedRawEv !== was.rawEv || committedCurve !== was.curve)) {
       setFullOf(item.id);
     }
-    chosen.current = { id: item.id, look: props.look, rawEv: committedRawEv };
-  }, [item.id, props.look, committedRawEv]);
+    chosen.current = { id: item.id, look: props.look, rawEv: committedRawEv, curve: committedCurve };
+  }, [item.id, props.look, committedRawEv, committedCurve]);
 
   // The viewer turns the page only after this photo was shown: tell it once a frame with the picture is out.
   const shown = useRef(0);
@@ -412,7 +429,9 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
             ? "original"
             : rawEvActive
               ? "ev"
-              : "developing"
+              : curveActive
+                ? "curve"
+                : "developing"
         : null;
   useEffect(() => {
     props.onStatus?.(busy);
@@ -762,11 +781,12 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
     const photoId = item.id;
     const interim = isInterimPreview;
     const loadedEv = committedRawEv;
+    const loadedCurve = committedCurve;
     const commit = () => {
       // Ignore if the user already moved to another photo or URL while decoding.
       if (live.current.id !== photoId || live.current.fullUrl !== url) return;
       setReadyUrl(url);
-      setSettledFull({ id: photoId, url, ev: loadedEv });
+      setSettledFull({ id: photoId, url, ev: loadedEv, curve: loadedCurve });
       // Keep true sensor dimensions intact while showing an interim mid-res embedded preview before zoom develops RAW.
       if (interim) return;
       const d = live.current.upright;
@@ -870,6 +890,7 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
               onError={() => setFailedUrl(fullUrl)}
             />
           )}
+          {curvePreview && <CurvePreview base={previewBase} curve={desiredCurve} />}
           {clipUrl && <img key={clipUrl} className="tier clip" src={clipUrl} alt="" draggable={false} decoding="async" />}
           </div>
           </div>

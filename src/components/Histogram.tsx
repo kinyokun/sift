@@ -31,8 +31,8 @@ function peakOf(channels: number[][]): number {
 }
 
 type Props = {
-  /** File, look, size and optional EV as in the viewer's image request; `null` while that image is still rendering. */
-  request: { path: string; look: string | null; edge: number; ev?: number } | null;
+  /** File, look, size and optional EV and curve as in the viewer's image request; `null` while that image is still rendering. */
+  request: { path: string; look: string | null; edge: number; ev?: number; curve?: string | null } | null;
   /** A rectangle of the upright photo. */
   crop: [number, number, number, number] | null;
   /** Optional handler when clicking shadow/highlight clip badges (e.g. toggle clipping overlay). */
@@ -44,7 +44,8 @@ export function Histogram({ request, crop, clippingOn, onToggleClipping }: Props
   const t = useT();
   const [data, setData] = useState<Data | null>(null);
   const ev = request?.ev ? Math.round(request.ev * 10) / 10 : 0;
-  const key = request ? `${request.path}|${request.look}|${request.edge}|${ev}|${crop?.join(",")}` : "";
+  const curve = request?.curve ?? null;
+  const key = request ? `${request.path}|${request.look}|${request.edge}|${ev}|${curve}|${crop?.join(",")}` : "";
 
   useEffect(() => {
     if (!request) return;
@@ -52,7 +53,7 @@ export function Histogram({ request, crop, clippingOn, onToggleClipping }: Props
     // Flipping through photos should not queue a histogram for each one.
     const timer = setTimeout(() => {
       api
-        .histogram(request.path, request.look, request.edge, crop, ev)
+        .histogram(request.path, request.look, request.edge, crop, ev, curve)
         .then((h) => !stale && setData(h))
         .catch(() => !stale && setData(null));
     }, 120);

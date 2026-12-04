@@ -99,16 +99,16 @@ static CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mute
 
 /// Puts the picture of `path` on the clipboard, upright and turned by `turn`
 /// quarter turns, at the size of the largest picture the file has, applying
-/// any chosen look and/or RAW exposure compensation `ev`.
+/// any chosen look, exposure compensation `ev` and tone `curve`.
 #[cfg(desktop)]
 #[tauri::command]
-pub async fn copy_image(app: AppHandle, path: String, turn: u8, look: Option<String>, ev: Option<f32>) -> Result<(), String> {
+pub async fn copy_image(app: AppHandle, path: String, turn: u8, look: Option<String>, ev: Option<f32>, curve: Option<String>) -> Result<(), String> {
     let path = app.state::<AppState>().check(&path)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let ev = ev.unwrap_or(0.0);
-        let img = if look.as_deref().is_some_and(|l| !l.is_empty()) || crate::protocol::ev_steps(ev) != 0 {
-            crate::protocol::look_pixels_ev(&state, &path, look.as_deref(), ev, 0)?
+        let tone = crate::protocol::Tone::new(ev.unwrap_or(0.0), curve.as_deref());
+        let img = if look.as_deref().is_some_and(|l| !l.is_empty()) || !tone.is_plain() {
+            crate::protocol::look_pixels_ev(&state, &path, look.as_deref(), &tone, 0)?
         } else {
             crate::protocol::pixels(&state, &path, u32::MAX).map_err(|e| e.to_string())?
         };

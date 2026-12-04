@@ -140,6 +140,7 @@ pub fn run() {
             commands::sync_xmp_flag,
             commands::sync_xmp_tags,
             commands::sync_xmp_exposure,
+            commands::sync_xmp_curve,
             commands::delete_photos,
             commands::locate_eyes,
             commands::develop_raw,

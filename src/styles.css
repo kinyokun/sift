@@ -5242,6 +5242,86 @@ kbd {
   color: var(--accent);
 }
 
+.curve-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  padding: 10px 10px 10px 10px;
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow), var(--specular);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.curve-editor {
+  flex: none;
+  width: 176px;
+  height: 176px;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.curve-bed {
+  fill: color-mix(in srgb, var(--text) 6%, transparent);
+  stroke: color-mix(in srgb, var(--text) 18%, transparent);
+  stroke-width: 1;
+}
+
+.curve-grid,
+.curve-diagonal {
+  fill: none;
+  stroke: color-mix(in srgb, var(--text) 12%, transparent);
+  stroke-width: 1;
+}
+
+.curve-diagonal {
+  stroke-dasharray: 4 4;
+}
+
+.curve-line {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.curve-point {
+  fill: var(--raised);
+  stroke: var(--text);
+  stroke-width: 2;
+}
+
+.curve-point.active {
+  fill: var(--accent);
+  stroke: var(--accent);
+}
+
+.curve-side {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.curve-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.curve-presets {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.curve-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: auto;
+}
 .viewer.with-info .stack-strip-holder {
   max-width: min(calc(100vw - var(--info-width) - 24px), 980px);
 }

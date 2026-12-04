@@ -6,6 +6,7 @@ pub mod apple;
 pub mod camera;
 pub mod color;
 pub mod container;
+pub mod curve;
 #[cfg(feature = "develop")]
 pub mod develop;
 pub mod edit;

@@ -272,6 +272,24 @@ fn main() {
         }
         return;
     }
+    if args.first().map(String::as_str) == Some("--tone") {
+        // probe --tone <dir> <ev> <curve x,y,...|-> <edge> files...: developed again from linear RAW data.
+        let curve = sift_core::curve::Curve::parse(&args[3]);
+        let (ev, edge): (f32, u32) = (args[2].parse().expect("ev"), args[4].parse().expect("edge"));
+        std::fs::create_dir_all(&args[1]).unwrap();
+        for a in &args[5..] {
+            let t = Instant::now();
+            let linear = sift_core::develop::Linear::decode(Path::new(a)).expect("decode");
+            let decoded = t.elapsed().as_secs_f64() * 1000.0;
+            let small = linear.shrunk(edge);
+            let t = Instant::now();
+            let img = small.develop(ev, curve.as_ref()).expect("develop");
+            println!("{a}: decoded {decoded:.0}ms, developed {:.0}ms {}x{}", t.elapsed().as_secs_f64() * 1000.0, img.width(), img.height());
+            let stem = Path::new(a).file_stem().unwrap().to_string_lossy().to_string();
+            std::fs::write(Path::new(&args[1]).join(format!("{stem}.tone.jpg")), sift_core::preview::encode_jpeg(&img, 92).unwrap()).unwrap();
+        }
+        return;
+    }
     if args.first().map(String::as_str) == Some("--rate") {
         let rating: u8 = args[1].parse().expect("rating 0-5");
         for a in &args[2..] {

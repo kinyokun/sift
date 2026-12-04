@@ -180,6 +180,11 @@ fn exposure_gain(data: &[u16]) -> f32 {
     for px in data.as_chunks::<3>().0.iter().step_by(7) {
         hist[bin(px[0].max(px[1]).max(px[2]))] += 1;
     }
+    gain_of(&hist)
+}
+
+/// [`exposure_gain`] from the histogram of each pixel's brightest channel.
+fn gain_of(hist: &[u64]) -> f32 {
     let total: u64 = hist.iter().sum();
     let mut above = 0u64;
     let white = (0..BINS).rev().find(|&b| {
@@ -197,6 +202,139 @@ fn reference(path: &Path) -> Option<RgbImage> {
     Some(preview::recorded(img, p.recorded_crop()))
 }
 
+/// A RAW file decoded once and kept linear (white balance and colour matrix
+/// applied, no tone curve), to be developed again with another exposure or
+/// tone curve without decoding it again.
+pub struct Linear {
+    width: u32,
+    height: u32,
+    /// Linear sRGB, 0-65535.
+    data: Vec<u16>,
+    /// Per channel, the 8-bit level of each sRGB-encoded bin: the camera's
+    /// JPEG matched as in [`develop`], or the plain tone curve.
+    luts: Vec<Vec<f32>>,
+    orientation: u8,
+}
+
+impl Linear {
+    pub fn decode(path: &Path) -> Result<Linear> {
+        use rawler::imgop::develop::{ProcessingStep, RawDevelop};
+        let err = |e: rawler::RawlerError| Error::Decode(e.to_string());
+        let raw = rawler::decode_file(path).map_err(err)?;
+        let steps: Vec<ProcessingStep> = RawDevelop::default().steps.into_iter().filter(|s| *s != ProcessingStep::SRgb).collect();
+        let developed = RawDevelop::new_with(&steps).develop_intermediate(&raw).map_err(err)?.to_dynamic_image().ok_or(Error::Malformed)?.into_rgb16();
+        let developed = preview::recorded(developed, recorded_crop(path));
+        let (width, height) = developed.dimensions();
+        let data = developed.into_raw();
+        // What `develop` matches is sRGB-encoded: count the bins of that.
+        let bins: Vec<u16> = (0..=65535u32).map(|v| bin((encode(v as f32 / 65535.0) * 65535.0).round() as u16) as u16).collect();
+        let mut src_hist = vec![vec![0u64; BINS]; 3];
+        let mut brightest = vec![0u64; BINS];
+        for px in data.as_chunks::<3>().0.iter().step_by(7) {
+            for c in 0..3 {
+                src_hist[c][bins[px[c] as usize] as usize] += 1;
+            }
+            brightest[bins[px[0].max(px[1]).max(px[2]) as usize] as usize] += 1;
+        }
+        let luts = match reference(path) {
+            Some(reference) => {
+                let mut ref_hist = [[0u64; 256]; 3];
+                for px in reference.pixels() {
+                    for c in 0..3 {
+                        ref_hist[c][px[c] as usize] += 1;
+                    }
+                }
+                (0..3).map(|c| match_lut(&src_hist[c], &ref_hist[c])).collect()
+            }
+            None => vec![neutral_lut(gain_of(&brightest)); 3],
+        };
+        let orientation = crate::io::Src::open(path).map_or(1, |src| crate::exif::orientation(&crate::container::parse(&src)));
+        Ok(Linear { width, height, data, luts, orientation })
+    }
+
+    /// Upright size.
+    pub fn size(&self) -> (u32, u32) {
+        if self.orientation >= 5 { (self.height, self.width) } else { (self.width, self.height) }
+    }
+
+    /// A copy whose long edge is at most `edge`, each pixel the average of
+    /// the ones it stands for (taken in linear light).
+    pub fn shrunk(&self, edge: u32) -> Linear {
+        use rayon::prelude::*;
+        let long = self.width.max(self.height);
+        if edge == 0 || long <= edge {
+            return Linear { data: self.data.clone(), luts: self.luts.clone(), ..*self };
+        }
+        let k = long as f64 / edge as f64;
+        let (w, h) = (((self.width as f64 / k).round() as u32).max(1), ((self.height as f64 / k).round() as u32).max(1));
+        // The source pixels [from, to) output pixel `i` of `n` stands for, of `of`.
+        let span = |i: u32, n: u32, of: u32| {
+            let at = |i: u32| (i as u64 * of as u64 / n as u64) as usize;
+            (at(i), at(i + 1).max(at(i) + 1))
+        };
+        let mut data = vec![0u16; (w * h * 3) as usize];
+        data.par_chunks_mut(w as usize * 3).enumerate().for_each(|(y, row)| {
+            let (y0, y1) = span(y as u32, h, self.height);
+            for x in 0..w {
+                let (x0, x1) = span(x, w, self.width);
+                let mut sum = [0u64; 3];
+                for sy in y0..y1 {
+                    let line = &self.data[sy * self.width as usize * 3..];
+                    for sx in x0..x1 {
+                        for c in 0..3 {
+                            sum[c] += line[sx * 3 + c] as u64;
+                        }
+                    }
+                }
+                let n = ((y1 - y0) * (x1 - x0)) as u64;
+                for c in 0..3 {
+                    row[x as usize * 3 + c] = (sum[c] / n) as u16;
+                }
+            }
+        });
+        Linear { width: w, height: h, data, luts: self.luts.clone(), ..*self }
+    }
+
+    /// The upright picture with exposure moved by `ev` stops in linear light
+    /// (before the tone curve, so highlights the camera's JPEG clips come
+    /// back) and then `curve` on its luma ([`Curve::apply`]).
+    pub fn develop(&self, ev: f32, curve: Option<&crate::curve::Curve>) -> Result<RgbImage> {
+        use rayon::prelude::*;
+        const CHUNK: usize = 3 << 15;
+        let gain = 2f32.powf(if ev.is_finite() { ev.clamp(-5.0, 5.0) } else { 0.0 });
+        let tables: Vec<Vec<f32>> = self
+            .luts
+            .iter()
+            .map(|lut| {
+                (0..=65535u32)
+                    .map(|v| {
+                        let pos = encode((v as f32 / 65535.0 * gain).min(1.0)) * (BINS - 1) as f32;
+                        let (i, frac) = (pos as usize, pos.fract());
+                        let (a, b) = (lut[i], lut[(i + 1).min(BINS - 1)]);
+                        a + (b - a) * frac
+                    })
+                    .collect()
+            })
+            .collect();
+        let shift = curve.filter(|c| !c.is_identity()).map(|c| c.shifts());
+        let mut out = vec![0u8; self.data.len()];
+        out.par_chunks_mut(CHUNK).zip(self.data.par_chunks(CHUNK)).enumerate().for_each(|(c, (dst, src))| {
+            for (j, (o, px)) in dst.as_chunks_mut::<3>().0.iter_mut().zip(src.as_chunks::<3>().0).enumerate() {
+                let v = [tables[0][px[0] as usize], tables[1][px[1] as usize], tables[2][px[2] as usize]];
+                let d = crate::curve::dither(c * CHUNK / 3 + j);
+                let s = d + shift.as_ref().map_or(0.0, |f| f(0.299 * v[0] + 0.587 * v[1] + 0.114 * v[2] + d));
+                *o = v.map(|v| (v + s).round().clamp(0.0, 255.0) as u8);
+            }
+        });
+        let img = RgbImage::from_raw(self.width, self.height, out).ok_or(Error::Malformed)?;
+        Ok(preview::orient(img, self.orientation))
+    }
+}
+
+/// The sRGB transfer function.
+fn encode(x: f32) -> f32 {
+    if x <= 0.003_130_8 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }
+}
 /// Fast, zero-I/O check predicting whether [`raw_clip_stats`] can decode the
 /// linear RAW sensor data of `path` using the already-parsed container headers
 /// and metadata (never reading or mapping the full RAW payload).
