@@ -387,7 +387,7 @@ await session("select", desktop, async (page, shot) => {
   const count = () => page.evaluate(() => window.__sift?.selection?.() ?? document.querySelectorAll(".cell.selected").length);
   const picked = async () => (await page.locator(".selection-bar strong").count()) ? await page.locator(".selection-bar strong").textContent() : `${await count()} (no bar)`;
   const cell = (i) => page.locator(".cell").nth(i);
-  console.log(`[select] opened on the first photo: ${await count()} selected`);
+  console.log(`[select] opened: ${await picked()} (want 0 (no bar))`);
   await cell(1).click();
   await cell(3).click({ modifiers: ["ControlOrMeta"] });
   console.log(`[select] click + mod-click: ${await picked()}`);
@@ -415,7 +415,12 @@ await session("select", desktop, async (page, shot) => {
   await page.locator(".viewer").waitFor({ state: "detached" });
   console.log(`[select] after a look at one of them: ${await picked()} (want 3)`);
   await page.keyboard.press("Escape");
-  console.log(`[select] Escape: ${await picked()} (want 1, no bar)`);
+  console.log(`[select] Escape: ${await picked()} (want 0 (no bar))`);
+  await cell(2).click();
+  console.log(`[select] click one: ${await picked()} (want 1, with the bar)`);
+  await cell(2).click();
+  await page.waitForTimeout(600);
+  console.log(`[select] click it again: ${await picked()} (want 0 (no bar))`);
   await page.keyboard.press("Shift+ArrowRight");
   await page.keyboard.press("Shift+ArrowRight");
   await page.keyboard.press("Shift+ArrowRight");
@@ -455,7 +460,7 @@ await session("select", desktop, async (page, shot) => {
   await page.mouse.click(b.x + 30, a.y + 30);
   await page.keyboard.press("ArrowRight");
   await page.waitForTimeout(600);
-  console.log(`[select] an arrow key right after a click inside the selection: ${await picked()}, on cell ${await page.locator(".cell").evaluateAll((cells) => cells.findIndex((c) => c.classList.contains("selected")) + 1)} (want 1 (no bar), on cell 5)`);
+  console.log(`[select] an arrow key right after a click inside the selection: ${await picked()}, on cell ${await page.locator(".cell").evaluateAll((cells) => cells.findIndex((c) => c.classList.contains("selected")) + 1)} (want 1, on cell 5)`);
   // Dragging to the bottom edge scrolls and keeps selecting.
   const view = page.viewportSize();
   await page.mouse.move(a.x - 8, a.y + 20);
@@ -474,6 +479,17 @@ await session("select", desktop, async (page, shot) => {
   const c = await page.locator(".cell").first().boundingBox();
   await page.mouse.click(c.x - 8, c.y + 30);
   console.log(`[select] click on empty space: ${await picked()} (want 0)`);
+  // Flagging a photo far from the one clicked leaves the grid where it was scrolled to.
+  await page.locator(".cell").nth(1).click();
+  await page.waitForTimeout(600);
+  const bottom = await page.locator(".grid-scroller").evaluate((el) => (el.scrollTop = el.scrollHeight - el.clientHeight));
+  await page.waitForTimeout(400);
+  await page.locator(".cell").last().hover();
+  await page.locator(".cell").last().locator(".cell-quick-cull button").first().click();
+  await page.waitForTimeout(400);
+  console.log(`[select] quick pick after scrolling away: grid at ${Math.round(await page.locator(".grid-scroller").evaluate((el) => el.scrollTop))} (want ${Math.round(bottom)})`);
+  await page.locator(".cell").last().locator(".cell-quick-cull button").first().click();
+  await page.keyboard.press("Escape");
   // Sorting.
   const names = () => page.locator(".cell").evaluateAll((cells) => cells.slice(0, 3).map((el) => el.querySelector("img")?.src.match(/[^/%]+\.(JPG|NEF)/i)?.[0] ?? "?").join(", "));
   await page.locator(".grid-scroller").evaluate((el) => (el.scrollTop = 0));

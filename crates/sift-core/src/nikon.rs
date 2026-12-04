@@ -15,11 +15,11 @@
 //!
 //! ```text
 //! source\t<key>\t<length>\n<length bytes>      a NEF to develop from memory
-//! render\t<max edge>\t<base>\t<47 values>\t<key or ->\t<path>\n
+//! render\t<max edge>\t<base>\t<48 or 49 values>\t<key or ->\t<path>\n
 //! quit\n
 //! ```
 //!
-//! (the helper opens with `ready\t<megabytes of memory in the machine>\n`)
+//! (the helper opens with `ready\t<megabytes of memory in the machine>[\tev]\n`)
 //! and for each `render` either `ok\t<width>\t<height>\t<0|1>\n` followed by
 //! width x height RGB bytes (the flag says the picture was developed from
 //! the bytes sent as `<key>`), or `err\t<why>\n`.
@@ -87,6 +87,8 @@ pub struct Recipe {
     /// given that copy. The fields above are the fallback for files that
     /// cannot take it.
     pub recorded: Option<Vec<u8>>,
+    /// Relative linear RAW exposure compensation in EV (`-5.0..=+5.0`, `0.0` = as shot).
+    pub ev: f64,
 }
 
 /// What [`Engine::render`] produced.
@@ -100,13 +102,17 @@ pub struct Rendered {
 impl Recipe {
     /// A Picture Control with every slider as the camera recorded it.
     pub fn base(base: Base) -> Recipe {
-        Recipe { base, classic: [f64::NAN; 4], detail: [f64::NAN; 3], flexible: [0.0; FLEXIBLE_VALUES], recorded: None }
+        Recipe { base, classic: [f64::NAN; 4], detail: [f64::NAN; 3], flexible: [0.0; FLEXIBLE_VALUES], recorded: None, ev: 0.0 }
     }
 
-    /// `<base>\t<values>` of a render request.
+    /// `<base>\t<values>` of a render request. Includes the trailing EV value when `with_ev` is set.
     #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
-    fn encode(&self) -> String {
-        let values: Vec<String> = self.classic.iter().chain(&self.detail).chain(&self.flexible).map(|v| v.to_string()).collect();
+    fn encode(&self, with_ev: bool) -> String {
+        let mut values: Vec<String> = self.classic.iter().chain(&self.detail).chain(&self.flexible).map(|v| v.to_string()).collect();
+        if with_ev {
+            let ev = if self.ev.is_finite() { self.ev.clamp(-5.0, 5.0) } else { 0.0 };
+            values.push(ev.to_string());
+        }
         format!("{}\t{}", self.base.name(), values.join(","))
     }
 }
@@ -477,6 +483,8 @@ mod client {
         answers: BufReader<TcpStream>,
         /// Megabytes of memory in the machine, as the helper reports it.
         memory: u64,
+        /// True when the helper advertised RAW exposure compensation support in its `ready` line.
+        supports_ev: bool,
         /// The photo it developed last and still has open.
         photo: Option<PathBuf>,
         /// Key of the bytes the helper holds.
@@ -590,7 +598,7 @@ mod client {
                 command.creation_flags(CREATE_NO_WINDOW);
             }
             let mut child = command.spawn()?;
-            let started = (|| -> std::result::Result<(TcpStream, BufReader<TcpStream>, u64), String> {
+            let started = (|| -> std::result::Result<(TcpStream, BufReader<TcpStream>, u64, bool), String> {
                 listener.set_nonblocking(true).map_err(|e| e.to_string())?;
                 let begun = Instant::now();
                 let (out, mut answers) = loop {
@@ -624,13 +632,14 @@ mod client {
                     return Err(line.trim().strip_prefix("err\t").unwrap_or("no answer").to_string());
                 }
                 let memory = words.next().and_then(|mb| mb.parse().ok()).unwrap_or(0);
+                let supports_ev = words.any(|cap| cap.split(',').any(|c| c == "ev"));
                 // A full-size render takes as long as it takes.
                 out.set_read_timeout(None).map_err(|e| e.to_string())?;
                 let _ = out.set_nodelay(true);
-                Ok((out, answers, memory))
+                Ok((out, answers, memory, supports_ev))
             })();
             match started {
-                Ok((out, answers, memory)) => Ok(Helper { child, out, answers, memory, photo: None, sent: None }),
+                Ok((out, answers, memory, supports_ev)) => Ok(Helper { child, out, answers, memory, supports_ev, photo: None, sent: None }),
                 Err(why) => {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -641,6 +650,9 @@ mod client {
 
         pub fn render(&mut self, pool: &Pool, nef: &Path, recipe: &Recipe, max_edge: u32) -> std::result::Result<Rendered, Failure> {
             let broken = |e: std::io::Error| Failure::Broken(e.to_string());
+            if recipe.ev.abs() > 1e-4 && !self.supports_ev {
+                return Err(Failure::Refused("this Nikon helper version does not support RAW EV".into()));
+            }
             let path = nef.to_str().ok_or_else(|| Failure::Refused("file name is not valid UTF-8".into()))?;
             let key = match &recipe.recorded {
                 Some(np3) => self.send_recorded(pool, nef, np3).map_err(broken)?,
@@ -648,7 +660,7 @@ mod client {
             };
             self.photo = Some(nef.to_path_buf());
             let key = key.map_or("-".to_string(), |k| format!("{k:016x}"));
-            self.out.write_all(format!("render\t{max_edge}\t{}\t{key}\t{path}\n", recipe.encode()).as_bytes()).map_err(broken)?;
+            self.out.write_all(format!("render\t{max_edge}\t{}\t{key}\t{path}\n", recipe.encode(self.supports_ev)).as_bytes()).map_err(broken)?;
             let mut line = String::new();
             if self.answers.read_line(&mut line).map_err(broken)? == 0 {
                 return Err(Failure::Broken("no answer".into()));
@@ -834,12 +846,19 @@ mod tests {
         let mut recipe = Recipe::base(Base::FlexibleColor);
         recipe.classic[2] = -0.75;
         recipe.flexible[40] = 17.0;
-        let line = recipe.encode();
-        let (base, values) = line.split_once('\t').unwrap();
+        recipe.ev = -1.5;
+        let legacy = recipe.encode(false);
+        let (base, values) = legacy.split_once('\t').unwrap();
         assert_eq!(base, "flexible-color");
         let values: Vec<&str> = values.split(',').collect();
         assert_eq!(values.len(), 7 + FLEXIBLE_VALUES);
         assert_eq!((values[0], values[2], values[47]), ("NaN", "-0.75", "17"));
-        assert!(!line.contains('\n') && line.matches('\t').count() == 1);
+        assert!(!legacy.contains('\n') && legacy.matches('\t').count() == 1);
+
+        let with_ev = recipe.encode(true);
+        let (_, vals_ev) = with_ev.split_once('\t').unwrap();
+        let vals_ev: Vec<&str> = vals_ev.split(',').collect();
+        assert_eq!(vals_ev.len(), 8 + FLEXIBLE_VALUES);
+        assert_eq!(vals_ev[48], "-1.5");
     }
 }

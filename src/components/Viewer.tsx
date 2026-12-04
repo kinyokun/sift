@@ -1,13 +1,13 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { NO_LOOK, api, fileName, isHeifPath, isRawPath, type Item, type Meta } from "../lib/api";
+import { NO_LOOK, api, fileName, isHeifPath, isNefPath, isRawPath, type Item, type Meta } from "../lib/api";
 import { editIn } from "../lib/editor";
 import { importLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { tiltOf } from "../lib/level";
 import { APPLE, NO_KEYS, RATE_ACTIONS, actionFor, isTyping, keyCaps, keyOf, ratingOf, tagOf, type Action } from "../lib/shortcuts";
-import { cropOf, flagOf, lookOf, turnOf, useStore, wheelModeOf } from "../lib/store";
+import { cropOf, exposureOf, flagOf, lookOf, turnOf, useStore, wheelModeOf } from "../lib/store";
 import { fitCrop, turnRect, turnedSize } from "../lib/turn";
 import { IconButton, Menu, NumberSlider, Stars, tipProps, type MenuItem } from "../ui/controls";
 import { Icon } from "../ui/Icon";
@@ -111,6 +111,7 @@ export function Viewer() {
   const ratings = useStore((s) => s.ratings);
   const flags = useStore((s) => s.flags);
   const looks = useStore((s) => s.looks);
+  const exposures = useStore((s) => s.exposures);
   const library = useStore((s) => s.library);
   const crops = useStore((s) => s.crops);
   const quarters = useStore((s) => s.turns);
@@ -139,7 +140,10 @@ export function Viewer() {
   const [curtain, setCurtain] = useState(false);
   const [split, setSplit] = useState(50);
   const [draggingSplit, setDraggingSplit] = useState(false);
-  const [ev, setEv] = useState(0);
+  const [previewEv, setPreviewEv] = useState(0);
+  const [draftEv, setDraftEv] = useState<{ id: string; value: number } | null>(null);
+  const evCommitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingEv = useRef<{ id: string; value: number } | null>(null);
   const [showEv, setShowEv] = useState(false);
   const [active, setActive] = useState(0);
   const [picking, setPicking] = useState<number | null>(null);
@@ -255,12 +259,13 @@ export function Viewer() {
       if (passed) return;
       const now = useStore.getState();
       const nextLook = lookOf(now.looks, next);
+      const nextRawEv = now.info?.nikon_sdk && next.paths.some(isNefPath) ? exposureOf(now.exposures, next) : 0;
       // Skip pre-decoding full resolution for HEIC / HDR HEIC photos while browsing fitted,
       // matching Pane's lazy-on-zoom strategy so Apple Photos browsing stays stutter-free.
-      if (!nextLook && (isHeifPath(next.id) || (settings.showHdr && !!meta?.hdr))) return;
+      if (!nextLook && !nextRawEv && (isHeifPath(next.id) || (settings.showHdr && !!meta?.hdr))) return;
       const full = new Image();
       full.decoding = "async";
-      full.src = fullUrlOf(next, meta, { mobile, autoDevelop: settings.autoDevelop, hdr: settings.showHdr, nikon: !!now.info?.nikon_sdk, look: nextLook });
+      full.src = fullUrlOf(next, meta, { mobile, autoDevelop: settings.autoDevelop, hdr: settings.showHdr, nikon: !!now.info?.nikon_sdk, look: nextLook, rawEv: nextRawEv });
       full.decode?.().catch(() => {});
       aheadFull.current = full;
     }, hurried ? HURRY_MS : 0);
@@ -770,13 +775,44 @@ export function Viewer() {
     st.setSettings({ focusPoints: next });
   };
 
-  /** Puts the picture on screen on the clipboard, turned as it is shown. */
+  // Flush any pending Nikon RAW EV slider commit when switching photos or unmounting,
+  // and reset temporary non-Nikon EV preview on photo switch.
+  const flushPendingEv = useCallback(() => {
+    if (evCommitTimer.current) {
+      clearTimeout(evCommitTimer.current);
+      evCommitTimer.current = null;
+    }
+    const p = pendingEv.current;
+    if (p) {
+      pendingEv.current = null;
+      useStore.getState().setExposure([p.id], p.value);
+    }
+  }, []);
+  useEffect(() => {
+    flushPendingEv();
+    setDraftEv(null);
+    setPreviewEv(0);
+  }, [current?.id, flushPendingEv]);
+  useEffect(() => flushPendingEv, [flushPendingEv]);
+
+  /** Puts the picture on screen on the clipboard, turned and styled/EV-adjusted as it is shown. */
   const copyImage = () => {
     if (!current || mobile) return;
+    const look = lookOf(looks, current);
+    const rawEv = info?.nikon_sdk && current.paths.some(isNefPath) ? exposureOf(exposures, current) : 0;
+    const evNow = rawEv || previewEv;
+    const src = look || evNow ? (current.paths.find(isRawPath) ?? current.id) : current.id;
     api
-      .copyImage(current.id, turnOf(quarters, current))
+      .copyImage(src, turnOf(quarters, current), look, evNow)
       .then(() => useStore.getState().notify("copied"))
       .catch((e) => useStore.getState().notify(`copyFailed:${e}`));
+  };
+
+  /** Opens the export sheet on the photo on screen, with its exposure as last set. */
+  const exportPhoto = () => {
+    if (!current) return;
+    flushPendingEv();
+    useStore.getState().setSheet("export");
   };
 
   const reveal = () => {
@@ -1000,6 +1036,34 @@ export function Viewer() {
     if (compare && (link || curtainOn)) panes.forEach((p, i) => i !== from && i < indices.length && p.current?.nudge(n));
   };
   const sdk = !!info?.nikon_sdk;
+  const canRawEv = sdk && current.paths.some(isNefPath);
+  const savedEv = canRawEv ? exposureOf(exposures, current) : 0;
+  const activeEv = canRawEv ? (draftEv?.id === current.id ? draftEv.value : savedEv) : previewEv;
+  const changeEv = (next: number) => {
+    const rounded = Math.round(next * 10) / 10;
+    if (canRawEv) {
+      const id = current.id;
+      setDraftEv({ id, value: rounded });
+      if (evCommitTimer.current) clearTimeout(evCommitTimer.current);
+      if (rounded === 0) {
+        pendingEv.current = null;
+        evCommitTimer.current = null;
+        useStore.getState().setExposure([id], 0);
+        setDraftEv(null);
+      } else {
+        pendingEv.current = { id, value: rounded };
+        evCommitTimer.current = setTimeout(() => {
+          evCommitTimer.current = null;
+          pendingEv.current = null;
+          useStore.getState().setExposure([id], rounded);
+          setDraftEv((d) => (d?.id === id && d.value === rounded ? null : d));
+        }, 220);
+      }
+    } else {
+      setPreviewEv(rounded);
+    }
+  };
+
   const paneProps = {
     insets,
     mobile,
@@ -1015,7 +1079,6 @@ export function Viewer() {
     showAf: settings.focusPoints,
     showLevel: settings.level,
     clip: settings.clipping,
-    ev,
     guides,
     flip,
     crop,
@@ -1066,11 +1129,19 @@ export function Viewer() {
   const look = currentMeta?.look;
   const currentLook = lookOf(looks, current);
   const chosenLook = library.find((l) => l.id === currentLook);
-  // The histogram follows what is on screen; a look still rendering is not asked for twice.
+  // The histogram follows what is on screen (look + EV); a look or RAW EV still rendering is not asked for twice.
   const lookFrom = lookSource(current, { mobile, nikon: sdk });
-  const histogramOf = !currentLook ? { path: current.id, look: null, edge: 0 } : status ? null : { ...lookFrom, look: currentLook };
+  const histEv = canRawEv ? savedEv : previewEv;
+  const usesNikonRender = canRawEv && (!!currentLook || savedEv !== 0);
+  const histogramOf = !currentLook && !usesNikonRender
+    ? { path: current.id, look: null, edge: 0, ev: histEv }
+    : status
+      ? null
+      : { ...lookFrom, look: currentLook, ev: histEv };
   // Looks go by their name alone: who renders them is not part of what they are called.
   const lookName = currentLook === NO_LOOK ? t.original : chosenLook?.name;
+  const evBadge = canRawEv && savedEv !== 0 ? `${savedEv > 0 ? "+" : ""}${savedEv.toFixed(1)} EV` : "";
+  const idlePill = [lookName, evBadge].filter(Boolean).join(" · ");
   const pill =
     status === "developing"
       ? t.developing
@@ -1078,9 +1149,11 @@ export function Viewer() {
         ? t.originalLoading
         : status === "look"
           ? t.lookRendering
-          : status === "failed"
-            ? t.developFailed
-            : (lookName ?? "");
+          : status === "ev"
+            ? t.exposureRendering
+            : status === "failed"
+              ? t.developFailed
+              : idlePill;
   // A recipe that only lives in this photo can be kept, unless the library already has it by name.
   const saveLook = look?.custom && currentMeta?.look_recordable && !library.some((l) => l.nikon && l.name === look.name) ? saveCameraLook : undefined;
   const hintOf = (binding?: string) => (binding ? keyCaps(binding).join("") : undefined);
@@ -1099,6 +1172,7 @@ export function Viewer() {
       ? [
           { label: t.slideshow, icon: "play", hint: hintOf(keys.slideshow), disabled: !!crop || !!live, onSelect: startSlideshow } as MenuItem,
           { label: t.copyImage, icon: "copy", hint: hintOf(keys.copy), onSelect: copyImage } as MenuItem,
+          { label: t.exportPhoto, icon: "export", disabled: !!crop || !!live, onSelect: exportPhoto } as MenuItem,
           { label: t.actions.editor, icon: "openIn", hint: hintOf(keys.editor), onSelect: () => void editIn([current]) } as MenuItem,
           { label: t.revealIn(info?.platform), icon: "folder", hint: hintOf(keys.reveal), onSelect: reveal } as MenuItem,
           "divider" as const,
@@ -1143,6 +1217,16 @@ export function Viewer() {
                     active={!curtainOn && active === i}
                     dimmed={flagOf(flags, item) === -1}
                     look={lookOf(looks, item)}
+                    rawEv={sdk && item.paths.some(isNefPath) ? exposureOf(exposures, item) : 0}
+                    ev={
+                      sdk && item.paths.some(isNefPath)
+                        ? active === i && draftEv?.id === item.id
+                          ? draftEv.value
+                          : exposureOf(exposures, item)
+                        : active === i
+                          ? previewEv
+                          : 0
+                    }
                     frame={crop ? null : cropOf(crops, item)}
                     turn={turnOf(quarters, item)}
                     onSwipeV={cycleLook}
@@ -1273,22 +1357,23 @@ export function Viewer() {
           {((showStrip && stack) || showFilmstrip || (showEv && !crop && !live)) && (
             <div className="stack-strip-holder" ref={strip}>
               {showEv && !crop && !live && (
-                <div className="ev-bar glass" {...tipProps(t.exposureHint)}>
+                <div className={`ev-bar glass ${canRawEv ? "raw-ev" : ""}`} {...tipProps(canRawEv ? t.rawExposureHint : t.exposureHint)}>
                   <Icon name="exposure" size={15} />
-                  <span>{t.exposurePreview}</span>
+                  <span>{canRawEv ? t.rawExposure : t.exposurePreview}</span>
+                  {canRawEv && <em className="ev-mode-tag">{savedEv !== 0 ? t.exposureSaved : "Nikon SDK"}</em>}
                   <NumberSlider
-                    label={t.exposurePreview}
-                    min={-2}
-                    max={2}
+                    label={canRawEv ? t.rawExposure : t.exposurePreview}
+                    min={canRawEv ? -5 : -2}
+                    max={canRawEv ? 5 : 2}
                     step={0.1}
                     digits={1}
                     unit=" EV"
-                    value={ev}
-                    onChange={(v) => setEv(Math.round(v * 10) / 10)}
-                    onDoubleClick={() => setEv(0)}
+                    value={activeEv}
+                    onChange={changeEv}
+                    onDoubleClick={() => changeEv(0)}
                   />
-                  {ev !== 0 && (
-                    <button className="button" onClick={() => setEv(0)}>
+                  {activeEv !== 0 && (
+                    <button className="button" onClick={() => changeEv(0)}>
                       {t.exposureReset}
                     </button>
                   )}
@@ -1417,14 +1502,14 @@ export function Viewer() {
               keys={[keys.lookPrev, keys.lookNext]}
             />
             <button
-              className={`icon-button ${showEv || ev !== 0 ? "on" : ""} ${ev !== 0 ? "dock-ev-pill" : ""}`}
-              aria-label={t.exposurePreview}
-              aria-pressed={showEv || ev !== 0}
-              {...tipProps(t.exposureHint)}
+              className={`icon-button ${showEv || activeEv !== 0 ? "on" : ""} ${activeEv !== 0 ? "dock-ev-pill" : ""}`}
+              aria-label={canRawEv ? t.rawExposure : t.exposurePreview}
+              aria-pressed={showEv || activeEv !== 0}
+              {...tipProps(canRawEv ? t.rawExposureHint : t.exposureHint)}
               onClick={() => setShowEv((v) => !v)}
             >
               <Icon name="exposure" size={18} />
-              {!mobile && ev !== 0 && <span className="dock-pill-label">{`${ev > 0 ? "+" : ""}${ev.toFixed(1)} EV`}</span>}
+              {!mobile && activeEv !== 0 && <span className="dock-pill-label">{`${activeEv > 0 ? "+" : ""}${activeEv.toFixed(1)} EV`}</span>}
             </button>
             <Menu label={t.crop} up className={cropRatio || savedCrop ? "on" : ""} items={cropItems} button={<Icon name="crop" />} keys={[keys.crop]} />
             <IconButton icon="rotate" label={t.actions.rotateRight} onClick={() => rotate(1)} keys={[keys.rotateRight]} />
@@ -1545,6 +1630,7 @@ export function Viewer() {
             />
           )}
           {info?.save_to_photos && <IconButton icon="save" label={t.saveToPhotos} onClick={() => useStore.getState().saveToPhotos([current])} />}
+          <IconButton icon="export" label={t.exportPhoto} disabled={!!crop || !!live} onClick={exportPhoto} />
           {!mobile && filmstripItems.length > 1 && (
             <IconButton
               icon="filmstrip"

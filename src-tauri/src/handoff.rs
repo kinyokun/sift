@@ -98,13 +98,20 @@ pub async fn drag_out() -> Result<(), String> {
 static CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
 
 /// Puts the picture of `path` on the clipboard, upright and turned by `turn`
-/// quarter turns, at the size of the largest picture the file has.
+/// quarter turns, at the size of the largest picture the file has, applying
+/// any chosen look and/or RAW exposure compensation `ev`.
 #[cfg(desktop)]
 #[tauri::command]
-pub async fn copy_image(app: AppHandle, path: String, turn: u8) -> Result<(), String> {
+pub async fn copy_image(app: AppHandle, path: String, turn: u8, look: Option<String>, ev: Option<f32>) -> Result<(), String> {
     let path = app.state::<AppState>().check(&path)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let img = crate::protocol::pixels(&app.state::<AppState>(), &path, u32::MAX).map_err(|e| e.to_string())?;
+        let state = app.state::<AppState>();
+        let ev = ev.unwrap_or(0.0);
+        let img = if look.as_deref().is_some_and(|l| !l.is_empty()) || crate::protocol::ev_steps(ev) != 0 {
+            crate::protocol::look_pixels_ev(&state, &path, look.as_deref(), ev, 0)?
+        } else {
+            crate::protocol::pixels(&state, &path, u32::MAX).map_err(|e| e.to_string())?
+        };
         let rgba = image::DynamicImage::ImageRgb8(sift_core::edit::turn(img, turn)).into_rgba8();
         let (width, height) = (rgba.width() as usize, rgba.height() as usize);
         let mut clipboard = CLIPBOARD.lock().unwrap();

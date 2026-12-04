@@ -1,12 +1,12 @@
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { NO_LOOK, api, imageUrl, isRawPath, type Item, type StackKind } from "../lib/api";
+import { NO_LOOK, api, imageUrl, isNefPath, isRawPath, type Item, type StackKind } from "../lib/api";
 import { editIn } from "../lib/editor";
 import { importLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { actionFor, isTyping, keyOf, ratingOf, tagOf } from "../lib/shortcuts";
 import { useShallow } from "zustand/react/shallow";
-import { cropOf, flagOf, focalBandOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries, type Entry, type FlagFilter, type FocalBand, type SortBy, type TypeFilter } from "../lib/store";
+import { cropOf, exposureOf, flagOf, focalBandOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries, type Entry, type FlagFilter, type FocalBand, type SortBy, type TypeFilter } from "../lib/store";
 import { turnRect } from "../lib/turn";
 import { ContextMenu, IconButton, Menu, Segmented, Stars, tipProps, type MenuItem } from "../ui/controls";
 import { Icon } from "../ui/Icon";
@@ -69,6 +69,8 @@ const Cell = memo(function Cell(props: {
   flag: number;
   /** Name of the look chosen for this photo, if any. */
   look: string;
+  /** Saved RAW exposure compensation in EV, or 0 if untouched. */
+  ev: number;
   hdr: boolean;
   /** The photo's tags, one to a line: place in the palette, a tab, the name. */
   tags: string;
@@ -195,6 +197,9 @@ const Cell = memo(function Cell(props: {
               <Icon name="look" size={11} />
             </span>
           )}
+          {props.ev !== 0 && (
+            <span className="cell-ev tabular">{`${props.ev > 0 ? "+" : ""}${props.ev.toFixed(1)} EV`}</span>
+          )}
         </div>
         {tags.length > 0 && (
           <div className={`cell-tags ${named ? "named" : ""}`}>
@@ -301,6 +306,7 @@ export function Library() {
       dates: st.dates,
       flags: st.flags,
       looks: st.looks,
+      exposures: st.exposures,
       crops: st.crops,
       turns: st.turns,
       metas: st.metas,
@@ -430,8 +436,10 @@ export function Library() {
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; cellId: string; itemId: string } | null>(null);
   /** Where a range starts, and what was selected before it. */
   const anchor = useRef<{ id: string | null; base: string[] }>({ id: null, base: [] });
-  /** Pending "select just this one" after a click inside a selection. */
+  /** Pending "select just this one" (or "select none") after a click inside a selection. */
   const collapse = useRef<ReturnType<typeof setTimeout>>(undefined);
+  /** The selection before a plain click selected a photo, given back when that click turns out to open it. */
+  const pressed = useRef<{ id: string; before: string[] } | null>(null);
   useEffect(() => () => clearTimeout(collapse.current), []);
   /** Set while the click that ends a drag is still to come. */
   const dragged = useRef(false);
@@ -598,12 +606,22 @@ export function Library() {
         anchor.current = { id, base: [] };
         useStore.getState().select([id]);
       };
-      // A click on one of several selected photos may be the first half of a
-      // double click that opens it; the selection is kept until that is ruled out.
+      const none = () => {
+        anchor.current = { id: null, base: [] };
+        useStore.getState().select([], id);
+      };
+      // A click on a selected photo may be the first half of a double click that
+      // opens it; the selection is kept until that is ruled out. Then a click on one
+      // of several selects it alone, and a click on the only one selected lets it go.
       // What is ticked or moved to meanwhile is meant, and is not taken back.
       const { selection } = st;
-      if (selection.length > 1 && selection.includes(id)) collapse.current = setTimeout(() => useStore.getState().selection === selection && only(), DOUBLE_CLICK_MS);
-      else only();
+      // The second click of a double click keeps what the first one found selected.
+      if (e.detail < 2 || pressed.current?.id !== id) pressed.current = null;
+      if (selection.includes(id)) collapse.current = setTimeout(() => useStore.getState().selection === selection && (selection.length > 1 ? only() : none()), DOUBLE_CLICK_MS);
+      else {
+        pressed.current = { id, before: selection };
+        only();
+      }
     },
     [selecting, toggle, extendTo],
   );
@@ -613,7 +631,10 @@ export function Library() {
     if (e.shiftKey || e.metaKey || e.ctrlKey) return;
     clearTimeout(collapse.current);
     const st = useStore.getState();
-    st.select(st.selection, id);
+    // Opening a photo is not selecting it: the first click of the double click is taken back.
+    const before = pressed.current?.id === id ? pressed.current.before : st.selection;
+    pressed.current = null;
+    st.select(before, id);
     st.openViewer(shown);
   }, []);
   const onContext = useCallback((id: string, shown: string, e: React.MouseEvent) => {
@@ -803,12 +824,17 @@ export function Library() {
   // (and the one the viewer is left on) comes to the middle. Resizing alone keeps the grid
   // where it is, which may be far from the cursor.
   const wasViewing = useRef(s.viewing);
+  const followed = useRef<string | null>(null);
   useEffect(() => {
     const back = wasViewing.current && !s.viewing;
     wasViewing.current = s.viewing;
     const i = indexOf(s.cursor);
     const el = scroller.current;
     if (s.viewing || i < 0 || !el || dragged.current) return;
+    // Only a cursor that moved (or turns up in the grid) is followed: a flag or rating given to another
+    // photo also lays the grid out anew, and must leave it where it was scrolled to.
+    if (!back && followed.current === s.cursor) return;
+    followed.current = s.cursor;
     const top = box.head + Math.floor(i / cols) * pitch;
     const view = el.clientHeight - box.head;
     const above = el.scrollTop + box.head - top;
@@ -851,11 +877,11 @@ export function Library() {
         e.preventDefault();
         return selectAll();
       }
-      if (e.key === "Escape" && (st.selection.length > 1 || selecting)) {
+      if (e.key === "Escape" && (st.selection.length > 0 || selecting)) {
         e.preventDefault();
         setSelecting(false);
         anchor.current = { id: null, base: [] };
-        return st.select(st.cursor && !selecting ? [st.cursor] : [], st.cursor);
+        return st.select([], st.cursor);
       }
       const action = actionFor(st.settings.keys, e);
       if (action === "delete") {
@@ -889,7 +915,8 @@ export function Library() {
         const next = items[Math.min(items.length - 1, Math.max(0, at < 0 ? 0 : at + delta))].id;
         if (e.shiftKey && at >= 0) return extendTo(next);
         anchor.current = { id: next, base: [] };
-        st.select([next]);
+        // A selection moves along with the keys; without one, only the photo the keys act on does.
+        st.select(st.selection.length ? [next] : [], next);
       };
       const cells = st.selection.length ? st.selection : st.cursor ? [st.cursor] : [];
       const members = frames(cells);
@@ -1147,7 +1174,7 @@ export function Library() {
   const chosen = useMemo(() => frames(s.selection).map((m) => m.id), [frames, s.selection]);
   // One folded stack is already several photos.
   // The bar floats above everything, so it would cover the viewer's dock.
-  const bar = !s.viewing && (mobile ? selecting : s.selection.length > 1);
+  const bar = !s.viewing && (mobile ? selecting : s.selection.length > 0);
   const sharedRating = chosen.length && chosen.every((id) => (s.ratings[id] || 0) === (s.ratings[chosen[0]] || 0)) ? s.ratings[chosen[0]] || 0 : 0;
   const flagAll = (value: number) => chosen.length && act.flag(chosen, value);
   // Like a look from the toolbar, a tag goes on what is selected, or on the photo the keys act on.
@@ -1780,6 +1807,7 @@ export function Library() {
                   rating={s.ratings[item.id] || 0}
                   flag={flagOf(s.flags, item)}
                   look={lookLabel(lookOf(s.looks, item))}
+                  ev={exposureOf(s.exposures, item)}
                   hdr={!!s.hdr[item.id]}
                   tags={tagLine(item)}
                   turn={turnOf(s.turns, item)}
@@ -1870,7 +1898,14 @@ export function Library() {
               variant="library"
               crop={inspectedUprightCrop}
               tags={tagsOn(s.tags, s.tagged, inspectedSingle)}
-              histogram={{ path: inspectedSingle.id, look: lookOf(s.looks, inspectedSingle), edge: 0 }}
+              histogram={(() => {
+                const look = lookOf(s.looks, inspectedSingle);
+                const ev = exposureOf(s.exposures, inspectedSingle);
+                const raw = inspectedSingle.paths.find(isRawPath);
+                const nikon = !!s.info?.nikon_sdk && !!raw && isNefPath(raw);
+                if (nikon && (look || ev !== 0)) return { path: raw, look, edge: 2560, ev };
+                return { path: inspectedSingle.id, look, edge: 0, ev };
+              })()}
               rating={s.ratings[inspectedSingle.id] || 0}
               flag={flagOf(s.flags, inspectedSingle)}
               onRate={(n) => void act.rate([inspectedSingle.id], n)}

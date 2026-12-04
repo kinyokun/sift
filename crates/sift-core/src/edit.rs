@@ -101,6 +101,34 @@ pub fn shrink(img: RgbImage, edge: u32) -> RgbImage {
     crate::preview::resize_rgb(&img, w, h, crate::preview::ResizeFilter::Lanczos3)
 }
 
+/// Applies photographic exposure compensation (`ev` stops, linear `2^ev` gain)
+/// to an 8-bit sRGB image in place via a precomputed 256-entry exact sRGB LUT.
+pub fn apply_ev(img: &mut RgbImage, ev: f32) {
+    if ev.abs() < 1e-4 {
+        return;
+    }
+    let gain = 2.0f32.powf(ev);
+    let mut lut = [0u8; 256];
+    for (i, slot) in lut.iter_mut().enumerate() {
+        let s = i as f32 / 255.0;
+        let lin = if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        };
+        let adj = (lin * gain).clamp(0.0, 1.0);
+        let out = if adj <= 0.0031308 {
+            adj * 12.92
+        } else {
+            1.055 * adj.powf(1.0 / 2.4) - 0.055
+        };
+        *slot = (out * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+    for px in img.as_mut() {
+        *px = lut[*px as usize];
+    }
+}
+
 /// The header segments of a JPEG, then where its picture starts and ends.
 fn segments(data: &[u8]) -> Option<(Vec<jpeg::Segment>, usize, usize)> {
     let src = Src::mem(data.to_vec());

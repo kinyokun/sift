@@ -547,20 +547,30 @@ fn camera_details_match_real_samples() {
 #[cfg(feature = "develop")]
 #[test]
 fn raw_clip_stats_decodes_sensor_headroom() {
-    let mut tested = 0usize;
+    let mut tested_ok = 0usize;
+    let mut tested_unsupported = 0usize;
     for f in samples() {
         let n = name(&f);
-        if n == "Sony__ILCE-7M3__UNCOMPRESSED_14bit.ARW"
+        let meta = sift_core::meta::read(&f).unwrap_or_else(|e| panic!("{n}: meta {e}"));
+        if n == "Nikon__Z_8__Nikon_Z8_raw_high_efficiency_hight.NEF"
+            || n == "NIKON_CORPORATION__NIKON_Z5_2__High_Efficiency_1-1.NEF"
+        {
+            assert!(!meta.raw_clip_supported, "{n} should report raw_clip_supported=false");
+            assert!(sift_core::develop::raw_clip_stats(&f).is_err(), "{n} should fail raw_clip_stats");
+            tested_unsupported += 1;
+        } else if n == "Sony__ILCE-7M3__UNCOMPRESSED_14bit.ARW"
             || n == "Canon__EOS_6D__EOS_6D_RAW.CR2"
             || n == "Apple__iPhone_12_Pro__IMG_1361.DNG"
+            || n == "Nikon__Z_f__DSC_0040.NEF"
         {
+            assert!(meta.raw_clip_supported, "{n} should report raw_clip_supported=true");
             let st = sift_core::develop::raw_clip_stats(&f).unwrap_or_else(|e| panic!("{n}: {e}"));
             assert!(st.bit_depth >= 12 && st.bit_depth <= 16, "{n}: bps={}", st.bit_depth);
             assert!((0.0..=100.0).contains(&st.clipped_pct), "{n}: clipped={}", st.clipped_pct);
             assert!((0.0..=100.0).contains(&st.crushed_pct), "{n}: crushed={}", st.crushed_pct);
             assert!((0.0..=6.0).contains(&st.headroom_ev), "{n}: headroom={}", st.headroom_ev);
-            tested += 1;
+            tested_ok += 1;
         }
     }
-    assert!(samples().is_empty() || tested == 3, "tested {tested}");
+    assert!(samples().is_empty() || (tested_ok == 4 && tested_unsupported == 2), "ok={tested_ok} unsup={tested_unsupported}");
 }

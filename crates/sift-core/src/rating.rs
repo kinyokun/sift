@@ -189,6 +189,7 @@ enum XmpOp<'a> {
     Rating(u8),
     Flag(i8),
     Subjects(&'a [String]),
+    Exposure(f32),
 }
 
 impl XmpOp<'_> {
@@ -197,6 +198,7 @@ impl XmpOp<'_> {
             XmpOp::Rating(r) => xmp::set_rating(old, r),
             XmpOp::Flag(f) => xmp::set_label(old, xmp::flag_to_label(f)),
             XmpOp::Subjects(s) => xmp::set_subjects(old, s),
+            XmpOp::Exposure(ev) => xmp::set_exposure(old, ev),
         }
     }
 
@@ -205,6 +207,7 @@ impl XmpOp<'_> {
             XmpOp::Rating(r) => r == 0,
             XmpOp::Flag(f) => xmp::flag_to_label(f).is_none(),
             XmpOp::Subjects(s) => s.iter().all(|t| t.trim().is_empty()),
+            XmpOp::Exposure(ev) => !ev.is_finite() || (ev * 10.0).round() == 0.0,
         }
     }
 
@@ -218,6 +221,13 @@ impl XmpOp<'_> {
             XmpOp::Rating(r) => xmp::minimal_packet_with(r, None, &[]),
             XmpOp::Flag(f) => xmp::minimal_packet_with(0, xmp::flag_to_label(f), &[]),
             XmpOp::Subjects(s) => xmp::minimal_packet_with(0, None, s),
+            XmpOp::Exposure(ev) => {
+                let base = xmp::minimal_packet_with(0, None, &[]);
+                match xmp::set_exposure(&base, ev) {
+                    Some(Patch::Same(v) | Patch::Resized(v)) => v,
+                    None => base,
+                }
+            }
         }
     }
 }
@@ -350,6 +360,11 @@ pub fn write_flag(path: &Path, flag: i8) -> Result<Stored> {
 /// they write to a `.xmp` sidecar instead.
 pub fn write_subjects(path: &Path, subjects: &[String]) -> Result<Stored> {
     run_with_mtime(path, || write_op_inner(path, XmpOp::Subjects(subjects)))
+}
+
+/// Writes Adobe Camera Raw `crs:Exposure2012` to the `.xmp` sidecar (never modifying RAW files).
+pub fn write_exposure(path: &Path, ev: f32) -> Result<Stored> {
+    run_with_mtime(path, || write_op_inner(path, XmpOp::Exposure(ev)))
 }
 
 fn write_op_inner(path: &Path, op: XmpOp<'_>) -> Result<Stored> {

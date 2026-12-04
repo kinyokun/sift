@@ -56,6 +56,32 @@ fn main() {
         std::fs::write(&args[2], np3).expect("write");
         return;
     }
+    if args.first().map(String::as_str) == Some("--nikon-ev") {
+        // probe --nikon-ev <engine root> <nef> <outdir> <edge> : test Nikon SDK linear RAW EV (-2, -1, 0, +1, +2)
+        use sift_core::nikon::{Base, Engine, Recipe};
+        let engine = Engine::new(Path::new(&args[1]).to_path_buf());
+        let (nef, out, edge) = (Path::new(&args[2]), Path::new(&args[3]), args[4].parse::<u32>().unwrap());
+        std::fs::create_dir_all(out).unwrap();
+        for ev in [-2.0f64, -1.0, 0.0, 1.0, 2.0] {
+            let mut recipe = Recipe::base(Base::AsShot);
+            recipe.ev = ev;
+            let t = std::time::Instant::now();
+            let rendered = engine.render(nef, &recipe, edge).expect("nikon ev render");
+            let img = rendered.image;
+            let hist = sift_core::histogram::of(&img, None);
+            let mean: f64 = img.as_raw().iter().map(|&b| b as f64).sum::<f64>() / img.as_raw().len() as f64;
+            println!(
+                "ev={ev:+4.1}  {}x{}  {:.2}s  mean={mean:6.2}  shadows={:.2}%  highlights={:.2}%",
+                img.width(),
+                img.height(),
+                t.elapsed().as_secs_f32(),
+                hist.shadows * 100.0,
+                hist.highlights * 100.0
+            );
+            std::fs::write(out.join(format!("ev_{ev:+.1}.jpg")), sift_core::preview::encode_jpeg(&img, 90).unwrap()).unwrap();
+        }
+        return;
+    }
     if args.first().map(String::as_str) == Some("--nikon") {
         // probe --nikon <engine root> <nef> <outdir> <edge> [looks.NP3...] : develop with Nikon's renderer
         use sift_core::nikon::{Base, Engine, Recipe};

@@ -377,6 +377,8 @@ type State = {
   rawClip: Record<string, RawClipStats | "loading" | "error">;
   /** File name -> look chosen for that photo; saved with the folder's progress. */
   looks: Record<string, string>;
+  /** File name -> saved RAW exposure compensation in EV (-5..+5); saved with the folder's progress and used on export. */
+  exposures: Record<string, number>;
   /** File name -> confirmed crop; saved with the folder's progress and used on export. */
   crops: Record<string, CropBox>;
   /** File name -> quarter turns clockwise the photo was given (absent: as the camera says); saved with the
@@ -494,6 +496,8 @@ type State = {
   setTagFilter: (tagFilter: string[]) => void;
   /** Assigns a look to photos; `null` goes back to the photo as shot. */
   setLook: (ids: string[], look: string | null) => void;
+  /** Saves RAW exposure compensation in EV (-5..+5) for photos; `0` resets to as shot. */
+  setExposure: (ids: string[], ev: number) => void;
   setLibrary: (library: LookInfo[]) => void;
   /** Confirms a crop for photos; `null` restores the full frame. */
   setCrop: (ids: string[], crop: CropBox | null) => void;
@@ -552,6 +556,15 @@ export function lookOf(looks: Record<string, string>, item: Item): string | null
     if (l) return l;
   }
   return null;
+}
+
+/** The saved RAW exposure compensation (EV) for a shot, or 0 if untouched. */
+export function exposureOf(exposures: Record<string, number>, item: Item): number {
+  for (const p of item.paths) {
+    const ev = exposures[shotKey(item.dir, p)];
+    if (typeof ev === "number" && Number.isFinite(ev) && Math.abs(ev) >= 0.05) return Math.round(ev * 10) / 10;
+  }
+  return 0;
 }
 
 /** The flag of a shot: any of its files may carry it. */
@@ -851,6 +864,7 @@ export const useStore = create<State>((set, get) => {
     set({
       flags: patched(s.flags, changes.flags, sent.flags),
       looks: patched(s.looks, changes.looks, sent.looks),
+      exposures: patched(s.exposures, changes.exposures, sent.exposures),
       crops: patched(s.crops, changes.crops, sent.crops),
       turns: patched(s.turns, changes.turns, sent.turns),
       tagged: patched(s.tagged, changes.tagged, sent.tagged),
@@ -908,9 +922,9 @@ export const useStore = create<State>((set, get) => {
 
   const saveNow = () => {
     clearTimeout(saveTimer);
-    const { folder, flags, looks, crops, turns, viewer, filter, starFilter, hdrOnly, loading, subfolder, tags, tagged, tagFilter, order } = get();
+    const { folder, flags, looks, exposures, crops, turns, viewer, filter, starFilter, hdrOnly, loading, subfolder, tags, tagged, tagFilter, order } = get();
     if (!folder || loading) return;
-    const session: Session = { flags, looks, crops, turns, cursor: position(), viewer: !!viewer, filter, starFilter, hdrOnly, subfolder, tags, tagged, tagFilter, order };
+    const session: Session = { flags, looks, exposures, crops, turns, cursor: position(), viewer: !!viewer, filter, starFilter, hdrOnly, subfolder, tags, tagged, tagFilter, order };
     api
       .saveSession(folder, session, resultDirs(get().items))
       .then((changes) => changes && takeResults(folder, session, changes))
@@ -1205,7 +1219,7 @@ export const useStore = create<State>((set, get) => {
       metas: fresh(metas),
       rawClip: fresh(rawClip),
       viewer: shown,
-      selection: kept.length ? kept : at ? [at] : [],
+      selection: kept.length ? kept : selection.length && at ? [at] : [],
       cursor: at,
     });
     return { added, removed, changed, lost: !!viewer && !now.has(viewer.ids[viewer.index]) };
@@ -1296,6 +1310,7 @@ export const useStore = create<State>((set, get) => {
       itemById: indexOf(items),
       flags: rekey(s.flags, keys),
       looks: rekey(s.looks, keys),
+      exposures: rekey(s.exposures, keys),
       crops: rekey(s.crops, keys),
       turns: rekey(s.turns, keys),
       tagged: rekey(s.tagged, keys),
@@ -1334,7 +1349,7 @@ export const useStore = create<State>((set, get) => {
     if (!visibleItems(get()).some((it) => it.id === item.id))
       set({ filter: "all", starFilter: [], hdrOnly: false, cameraFilter: null, lensFilter: null, focalFilter: null, typeFilter: "all", tagFilter: [], subfolder: null, query: "" });
     const cell = cellOf(item.id);
-    set({ selection: [cell], cursor: cell });
+    set({ selection: [], cursor: cell });
     get().openViewer(item.id);
     return true;
   };
@@ -1370,6 +1385,7 @@ export const useStore = create<State>((set, get) => {
     metas: {},
     rawClip: {},
     looks: {},
+    exposures: {},
     crops: {},
     turns: {},
     library: [],
@@ -1479,6 +1495,7 @@ export const useStore = create<State>((set, get) => {
         focals: {},
         flags: {},
         looks: {},
+        exposures: {},
         crops: {},
         turns: {},
         tags: [],
@@ -1523,6 +1540,7 @@ export const useStore = create<State>((set, get) => {
             ...saved,
             flags: patched(saved?.flags ?? {}, changes.flags),
             looks: patched(saved?.looks ?? {}, changes.looks),
+            exposures: patched(saved?.exposures ?? {}, changes.exposures),
             crops: patched(saved?.crops ?? {}, changes.crops),
             turns: patched(saved?.turns ?? {}, changes.turns),
             tagged: patched(saved?.tagged ?? {}, changes.tagged),
@@ -1546,6 +1564,7 @@ export const useStore = create<State>((set, get) => {
             subfolder,
             flags: baseFlags,
             looks: saved?.looks ?? {},
+            exposures: saved?.exposures ?? {},
             crops: saved?.crops ?? {},
             turns: saved?.turns ?? {},
             tags,
@@ -1557,15 +1576,15 @@ export const useStore = create<State>((set, get) => {
             filter: (saved?.filter as FlagFilter) ?? "all",
             starFilter: parseStarFilter(saved),
             hdrOnly: saved?.hdrOnly ?? false,
-            selection: at ? [at.id] : [],
+            selection: [],
             cursor: at?.id ?? null,
             ...patch,
           });
           const opened = !!file && showFile(file);
           if (!opened && at && saved?.viewer) get().openViewer(at.id);
-          // A fresh folder starts on its first photo, so keys work straight away.
+          // A fresh folder starts on its first photo, so keys work straight away; nothing is selected until the user selects it.
           const first = at || opened ? null : visibleEntries(get())[0];
-          if (first) set({ selection: [first.id], cursor: first.id });
+          if (first) set({ cursor: first.id });
           if (layout) settle();
           const recents = [path, ...get().settings.recents.filter((r) => r !== path)].slice(0, MAX_RECENTS);
           get().setSettings({ recents });
@@ -1620,6 +1639,7 @@ export const useStore = create<State>((set, get) => {
         lenses: {},
         focals: {},
         rawClip: {},
+        exposures: {},
         cameraFilter: null,
         lensFilter: null,
         focalFilter: null,
@@ -1661,7 +1681,7 @@ export const useStore = create<State>((set, get) => {
           stacks: [],
           stackOf: {},
           viewer: null,
-          selection: keep ? [keep.id] : [],
+          selection: [],
           cursor: keep?.id ?? null,
           ...(layout ? layout() : undefined),
         });
@@ -1678,7 +1698,7 @@ export const useStore = create<State>((set, get) => {
     setSubfolder: (subfolder) => {
       set({ subfolder, selection: [], cursor: null });
       const first = visibleEntries(get())[0];
-      if (first) set({ selection: [first.id], cursor: first.id });
+      if (first) set({ cursor: first.id });
       save();
     },
 
@@ -1731,7 +1751,7 @@ export const useStore = create<State>((set, get) => {
         cursor: null,
       });
       const first = visibleEntries(get())[0];
-      if (first) set({ selection: [first.id], cursor: first.id });
+      if (first) set({ cursor: first.id });
       save();
     },
     removeRecent: (path) => {
@@ -1821,7 +1841,7 @@ export const useStore = create<State>((set, get) => {
       const id = cellOf(v.ids[v.index]);
       // A selection made in the grid survives a look at one of its photos.
       const { selection } = get();
-      set({ viewer: null, selection: selection.length > 1 && selection.includes(id) ? selection : [id], cursor: id });
+      set({ viewer: null, selection: selection.includes(id) ? selection : [], cursor: id });
       save();
     },
     setViewerIndex: (index) => {
@@ -1999,6 +2019,25 @@ export const useStore = create<State>((set, get) => {
       set({ looks: next });
       save();
     },
+    setExposure: (ids, ev) => {
+      const { itemById, exposures, settings } = get();
+      const clamped = Number.isFinite(ev) ? Math.round(Math.max(-5, Math.min(5, ev)) * 10) / 10 : 0;
+      const next = { ...exposures };
+      const rawPaths: string[] = [];
+      for (const id of ids) {
+        const item = itemById.get(id);
+        for (const p of item?.paths ?? []) {
+          if (Math.abs(clamped) >= 0.05) next[shotKey(item!.dir, p)] = clamped;
+          else delete next[shotKey(item!.dir, p)];
+          if (isRawPath(p)) rawPaths.push(p);
+        }
+      }
+      set({ exposures: next });
+      save();
+      if (settings.xmpSync && rawPaths.length) {
+        void api.syncXmpExposure(rawPaths, clamped).catch(() => {});
+      }
+    },
     setLibrary: (library) => set({ library }),
 
     setCrop: (ids, crop) => {
@@ -2044,13 +2083,15 @@ export const useStore = create<State>((set, get) => {
       if (cached) return Promise.resolve(cached);
       let pending = pendingMeta.get(id);
       if (!pending) {
+        const raw = get().itemById.get(id)?.paths.find((p) => p !== id);
+        // A JPEG has no RAW format info, so the RAW beside it is nearly always read too: at the same time, as one after the other doubles the wait on a network share.
+        const early = raw && isRawPath(raw) ? api.readMeta(raw).catch(() => null) : null;
         pending = api
           .readMeta(id)
           .then(async (meta) => {
-            // An edited or re-saved JPEG may have lost its maker notes or RAW format info; the paired RAW still has them.
-            const raw = get().itemById.get(id)?.paths.find((p) => p !== id);
-            if ((!meta.af || !meta.look || !meta.details?.raw_format) && raw) {
-              const other = await api.readMeta(raw).catch(() => null);
+            // An edited or re-saved JPEG may have lost its maker notes, RAW format info, or RAW sensor clip capability; the paired RAW still has them.
+            if (raw && (!meta.af || !meta.look || !meta.details?.raw_format || (!meta.raw && isRawPath(raw)))) {
+              const other = await (early ?? api.readMeta(raw).catch(() => null));
               if (other) {
                 const md = meta.details;
                 const od = other.details;
@@ -2058,6 +2099,7 @@ export const useStore = create<State>((set, get) => {
                   ...meta,
                   af: meta.af ?? other.af ?? null,
                   look: meta.look ?? other.look ?? null,
+                  raw_clip_supported: !!(meta.raw_clip_supported || other.raw_clip_supported),
                   exif: {
                     ...meta.exif,
                     lens: meta.exif.lens ?? other.exif.lens,

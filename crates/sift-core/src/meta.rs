@@ -34,6 +34,8 @@ pub struct Meta {
     pub preview_height: u32,
     /// True when a RAW only embeds a small preview and needs a full decode to check focus.
     pub low_res: bool,
+    /// True when linear RAW sensor highlight diagnostics (`raw_clip_stats`) are supported for this file.
+    pub raw_clip_supported: bool,
     pub hdr: Option<Hdr>,
 }
 
@@ -567,6 +569,10 @@ pub fn read(path: &Path) -> Result<Meta> {
             (pw, ph) = (w, h);
         }
     }
+    #[cfg(feature = "develop")]
+    let raw_clip_supported = raw && crate::develop::can_raw_clip(path, &p, &exif, &details);
+    #[cfg(not(feature = "develop"))]
+    let raw_clip_supported = false;
     Ok(Meta {
         format: p.format,
         raw,
@@ -581,6 +587,7 @@ pub fn read(path: &Path) -> Result<Meta> {
         preview_width: pw,
         preview_height: ph,
         low_res,
+        raw_clip_supported,
         hdr: hdr::of(&src, &p),
     })
 }

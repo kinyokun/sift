@@ -132,6 +132,8 @@ export type Meta = {
   preview_width: number;
   preview_height: number;
   low_res: boolean;
+  /** True when linear RAW sensor highlight diagnostics (`raw_clip_stats`) are supported for this file. */
+  raw_clip_supported?: boolean;
   hdr?: Hdr | null;
 };
 
@@ -265,6 +267,8 @@ export type Session = {
   hdrOnly?: boolean;
   /** File name -> look id chosen for that photo (absent: as shot). */
   looks?: Record<string, string>;
+  /** File name -> RAW exposure compensation in EV (-5..+5, absent: 0). */
+  exposures?: Record<string, number>;
   /** File name -> confirmed crop as normalised [x, y, width, height]. */
   crops?: Record<string, CropBox>;
   /** File name -> quarter turns clockwise (1 to 3) the photo was given. */
@@ -286,6 +290,7 @@ export type Session = {
 export type SessionChanges = {
   flags?: Record<string, number | null>;
   looks?: Record<string, string | null>;
+  exposures?: Record<string, number | null>;
   crops?: Record<string, CropBox | null>;
   turns?: Record<string, number | null>;
   tagged?: Record<string, string[] | null>;
@@ -308,9 +313,10 @@ export const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 export const shotKey = (dir: string | undefined, path: string) => (dir ? `${dir}/${fileName(path)}` : fileName(path));
 
 /** URL of a rendition served by the app's `sift://` protocol. */
-/** `sdr`: an HDR photo comes as an ordinary picture. */
-export function imageUrl(kind: ImageKind, path: string, version: number, edge = 0, look?: string, sdr = false): string {
-  const extra = (look ? `&l=${encodeURIComponent(look)}` : "") + (sdr ? "&sdr=1" : "");
+/** `sdr`: an HDR photo comes as an ordinary picture. `ev`: optional exposure compensation in EV. */
+export function imageUrl(kind: ImageKind, path: string, version: number, edge = 0, look?: string, sdr = false, ev = 0): string {
+  const evNorm = Number.isFinite(ev) ? Math.round(ev * 10) / 10 : 0;
+  const extra = (look ? `&l=${encodeURIComponent(look)}` : "") + (sdr ? "&sdr=1" : "") + (evNorm ? `&ev=${evNorm}` : "");
   return `${convertFileSrc(kind, "sift")}?p=${encodeURIComponent(path)}&v=${version}&e=${edge}${extra}`;
 }
 
@@ -340,6 +346,8 @@ export const api = {
   syncXmpFlag: (paths: string[], flag: number) => invoke<"embedded" | "sidecar" | "none">("sync_xmp_flag", { paths, flag }),
   /** Writes tag names to standard XMP `dc:subject` (RAW always uses `.xmp` sidecar). */
   syncXmpTags: (paths: string[], tags: string[]) => invoke<"embedded" | "sidecar" | "none">("sync_xmp_tags", { paths, tags }),
+  /** Writes RAW exposure compensation (`crs:Exposure2012`) to `.xmp` sidecars (never modifies RAW files). */
+  syncXmpExposure: (paths: string[], ev: number) => invoke<"embedded" | "sidecar" | "none">("sync_xmp_exposure", { paths, ev }),
   /** Deletes shots, each given as its files: into the trash, or with `forGood` at once. `failed` are the shots,
    * by their place in the list, that are still there, and `reason` is why the first of them is. */
   deletePhotos: (shots: string[][], forGood: boolean) => invoke<{ failed: number[]; reason: string | null }>("delete_photos", { shots, forGood }),
@@ -356,14 +364,16 @@ export const api = {
     folders: TagFolder[],
     turns: Record<string, number>,
     output: Output,
-  ) => invoke<CopyReport>("export_files", { shots, dest, plan: { kind, rename, looks, crops, folders, turns, output } }),
+    exposures: Record<string, number> = {},
+  ) => invoke<CopyReport>("export_files", { shots, dest, plan: { kind, rename, looks, exposures, crops, folders, turns, output } }),
   listLooks: () => invoke<LookInfo[]>("list_looks"),
   importLooks: (sources: string[]) => invoke<LookInfo[]>("import_looks", { sources }),
   removeLook: (id: string) => invoke<LookInfo[]>("remove_look", { id }),
   /** Saves the Picture Control a photo was shot with to the look library; resolves to its id. */
   saveCameraLook: (path: string) => invoke<string>("save_camera_look", { path }),
-  /** `crop` is a rectangle of the upright photo. */
-  histogram: (path: string, look: string | null, edge: number, crop: [number, number, number, number] | null) => invoke<Histogram>("histogram", { path, look, edge, crop }),
+  /** `crop` is a rectangle of the upright photo; `ev` is exposure compensation in EV. */
+  histogram: (path: string, look: string | null, edge: number, crop: [number, number, number, number] | null, ev = 0) =>
+    invoke<Histogram>("histogram", { path, look, edge, crop, ev }),
   /** True sensor-level RAW highlight clipping & headroom diagnostics (decoded on demand). */
   rawClipStats: (path: string) => invoke<RawClipStats>("raw_clip_stats", { path }),
   exportNames: (shots: string[][], rename: Rename) => invoke<string[]>("export_names", { shots, rename }),
@@ -382,16 +392,17 @@ export const api = {
     folders: TagFolder[],
     turns: Record<string, number>,
     output: Output,
-  ) => invoke<CopyReport>("export_framed", { request: { files, dest, options, max_edge: maxEdge, rename, looks, sources, crops, folders, turns, output } }),
-  /** A small JPEG of a photo as it will be exported: turned, cropped, watermarked and, given frame options, framed. */
-  previewExport: (path: string, options: FrameOptions | null, output: Output, turn: number, crop: CropBox | null) =>
-    invoke<ArrayBuffer>("preview_export", { path, options, output, turn, crop }),
+    exposures: Record<string, number> = {},
+  ) => invoke<CopyReport>("export_framed", { request: { files, dest, options, max_edge: maxEdge, rename, looks, exposures, sources, crops, folders, turns, output } }),
+  /** A small JPEG of a photo as it will be exported: rendered with look/EV, turned, cropped, watermarked and framed. */
+  previewExport: (path: string, options: FrameOptions | null, output: Output, turn: number, crop: CropBox | null, look: string | null = null, ev = 0) =>
+    invoke<ArrayBuffer>("preview_export", { path, options, output, turn, crop, look, ev }),
   /** Opens files in another program (an `.app` on macOS, an `.exe` on Windows). */
   openWith: (paths: string[], program: string) => invoke<void>("open_with", { paths, program }),
   /** Starts dragging files out of the window while the mouse button is down (macOS, Windows). */
   dragOut: (paths: string[], icon: string, turn: number) => invoke<void>("drag_out", { paths, icon, turn }),
   /** Puts a photo's picture on the clipboard, turned by `turn` quarter turns (desktop). */
-  copyImage: (path: string, turn: number) => invoke<void>("copy_image", { path, turn }),
+  copyImage: (path: string, turn: number, look: string | null = null, ev = 0) => invoke<void>("copy_image", { path, turn, look, ev }),
   /** Files the system asked Sift to open (Open With, a double click, the command line) since the last call. */
   takeOpened: () => invoke<string[]>("take_opened"),
   /** The folder to open for a path, and the photo in it to show when the path is a photo. Fails with a toast code. */

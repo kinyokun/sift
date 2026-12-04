@@ -139,6 +139,7 @@ pub fn run() {
             commands::set_rating,
             commands::sync_xmp_flag,
             commands::sync_xmp_tags,
+            commands::sync_xmp_exposure,
             commands::delete_photos,
             commands::locate_eyes,
             commands::develop_raw,

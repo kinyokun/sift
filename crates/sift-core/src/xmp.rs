@@ -5,6 +5,7 @@ use crate::io::{find, rfind};
 
 const NS_XMP: &str = "http://ns.adobe.com/xap/1.0/";
 const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
+const NS_CRS: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
 
 pub enum Patch {
     /// Same byte length as the input: safe to overwrite in place.
@@ -165,6 +166,14 @@ pub fn flag_to_label(flag: i8) -> Option<&'static str> {
 /// Reads Sift's pick/reject flag mapped from `xmp:Label`, if recognized.
 pub fn read_flag(xmp: &[u8]) -> Option<i8> {
     read_label(xmp).as_deref().and_then(label_to_flag)
+}
+
+/// Exposure compensation stored in Adobe Camera Raw `crs:Exposure2012` (in EV, `-5.0..=+5.0`).
+pub fn read_exposure(xmp: &[u8]) -> Option<f32> {
+    let span = locate_prop(xmp, b"crs:Exposure2012")?;
+    let v: f32 = std::str::from_utf8(&xmp[span.val_start..span.val_end]).ok()?.trim().parse().ok()?;
+    let rounded = (v.clamp(-5.0, 5.0) * 10.0).round() / 10.0;
+    (rounded.abs() >= 0.05).then_some(rounded)
 }
 
 /// Locates `<dc:subject ...>...</dc:subject>` or self-closing `<dc:subject .../>`.
@@ -368,12 +377,49 @@ pub fn set_subjects(xmp: &[u8], subjects: &[String]) -> Option<Patch> {
     }
 }
 
-/// True when `xmp` is a Sift-created packet carrying no rating, label, or tags.
+/// Sets or clears Adobe Camera Raw `crs:Exposure2012` in an XMP packet.
+pub fn set_exposure(xmp: &[u8], ev: f32) -> Option<Patch> {
+    let steps = if ev.is_finite() { (ev.clamp(-5.0, 5.0) * 10.0).round() as i32 } else { 0 };
+    let val = (steps != 0).then(|| format!("{:+.2}", steps as f32 / 10.0));
+    if let Some(span) = locate_prop(xmp, b"crs:Exposure2012") {
+        let mut out = xmp.to_vec();
+        match val {
+            Some(v) => {
+                let old_len = span.val_end - span.val_start;
+                out.splice(span.val_start..span.val_end, v.bytes());
+                let pad_at = span.after + v.len() - old_len;
+                return Some(refit(out, xmp.len(), pad_at));
+            }
+            None => {
+                out.drain(span.full_start..span.after);
+                let pad_at = span.full_start.min(out.len());
+                return Some(refit(out, xmp.len(), pad_at));
+            }
+        }
+    }
+    let Some(v) = val else {
+        return Some(Patch::Same(xmp.to_vec()));
+    };
+    let d = find(xmp, b"<rdf:Description")?;
+    let close = d + xmp[d..].iter().position(|&b| b == b'>')?;
+    let at = if xmp[close - 1] == b'/' { close - 1 } else { close };
+    let mut add = String::new();
+    if find(&xmp[..close], b"xmlns:crs=").is_none() {
+        add.push_str(&format!(" xmlns:crs=\"{NS_CRS}\""));
+    }
+    add.push_str(&format!(" crs:Exposure2012=\"{v}\""));
+    let mut out = xmp.to_vec();
+    out.splice(at..at, add.bytes());
+    Some(refit(out, xmp.len(), at))
+}
+
+/// True when `xmp` is a Sift-created packet carrying no rating, label, tags, or exposure.
 pub fn is_empty_sift_packet(xmp: &[u8]) -> bool {
     find(xmp, b"x:xmptk=\"Sift\"").is_some()
         && read_rating(xmp).unwrap_or(0) == 0
         && read_label(xmp).is_none()
         && read_subjects(xmp).is_empty()
+        && read_exposure(xmp).is_none()
 }
 
 /// A standalone packet, used for sidecars and for files that have no XMP yet.
@@ -528,5 +574,24 @@ mod tests {
         assert_eq!(read_rating(&grown), Some(4));
         assert_eq!(read_flag(&grown), Some(1));
         assert_eq!(read_subjects(&grown), vec!["Client", "Hero"]);
+    }
+
+    #[test]
+    fn exposure_round_trips_in_place_and_clears() {
+        let padded = format!(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Sift\"><rdf:RDF><rdf:Description rdf:about=\"\" xmlns:xmp=\"{NS_XMP}\"/></rdf:RDF></x:xmpmeta>{}<?xpacket end=\"w\"?>",
+            " ".repeat(128)
+        );
+        let plus = same(set_exposure(padded.as_bytes(), 1.3));
+        assert_eq!(plus.len(), padded.len());
+        assert_eq!(read_exposure(&plus), Some(1.3));
+        assert!(!is_empty_sift_packet(&plus));
+
+        let minus = same(set_exposure(&plus, -2.5));
+        assert_eq!(read_exposure(&minus), Some(-2.5));
+
+        let cleared = same(set_exposure(&minus, 0.0));
+        assert_eq!(read_exposure(&cleared), None);
+        assert!(is_empty_sift_packet(&cleared));
     }
 }

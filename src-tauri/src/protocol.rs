@@ -23,6 +23,20 @@ fn query_u64(uri: &tauri::http::Uri, key: &str) -> Option<u64> {
     query(uri, key)?.parse().ok()
 }
 
+/// Normalises exposure compensation in EV to tenths of a stop (`-50..=50` for `-5.0..=+5.0 EV`).
+pub fn ev_steps(ev: f32) -> i32 {
+    if ev.is_finite() {
+        (ev.clamp(-5.0, 5.0) * 10.0).round() as i32
+    } else {
+        0
+    }
+}
+
+fn query_ev(uri: &tauri::http::Uri) -> f32 {
+    let raw = query(uri, "ev").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+    ev_steps(raw) as f32 / 10.0
+}
+
 /// Pictures that `preview::full` returns directly from disk without decoding/re-encoding.
 fn is_passthrough_full(path: &Path) -> bool {
     formats::is_jpeg(path)
@@ -76,17 +90,27 @@ fn original_v(state: &AppState, path: &Path, url_v: Option<u64>) -> sift_core::R
 /// Part of the cache key of rendered looks; bump when look rendering changes.
 const LOOK_RENDER_VERSION: u32 = 11;
 
-/// Develops a NEF with Nikon's own renderer: the camera's Standard Picture
-/// Control for "no look" and `.cube` looks, the Picture Control itself for
-/// NP3 looks. A custom tone curve in an NP3 is developed by the SDK too, from
-/// a copy of the file with the look recorded in it; only where the file
-/// cannot take it is the curve applied afterwards by us.
-fn nikon_pixels(state: &AppState, engine: &sift_core::nikon::Engine, path: &Path, look: &str, edge: u32) -> Result<image::RgbImage, String> {
+/// Develops a NEF with Nikon's own renderer: As Shot when `look` is `None`,
+/// Standard for "no look" and `.cube` looks, or the Picture Control itself for
+/// NP3 looks — always applying linear RAW exposure compensation `ev` (`-5..+5`).
+/// A custom tone curve in an NP3 is developed by the SDK too, from a copy of
+/// the file with the look recorded in it; only where the file cannot take it is
+/// the curve applied afterwards by us.
+fn nikon_pixels(state: &AppState, engine: &sift_core::nikon::Engine, path: &Path, look: Option<&str>, ev: f64, edge: u32) -> Result<image::RgbImage, String> {
     use sift_core::nikon::{Base, Recipe};
-    let look = if look == NO_LOOK { None } else { Some(state.look(look)?) };
-    let recipe = look.as_ref().and_then(|l| l.np3.as_ref()).map_or_else(|| Recipe::base(Base::Standard), |np3| np3.recipe());
+    let look_id = look.filter(|l| !l.is_empty());
+    let look_obj = match look_id {
+        None | Some(NO_LOOK) => None,
+        Some(id) => Some(state.look(id)?),
+    };
+    let mut recipe = match (look_id, look_obj.as_ref().and_then(|l| l.np3.as_ref())) {
+        (_, Some(np3)) => np3.recipe(),
+        (None, _) => Recipe::base(Base::AsShot),
+        (Some(_), None) => Recipe::base(Base::Standard),
+    };
+    recipe.ev = ev;
     let sift_core::nikon::Rendered { image: mut img, recorded } = engine.render(path, &recipe, edge).map_err(|e| e.to_string())?;
-    match look.as_deref() {
+    match look_obj.as_deref() {
         Some(sift_core::look::Look { np3: Some(_), .. }) if recorded => {}
         Some(sift_core::look::Look { np3: Some(np3), .. }) => np3.apply_curve(&mut img),
         Some(cube) => cube.lut.apply(&mut img),
@@ -98,12 +122,32 @@ fn nikon_pixels(state: &AppState, engine: &sift_core::nikon::Engine, path: &Path
 /// Marks a photo that should be shown without any look.
 pub const NO_LOOK: &str = "original";
 
+/// Upright pixels of `path` with optional library look and exposure compensation `ev`.
+/// Nikon NEF/NRW files with Nikon's SDK develop `ev` natively on linear 14-bit RAW data;
+/// other files apply exact sRGB-linear photographic EV gain (`2^ev`).
+pub fn look_pixels_ev(state: &AppState, path: &Path, look: Option<&str>, ev: f32, edge: u32) -> Result<image::RgbImage, String> {
+    let steps = ev_steps(ev);
+    let ev_f = steps as f32 / 10.0;
+    let look_id = look.filter(|l| !l.is_empty());
+    if let Some(engine) = state.nikon_for(path) {
+        return nikon_pixels(state, &engine, path, look_id, ev_f as f64, edge);
+    }
+    let mut img = match look_id {
+        Some(id) => look_pixels(state, path, id, edge)?,
+        None => pixels(state, path, if edge == 0 { u32::MAX } else { edge }).map_err(|e| e.to_string())?,
+    };
+    if steps != 0 {
+        sift_core::edit::apply_ev(&mut img, ev_f);
+    }
+    Ok(img)
+}
+
 /// Upright pixels of `path` with a library look applied (or, for
 /// [`NO_LOOK`], the plain rendering). RAW files start from the rendering
 /// without the in-camera look, so looks are not stacked on top of each other.
 pub fn look_pixels(state: &AppState, path: &Path, look: &str, edge: u32) -> Result<image::RgbImage, String> {
     if let Some(engine) = state.nikon_for(path) {
-        return nikon_pixels(state, &engine, path, look, edge);
+        return nikon_pixels(state, &engine, path, Some(look), 0.0, edge);
     }
     let base = if let Some(hit) = state.look_base_get(path, edge) {
         hit
@@ -133,23 +177,34 @@ pub const HISTOGRAM_EDGE: u32 = 512;
 const CLIP_EDGE: u32 = 1280;
 
 /// A small upright copy (long edge about `size`) of what the viewer shows for
-/// `path` (`look` and `edge` as in the viewer's image request), for the
+/// `path` (`look`, `ev`, and `edge` as in the viewer's image request), for the
 /// histogram and the clipping warning.
-pub fn analysis_pixels(state: &AppState, path: &Path, look: Option<&str>, edge: u32, size: u32) -> sift_core::Result<image::RgbImage> {
-    match look {
-        None => pixels(state, path, size),
-        // The viewer shows the cached "orig" rendition here, not a look render.
-        Some(NO_LOOK) if formats::is_raw(path) && state.nikon_for(path).is_none() => preview::decode_upright_at(&original(state, path)?, size),
-        Some(look) => preview::decode_upright_at(&look_jpeg(state, path, look, edge.min(MAX_LOOK_EDGE), None)?, size),
+pub fn analysis_pixels(state: &AppState, path: &Path, look: Option<&str>, ev: f32, edge: u32, size: u32) -> sift_core::Result<image::RgbImage> {
+    let steps = ev_steps(ev);
+    let ev_f = steps as f32 / 10.0;
+    let look_id = look.filter(|l| !l.is_empty());
+    // When Nikon SDK renders linear RAW EV (or a look on a NEF), reuse that exact cached rendition.
+    if steps != 0 && state.nikon_for(path).is_some() {
+        return preview::decode_upright_at(&look_jpeg_ev(state, path, look_id, ev_f, edge.min(MAX_LOOK_EDGE), None)?, size);
     }
+    let mut img = match look_id {
+        None => pixels(state, path, size)?,
+        // The viewer shows the cached "orig" rendition here, not a look render.
+        Some(NO_LOOK) if formats::is_raw(path) && state.nikon_for(path).is_none() => preview::decode_upright_at(&original(state, path)?, size)?,
+        Some(look) => preview::decode_upright_at(&look_jpeg_ev(state, path, Some(look), 0.0, edge.min(MAX_LOOK_EDGE), None)?, size)?,
+    };
+    if steps != 0 {
+        sift_core::edit::apply_ev(&mut img, ev_f);
+    }
+    Ok(img)
 }
 
 /// The clipping warning for what the viewer shows: a transparent PNG with
 /// blown highlights in red and crushed shadows in blue.
-fn clipping_png(state: &AppState, path: &Path, look: Option<&str>, edge: u32) -> sift_core::Result<Vec<u8>> {
+fn clipping_png(state: &AppState, path: &Path, look: Option<&str>, ev: f32, edge: u32) -> sift_core::Result<Vec<u8>> {
     use image::codecs::png::{CompressionType, FilterType, PngEncoder};
     use image::ImageEncoder;
-    let mask = sift_core::histogram::clipping_mask(&analysis_pixels(state, path, look, edge, CLIP_EDGE)?);
+    let mask = sift_core::histogram::clipping_mask(&analysis_pixels(state, path, look, ev, edge, CLIP_EDGE)?);
     let mut out = Vec::with_capacity(64 * 1024);
     PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::NoFilter)
         .write_image(mask.as_raw(), mask.width(), mask.height(), image::ExtendedColorType::Rgba8)
@@ -207,13 +262,23 @@ pub fn busy_response() -> Response<Vec<u8>> {
         .expect("static headers are valid")
 }
 
-fn look_jpeg(state: &AppState, path: &Path, look: &str, edge: u32, url_v: Option<u64>) -> sift_core::Result<Vec<u8>> {
+fn look_cache_kind(state: &AppState, path: &Path, look: Option<&str>, ev: f32) -> String {
     // Renders by Nikon's SDK and by our own approximation never share a cache entry.
     let engine = if state.nikon_for(path).is_some() { "n" } else { "" };
-    let kind = format!("look{LOOK_RENDER_VERSION}{engine}-{}", crate::state::path_hash(Path::new(look)));
+    let look_key = look.filter(|l| !l.is_empty()).unwrap_or("as-shot");
+    let steps = ev_steps(ev);
+    if steps == 0 {
+        format!("look{LOOK_RENDER_VERSION}{engine}-{}", crate::state::path_hash(Path::new(look_key)))
+    } else {
+        format!("look{LOOK_RENDER_VERSION}{engine}-{}-ev{steps}", crate::state::path_hash(Path::new(look_key)))
+    }
+}
+
+fn look_jpeg_ev(state: &AppState, path: &Path, look: Option<&str>, ev: f32, edge: u32, url_v: Option<u64>) -> sift_core::Result<Vec<u8>> {
+    let kind = look_cache_kind(state, path, look, ev);
     let file = state.cache_file_versioned(&kind, path, edge, url_v);
     state.cached_bytes(&file, || {
-        let img = look_pixels(state, path, look, edge).map_err(Error::Decode)?;
+        let img = look_pixels_ev(state, path, look, ev, edge).map_err(Error::Decode)?;
         preview::encode_jpeg(&img, if edge == 0 { DEVELOP_QUALITY } else { SCREEN_QUALITY })
     })
 }
@@ -243,9 +308,12 @@ fn cache_key_for(state: &AppState, uri: &tauri::http::Uri) -> Option<PathBuf> {
         "dev" => state.cache_file_versioned("dev4", &path, 0, url_v),
         "orig" => state.cache_file_versioned("orig3", &path, 0, url_v),
         "look" => {
-            let look = query(uri, "l")?;
-            let engine = if state.nikon_for(&path).is_some() { "n" } else { "" };
-            let k = format!("look{LOOK_RENDER_VERSION}{engine}-{}", crate::state::path_hash(Path::new(&look)));
+            let look = query(uri, "l");
+            let ev = query_ev(uri);
+            if look.as_deref().is_none_or(str::is_empty) && ev_steps(ev) == 0 {
+                return None;
+            }
+            let k = look_cache_kind(state, &path, look.as_deref(), ev);
             state.cache_file_versioned(&k, &path, edge.min(MAX_LOOK_EDGE), url_v)
         }
         "screen" => {
@@ -301,9 +369,12 @@ pub fn mem_hit(state: &AppState, uri: &tauri::http::Uri) -> Option<Response<Vec<
         "dev" => crate::state::cache_file_for_stamp(&state.cache_dir, "dev4", &path, 0, stamp.len, stamp.mtime_ns),
         "orig" => crate::state::cache_file_for_stamp(&state.cache_dir, "orig3", &path, 0, stamp.len, stamp.mtime_ns),
         "look" => {
-            let look = query(uri, "l")?;
-            let engine = if state.nikon_for(&path).is_some() { "n" } else { "" };
-            let k = format!("look{LOOK_RENDER_VERSION}{engine}-{}", crate::state::path_hash(Path::new(&look)));
+            let look = query(uri, "l");
+            let ev = query_ev(uri);
+            if look.as_deref().is_none_or(str::is_empty) && ev_steps(ev) == 0 {
+                return None;
+            }
+            let k = look_cache_kind(state, &path, look.as_deref(), ev);
             crate::state::cache_file_for_stamp(&state.cache_dir, &k, &path, edge.min(MAX_LOOK_EDGE), stamp.len, stamp.mtime_ns)
         }
         "screen" => {
@@ -443,8 +514,15 @@ fn image(state: &AppState, uri: &tauri::http::Uri) -> Result<Vec<u8>, String> {
         "live" if formats::is_jpeg(&path) || formats::is_heif(&path) => sift_core::live::extract_motion_photo(&path),
         "dev" => developed_v(state, &path, url_v),
         "orig" => original_v(state, &path, url_v),
-        "look" => look_jpeg(state, &path, &query(uri, "l").ok_or("missing look")?, edge.min(MAX_LOOK_EDGE), url_v),
-        "clip" => clipping_png(state, &path, query(uri, "l").as_deref(), edge),
+        "look" => {
+            let look = query(uri, "l");
+            let ev = query_ev(uri);
+            if look.as_deref().is_none_or(str::is_empty) && ev_steps(ev) == 0 {
+                return Err("missing look".into());
+            }
+            look_jpeg_ev(state, &path, look.as_deref(), ev, edge.min(MAX_LOOK_EDGE), url_v)
+        }
+        "clip" => clipping_png(state, &path, query(uri, "l").as_deref(), query_ev(uri), edge),
         _ => return Err(format!("unknown image kind: {kind}")),
     };
     out.map_err(|e| e.to_string())

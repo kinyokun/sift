@@ -197,6 +197,57 @@ fn reference(path: &Path) -> Option<RgbImage> {
     Some(preview::recorded(img, p.recorded_crop()))
 }
 
+/// Fast, zero-I/O check predicting whether [`raw_clip_stats`] can decode the
+/// linear RAW sensor data of `path` using the already-parsed container headers
+/// and metadata (never reading or mapping the full RAW payload).
+pub fn can_raw_clip(
+    path: &Path,
+    p: &crate::container::Parsed,
+    exif: &crate::exif::Exif,
+    details: &crate::camera::CameraDetails,
+) -> bool {
+    use std::collections::HashSet;
+    use std::sync::OnceLock;
+
+    if !crate::formats::is_raw(path) {
+        return false;
+    }
+    let ext = crate::formats::ext_of(path);
+    // Formats that `rawler` has no sensor decoder for.
+    if matches!(ext.as_str(), "crm" | "gpr" | "fff" | "arq" | "nefx") {
+        return false;
+    }
+    // Nikon High Efficiency / High Efficiency* (TicoRAW) is not supported by rawler.
+    if details
+        .raw_format
+        .as_deref()
+        .is_some_and(|f| f.contains("High Efficiency"))
+    {
+        return false;
+    }
+    // Standard DNG files are decoded via DngDecoder regardless of the camera table,
+    // as long as the RAW SubIFD compression is one rawler supports.
+    if p.raw_info.is_dng || ext == "dng" {
+        return matches!(p.raw_info.compression, Some(1 | 7 | 8 | 0x884c | 52546) | None);
+    }
+    // For all other RAW formats, rawler requires `(make, model)` in its camera database.
+    static CAMERAS: OnceLock<HashSet<(String, String)>> = OnceLock::new();
+    let cameras = CAMERAS.get_or_init(|| {
+        rawler::RawLoader::new()
+            .get_cameras()
+            .keys()
+            .map(|(make, model, _mode)| (make.clone(), model.clone()))
+            .collect()
+    });
+    let Some(make) = exif.make.as_deref().map(str::trim_end) else {
+        return false;
+    };
+    let Some(model) = exif.model.as_deref().map(str::trim_end) else {
+        return false;
+    };
+    cameras.contains(&(make.to_string(), model.to_string()))
+}
+
 /// Inspects raw linear sensor samples in `path` against per-channel BlackLevel
 /// and WhiteLevel to report true RAW highlight clipping, per-channel saturation,
 /// shadow crushing, and remaining highlight headroom in EV.

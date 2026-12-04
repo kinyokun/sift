@@ -70,8 +70,8 @@ export type PhotoInspectorProps = {
   /** The confirmed crop, as a rectangle of the upright photo. */
   crop: [number, number, number, number] | null;
   tags: Tag[];
-  /** What the histogram is taken from; `null` while a look is still rendering. */
-  histogram: { path: string; look: string | null; edge: number } | null;
+  /** What the histogram is taken from; `null` while a look or RAW EV is still rendering. */
+  histogram: { path: string; look: string | null; edge: number; ev?: number } | null;
   /** Keeps the in-camera recipe as a look of its own; absent when the photo has none to keep. */
   onSaveLook?: () => void;
   /** Applies the camera's recorded crop region (e.g. DX / 1:1 / APS-C) as a non-destructive crop. */
@@ -401,7 +401,7 @@ export function PhotoInspector(props: PhotoInspectorProps) {
     histogram: (
       <div className="info-hist-card" data-card="histogram">
         <Histogram request={histogram} crop={crop} clippingOn={clippingOn} onToggleClipping={onToggleClipping} />
-        {item.raw && showField("rawClip") && (
+        {item.raw && meta?.raw_clip_supported && showField("rawClip") && (
           <div className="raw-clip-slot">
             {!rawClip && (
               <button className="raw-clip-trigger" {...tipProps(t.rawCheckHint)} onClick={() => void checkRawClip(item.id)}>

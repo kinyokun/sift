@@ -4,7 +4,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useEffect, useMemo, useState, type PointerEvent } from "react";
 import { api, isRawPath, type CropBox, type CopyReport, type ExportKind, type FrameOptions, type FrameStyle, type Item, type Output, type Progress, type Rename, type TagFolder } from "../lib/api";
 import { useT } from "../lib/i18n";
-import { cropOf, flagOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries } from "../lib/store";
+import { cropOf, exposureOf, flagOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries } from "../lib/store";
 import { TagDot } from "../components/Tags";
 import { IconButton, NumberSlider, Row, Segmented, Sheet, Toggle } from "../ui/controls";
 import { MarkPanel, markReady, photoArea, pickPicture, savedMarks, toWatermark, usePictures, type MarkPreset } from "./Watermark";
@@ -32,11 +32,11 @@ function savedOutput(): Saved {
   return { size: 0, quality: 93, strip: false, marked: false, ...rest, ...savedMarks(raw) } as Saved;
 }
 
-type Scope = "picked" | "selection" | "shown";
+type Scope = "current" | "picked" | "selection" | "shown";
 
-/** Photos an action applies to: several photos selected first, then picks, then everything shown. One photo
- * selected is offered too, but is not taken unasked: clicking a photo selects it. */
-export function useScopes(): { scopes: Record<Scope, Item[]>; initial: Scope } {
+/** Photos an action applies to: with `viewed`, the photo on screen in the viewer first; then what is selected,
+ * then picks, then everything shown. */
+export function useScopes(viewed = false): { scopes: Record<Scope, Item[]>; initial: Scope } {
   const s = useStore();
   return useMemo(() => {
     const cells = visibleEntries(s);
@@ -44,9 +44,14 @@ export function useScopes(): { scopes: Record<Scope, Item[]>; initial: Scope } {
     const picked = s.items.filter((it) => flagOf(s.flags, it) === 1);
     // A folded stack that is selected stands for all of its frames.
     const selection = framesOf(cells, s.selection);
-    const initial: Scope = selection.length > 1 ? "selection" : picked.length ? "picked" : "shown";
-    return { scopes: { picked, selection, shown }, initial };
+    const shownPhoto = viewed && s.viewer ? s.itemById.get(s.viewer.ids[s.viewer.index]) : undefined;
+    const current = shownPhoto ? [shownPhoto] : [];
+    const initial: Scope = current.length ? "current" : selection.length ? "selection" : picked.length ? "picked" : "shown";
+    return { scopes: { current, picked, selection, shown }, initial };
   }, [
+    viewed,
+    s.viewer,
+    s.itemById,
     s.items,
     s.flags,
     s.selection,
@@ -133,7 +138,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
   const t = useT();
   const folder = useStore((s) => s.folder)!;
   const mobile = useStore((s) => !!s.info?.mobile);
-  const { scopes, initial } = useScopes();
+  const { scopes, initial } = useScopes(true);
   const [scope, setScope] = useState<Scope>(initial);
   const [mode, setMode] = useState<"copy" | "frame">(mobile ? "frame" : "copy");
   const [dest, setDest] = useState(() => (mobile ? `${folder}/Export` : localStorage.getItem(LAST_DEST_KEY) || ""));
@@ -187,26 +192,30 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
   const untaggedLeft = byTag && left.includes(UNTAGGED) ? (groups.find((g) => g.id === UNTAGGED)?.shots.length ?? 0) : 0;
   const ready = shots.length > 0 && (!byTag || folders.length > 0);
   const hasRaw = items.some((it) => it.paths.some(isRawPath));
-  // Looks chosen while culling are applied on export.
+  // Looks and RAW exposure adjustments chosen while culling are applied on export.
   const chosen = useStore((s) => s.looks);
+  const savedExposures = useStore((s) => s.exposures);
   const cropped = useStore((s) => s.crops);
   const turned = useStore((s) => s.turns);
   const looks: Record<string, string> = {};
+  const exposures: Record<string, number> = {};
   const sources: Record<string, string> = {};
   const crops: Record<string, CropBox> = {};
   const turns: Record<string, number> = {};
   let styled = 0;
   for (const it of items) {
     const look = lookOf(chosen, it);
+    const ev = exposureOf(savedExposures, it);
     const crop = cropOf(cropped, it);
     const turn = turnOf(turned, it);
-    if (look || crop || turn) styled++;
+    if (look || ev || crop || turn) styled++;
     for (const p of it.paths) {
       if (look) looks[p] = look;
+      if (ev) exposures[p] = ev;
       if (crop) crops[p] = crop;
       if (turn) turns[p] = turn;
     }
-    if (look) sources[it.id] = it.paths.find(isRawPath) ?? it.id;
+    if (look || ev) sources[it.id] = it.paths.find(isRawPath) ?? it.id;
   }
   // The copy job gets every file of a shot; a look is rendered from its RAW even when only JPEGs are wanted.
   // The movie of a Live Photo goes with its still.
@@ -237,13 +246,16 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
   const previewing = mode === "frame" || (saved.marked && kind !== "raw");
   const sampleTurn = sampleItem ? turnOf(turned, sampleItem) : 0;
   const sampleCrop = sampleItem ? cropOf(cropped, sampleItem) : null;
+  const sampleLook = sampleItem ? lookOf(chosen, sampleItem) : null;
+  const sampleEv = sampleItem ? exposureOf(savedExposures, sampleItem) : 0;
+  const samplePath = sampleItem && (sampleLook || sampleEv) ? (sampleItem.paths.find(isRawPath) ?? sampleItem.id) : sample;
   useEffect(() => {
-    if (!previewing || !sample) return;
+    if (!previewing || !samplePath) return;
     let url: string | null = null;
     let stale = false;
     const timer = setTimeout(async () => {
       try {
-        const bytes = await api.previewExport(sample, mode === "frame" ? options : null, output, sampleTurn, sampleCrop);
+        const bytes = await api.previewExport(samplePath, mode === "frame" ? options : null, output, sampleTurn, sampleCrop, sampleLook, sampleEv);
         if (stale) return;
         url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
         setPreview(url);
@@ -256,7 +268,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
       clearTimeout(timer);
       if (url) URL.revokeObjectURL(url);
     };
-  }, [previewing, mode, sample, JSON.stringify(options), JSON.stringify(output.watermark), sampleTurn, JSON.stringify(sampleCrop)]);
+  }, [previewing, mode, samplePath, JSON.stringify(options), JSON.stringify(output.watermark), sampleTurn, JSON.stringify(sampleCrop), sampleLook, sampleEv]);
 
   const setMark = (patch: Partial<MarkPreset>, more: Partial<Saved> = {}) => {
     const id = mark.id;
@@ -300,8 +312,8 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
       if (rename) localStorage.setItem(byTag ? LAST_TAG_RENAME_KEY : LAST_RENAME_KEY, rename.template);
       const result =
         mode === "copy"
-          ? await api.exportFiles(wanted, dest, kind, rename, looks, crops, folders, turns, output)
-          : await api.exportFramed(shots.map((shot) => shot[0]), dest, options, output.size, rename, looks, sources, crops, folders, turns, output);
+          ? await api.exportFiles(wanted, dest, kind, rename, looks, crops, folders, turns, output, exposures)
+          : await api.exportFramed(shots.map((shot) => shot[0]), dest, options, output.size, rename, looks, sources, crops, folders, turns, output, exposures);
       setReport(result);
     } catch (e) {
       useStore.getState().notify(String(e));
@@ -312,6 +324,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
 
   const scopeOptions = (
     [
+      ["current", t.scopeCurrent],
       ["picked", t.scopePicked(scopes.picked.length)],
       ["selection", t.scopeSelection(scopes.selection.length)],
       ["shown", t.scopeShown(scopes.shown.length)],

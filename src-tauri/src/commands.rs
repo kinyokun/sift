@@ -514,6 +514,29 @@ pub async fn sync_xmp_tags(app: AppHandle, paths: Vec<String>, tags: Vec<String>
     blocking(move || write_xmp_tags(&app.state::<AppState>(), &paths, &tags)).await
 }
 
+/// Syncs RAW exposure compensation (`crs:Exposure2012`) to `.xmp` sidecars for
+/// RAW files in a shot. Never modifies RAW image files themselves.
+pub fn write_xmp_exposure(state: &AppState, paths: &[String], ev: f32) -> CmdResult<rating::Stored> {
+    let ev = protocol::ev_steps(ev) as f32 / 10.0;
+    let mut stored = rating::Stored::Embedded;
+    for p in paths {
+        let checked = state.check(p)?;
+        if !formats::is_raw(&checked) {
+            continue;
+        }
+        if rating::write_exposure(&checked, ev).map_err(err)? == rating::Stored::Sidecar {
+            stored = rating::Stored::Sidecar;
+        }
+        state.invalidate_stat(&checked);
+    }
+    Ok(stored)
+}
+
+#[tauri::command]
+pub async fn sync_xmp_exposure(app: AppHandle, paths: Vec<String>, ev: f32) -> CmdResult<rating::Stored> {
+    blocking(move || write_xmp_exposure(&app.state::<AppState>(), &paths, ev)).await
+}
+
 /// Deletes shots, each given as its files (a Live Photo's movie among them):
 /// into the system's trash, or with `for_good` at once and without a way back.
 pub fn delete_shots(state: &AppState, shots: &[Vec<String>], for_good: bool) -> CmdResult<remove::Outcome> {
@@ -716,15 +739,36 @@ fn mark_of(state: &AppState, output: &Output) -> CmdResult<Option<mark::Watermar
     })
 }
 
-/// Upright full-size pixels of a shot with its look applied.
-fn looked_pixels(state: &AppState, shot: &[PathBuf], look: Option<&String>) -> CmdResult<image::RgbImage> {
-    match look {
-        Some(look) => protocol::look_pixels(state, look_source(shot).ok_or("empty shot")?, look, 0),
-        None => {
-            let path = shot.first().ok_or("empty shot")?;
-            best_pixels(state, path, &meta::read(path).map_err(err)?).map_err(err)
-        }
+/// Upright pixels of a shot with its look and/or exposure compensation
+/// applied, at least `edge` long (0: full size).
+fn looked_pixels(state: &AppState, shot: &[PathBuf], look: Option<&String>, ev: f32, edge: u32) -> CmdResult<image::RgbImage> {
+    let has_ev = protocol::ev_steps(ev) != 0;
+    if look.is_some() || has_ev {
+        let src = look_source(shot).ok_or("empty shot")?;
+        developed_for(state, src, look.map(String::as_str), ev, edge)
+    } else {
+        let path = shot.first().ok_or("empty shot")?;
+        best_pixels(state, path, &meta::read(path).map_err(err)?).map_err(err)
     }
+}
+
+/// Long edge a shot is developed at so that, cut to `crop`, it still fills
+/// an output `size` long (0: full size).
+fn needed_edge(size: u32, crop: Option<([f32; 4], f32)>) -> u32 {
+    let part = crop.map_or(1.0, |([_, _, w, h], _)| w.min(h).min(1.0));
+    if size == 0 || part <= 0.0 {
+        return 0;
+    }
+    (size as f32 / part).ceil() as u32
+}
+
+/// `src` developed with `look` and `ev` for a picture at least `edge` long
+/// (0: full size). Nikon's SDK develops a reduced picture several times faster
+/// than a full one; everything else is decoded whole and made smaller with
+/// Lanczos at the end.
+fn developed_for(state: &AppState, src: &Path, look: Option<&str>, ev: f32, edge: u32) -> CmdResult<image::RgbImage> {
+    let edge = if state.nikon_for(src).is_some() { edge } else { 0 };
+    protocol::look_pixels_ev(state, src, look, ev, edge)
 }
 
 /// Upright pixels the way the user set them up while culling: turned, then
@@ -788,6 +832,9 @@ pub struct ExportPlan {
     /// First path of a shot -> look id.
     #[serde(default)]
     pub looks: HashMap<String, String>,
+    /// First path of a shot -> RAW exposure compensation in EV.
+    #[serde(default)]
+    pub exposures: HashMap<String, f32>,
     /// First path of a shot -> crop.
     #[serde(default)]
     pub crops: HashMap<String, Crop>,
@@ -834,6 +881,7 @@ struct Made<'a> {
     i: usize,
     shot: &'a [PathBuf],
     look: Option<&'a String>,
+    ev: f32,
     crop: Option<([f32; 4], f32)>,
     turn: u8,
     job: Job,
@@ -864,7 +912,7 @@ fn look_source(shot: &[PathBuf]) -> Option<&PathBuf> {
 /// with a look or crop assigned (keyed by the first path of the shot) get a
 /// JPEG rendered that way instead of a copy of the camera's JPEG.
 pub fn export_shots(state: &AppState, shots: &[Vec<String>], dest: &str, plan: &ExportPlan, mut on_progress: impl FnMut(Progress) + Send) -> CmdResult<CopyReport> {
-    let ExportPlan { kind, looks, crops, turns, output, .. } = plan;
+    let ExportPlan { kind, looks, exposures, crops, turns, output, .. } = plan;
     let kind = *kind;
     let all = checked_shots(state, shots)?;
     let mark = if kind == export::Kind::Raw { None } else { mark_of(state, output)? };
@@ -885,13 +933,15 @@ pub fn export_shots(state: &AppState, shots: &[Vec<String>], dest: &str, plan: &
         for (n, (&i, shot)) in part.shots.iter().zip(&picked).enumerate() {
             let first = shots[i].first();
             let look = first.and_then(|p| looks.get(p));
+            let ev = first.and_then(|p| exposures.get(p)).copied().unwrap_or(0.0);
+            let has_ev = protocol::ev_steps(ev) != 0;
             let crop = first.and_then(|p| crops.get(p)).and_then(crop_parts);
             let turn = first.and_then(|p| turns.get(p)).map_or(0, |t| t % 4);
             // RAW files are never changed; anything else that cannot be done to the JPEG's bytes is rendered.
             let picture = shot.iter().find(|p| !formats::is_raw(p) && formats::is_supported(p));
             let job = if kind == export::Kind::Raw {
                 Job::Plain
-            } else if look.is_some() || crop.is_some() || output.size > 0 || mark.is_some() {
+            } else if look.is_some() || has_ev || crop.is_some() || output.size > 0 || mark.is_some() {
                 Job::Render
             } else if turn == 0 && !output.strip {
                 Job::Plain
@@ -907,7 +957,7 @@ pub fn export_shots(state: &AppState, shots: &[Vec<String>], dest: &str, plan: &
                 plain.push(shot.clone());
                 names.push(stems[n].clone());
             } else {
-                work.push(Made { n, i, shot, look, crop, turn, job });
+                work.push(Made { n, i, shot, look, ev, crop, turn, job });
             }
         }
         let started = std::sync::Mutex::new((0, &mut step));
@@ -921,7 +971,7 @@ pub fn export_shots(state: &AppState, shots: &[Vec<String>], dest: &str, plan: &
                 (started.1)(Progress { done, total: picked.len(), name: stems[w.n].clone() });
                 started.0 += 1;
             }
-            let Made { n, i, shot, look, crop, turn, ref job } = *w;
+            let Made { n, i, shot, look, ev, crop, turn, ref job } = *w;
             let ext = |p: &Path| p.extension().and_then(|e| e.to_str()).unwrap_or("jpg").to_string();
             let (target, made) = match job {
                 Job::Rewrite(jpeg) => {
@@ -941,14 +991,15 @@ pub fn export_shots(state: &AppState, shots: &[Vec<String>], dest: &str, plan: &
                 (None, Ok(bytes)) => fs::write(&target, bytes).map_err(err),
                 (None, Err(Some(e))) => Err(e),
                 (None, Err(None)) => {
-                    // A look is made for ordinary pictures: a shot with one comes out as one.
-                    let hdr = match (look, shot.first()) {
-                        (None, Some(first)) if hdr::kind(first).is_some() => finished_hdr(first, turn, crop, output, mark.as_ref()),
+                    // A look or EV adjustment is rendered to an SDR JPEG.
+                    let has_ev = protocol::ev_steps(ev) != 0;
+                    let hdr = match (look, has_ev, shot.first()) {
+                        (None, false, Some(first)) if hdr::kind(first).is_some() => finished_hdr(first, turn, crop, output, mark.as_ref()),
                         _ => Ok(None),
                     };
                     match hdr {
                         Ok(Some(jpeg)) => Ok(jpeg),
-                        Ok(None) => looked_pixels(state, shot, look)
+                        Ok(None) => looked_pixels(state, shot, look, ev, needed_edge(output.size, crop))
                             .map(|img| finished(shaped(img, turn, crop), output, mark.as_ref(), shot.first().map_or(Path::new(""), PathBuf::as_path)))
                             .and_then(|img| encoded(&img, output, look_source(shot).map(PathBuf::as_path))),
                         Err(e) => Err(e),
@@ -1018,16 +1069,16 @@ pub struct LookInfo {
     curve: bool,
 }
 
-/// Histogram of the photo as the viewer shows it: with its look, inside its crop.
-pub fn histogram_of(state: &AppState, path: &str, look: Option<&str>, edge: u32, crop: Option<[f32; 4]>) -> CmdResult<sift_core::histogram::Histogram> {
+/// Histogram of the photo as the viewer shows it: with its look, exposure adjustment, and crop.
+pub fn histogram_of(state: &AppState, path: &str, look: Option<&str>, edge: u32, crop: Option<[f32; 4]>, ev: f32) -> CmdResult<sift_core::histogram::Histogram> {
     let path = state.check(path)?;
-    let img = protocol::analysis_pixels(state, &path, look, edge, protocol::HISTOGRAM_EDGE).map_err(err)?;
+    let img = protocol::analysis_pixels(state, &path, look, ev, edge, protocol::HISTOGRAM_EDGE).map_err(err)?;
     Ok(sift_core::histogram::of(&img, crop))
 }
 
 #[tauri::command]
-pub async fn histogram(app: AppHandle, path: String, look: Option<String>, edge: u32, crop: Option<[f32; 4]>) -> CmdResult<sift_core::histogram::Histogram> {
-    blocking(move || histogram_of(&app.state::<AppState>(), &path, look.as_deref(), edge, crop)).await
+pub async fn histogram(app: AppHandle, path: String, look: Option<String>, edge: u32, crop: Option<[f32; 4]>, ev: Option<f32>) -> CmdResult<sift_core::histogram::Histogram> {
+    blocking(move || histogram_of(&app.state::<AppState>(), &path, look.as_deref(), edge, crop, ev.unwrap_or(0.0))).await
 }
 
 /// True sensor-level RAW highlight clipping & headroom diagnostics (decoded on demand via `rawler`).
@@ -1199,7 +1250,10 @@ pub struct FramedRequest {
     /// File -> look id for photos that should be rendered with a look.
     #[serde(default)]
     looks: HashMap<String, String>,
-    /// File -> the file its look is rendered from (the RAW of a pair).
+    /// File -> RAW exposure compensation in EV.
+    #[serde(default)]
+    exposures: HashMap<String, f32>,
+    /// File -> the file its look or RAW EV is rendered from (the RAW of a pair).
     #[serde(default)]
     sources: HashMap<String, String>,
     /// File -> crop.
@@ -1259,15 +1313,17 @@ pub fn frame_files(state: &AppState, request: &FramedRequest, on_progress: impl 
                 Some(first) => export::copy_file(first, &target, &state.cancel),
                 None => (|| -> sift_core::Result<()> {
                     let m = meta::read(path)?;
-                    let mut img = match request.looks.get(f) {
-                        Some(look) => {
-                            let source = request.sources.get(f).and_then(|s| state.check(s).ok()).unwrap_or_else(|| path.clone());
-                            protocol::look_pixels(state, &source, look, 0).map_err(sift_core::Error::Decode)?
-                        }
-                        None => best_pixels(state, path, &m)?,
+                    let look = request.looks.get(f);
+                    let ev = request.exposures.get(f).copied().unwrap_or(0.0);
+                    let crop = request.crops.get(f).and_then(crop_parts);
+                    let mut img = if look.is_some() || protocol::ev_steps(ev) != 0 {
+                        let source = request.sources.get(f).and_then(|s| state.check(s).ok()).unwrap_or_else(|| path.clone());
+                        developed_for(state, &source, look.map(String::as_str), ev, needed_edge(output.size, crop)).map_err(sift_core::Error::Decode)?
+                    } else {
+                        best_pixels(state, path, &m)?
                     };
                     let turn = request.turns.get(f).map_or(0, |t| t % 4);
-                    img = finished(shaped(img, turn, request.crops.get(f).and_then(crop_parts)), &output, mark.as_ref(), path);
+                    img = finished(shaped(img, turn, crop), &output, mark.as_ref(), path);
                     let picture = frame::render(&img, &m.exif, &request.options);
                     let jpeg = encoded(&picture, &output, Some(path)).map_err(sift_core::Error::Decode)?;
                     fs::write(&target, jpeg)?;
@@ -1305,11 +1361,26 @@ pub async fn export_framed(app: AppHandle, request: FramedRequest) -> CmdResult<
 const PREVIEW_EDGE: u32 = 1200;
 
 /// A small rendition of a photo as it will be exported, for the export
-/// sheet's preview, as JPEG bytes: turned, cut to its crop, watermarked
-/// and, given frame options, framed.
-pub fn export_preview(state: &AppState, path: &str, options: Option<&FrameOptions>, output: &Output, turn: u8, crop: Option<&Crop>) -> CmdResult<Vec<u8>> {
+/// sheet's preview, as JPEG bytes: rendered with look/EV, turned, cut to its crop,
+/// watermarked and, given frame options, framed.
+#[allow(clippy::too_many_arguments)]
+pub fn export_preview(
+    state: &AppState,
+    path: &str,
+    options: Option<&FrameOptions>,
+    output: &Output,
+    turn: u8,
+    crop: Option<&Crop>,
+    look: Option<&str>,
+    ev: f32,
+) -> CmdResult<Vec<u8>> {
     let file = state.check(path)?;
-    let img = shaped(protocol::pixels(state, &file, PREVIEW_EDGE).map_err(err)?, turn % 4, crop.and_then(crop_parts));
+    let base = if look.is_some() || protocol::ev_steps(ev) != 0 {
+        protocol::look_pixels_ev(state, &file, look, ev, PREVIEW_EDGE)?
+    } else {
+        protocol::pixels(state, &file, PREVIEW_EDGE).map_err(err)?
+    };
+    let img = shaped(base, turn % 4, crop.and_then(crop_parts));
     let shown = Output { size: PREVIEW_EDGE, ..output.clone() };
     let mut img = finished(img, &shown, mark_of(state, output)?.as_ref(), &file);
     if let Some(options) = options {
@@ -1319,8 +1390,22 @@ pub fn export_preview(state: &AppState, path: &str, options: Option<&FrameOption
 }
 
 #[tauri::command]
-pub async fn preview_export(app: AppHandle, path: String, options: Option<FrameOptions>, output: Output, turn: u8, crop: Option<Crop>) -> CmdResult<tauri::ipc::Response> {
-    blocking(move || export_preview(&app.state::<AppState>(), &path, options.as_ref(), &output, turn, crop.as_ref()).map(tauri::ipc::Response::new)).await
+#[allow(clippy::too_many_arguments)]
+pub async fn preview_export(
+    app: AppHandle,
+    path: String,
+    options: Option<FrameOptions>,
+    output: Output,
+    turn: u8,
+    crop: Option<Crop>,
+    look: Option<String>,
+    ev: Option<f32>,
+) -> CmdResult<tauri::ipc::Response> {
+    blocking(move || {
+        export_preview(&app.state::<AppState>(), &path, options.as_ref(), &output, turn, crop.as_ref(), look.as_deref(), ev.unwrap_or(0.0))
+            .map(tauri::ipc::Response::new)
+    })
+    .await
 }
 
 /// A watermark picture the app keeps: its id, and whether it has no
@@ -1742,6 +1827,13 @@ pub async fn import_files(app: AppHandle, sources: Vec<String>, album: String) -
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_crop_is_developed_large_enough_to_fill_the_output() {
+        assert_eq!(needed_edge(0, None), 0);
+        assert_eq!(needed_edge(2048, None), 2048);
+        assert_eq!(needed_edge(2048, Some(([0.25, 0.0, 0.5, 1.0], 0.0))), 4096);
+        assert_eq!(needed_edge(2048, Some(([0.0, 0.0, 0.0, 1.0], 0.0))), 0);
+    }
     fn touch(root: &Path, names: &[&str]) {
         for name in names {
             let file = root.join(name);
