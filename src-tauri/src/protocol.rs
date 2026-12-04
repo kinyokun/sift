@@ -88,7 +88,7 @@ fn original_v(state: &AppState, path: &Path, url_v: Option<u64>) -> sift_core::R
 }
 
 /// Part of the cache key of rendered looks; bump when look rendering changes.
-const LOOK_RENDER_VERSION: u32 = 11;
+const LOOK_RENDER_VERSION: u32 = 12;
 
 /// Develops a NEF with Nikon's own renderer: As Shot when `look` is `None`,
 /// Standard for "no look" and `.cube` looks, or the Picture Control itself for
@@ -138,6 +138,21 @@ pub fn look_pixels_ev(state: &AppState, path: &Path, look: Option<&str>, ev: f32
     };
     if steps != 0 {
         sift_core::edit::apply_ev(&mut img, ev_f);
+    }
+    Ok(img)
+}
+
+/// Upright pixels of the picture `path` shows (of a RAW file, the JPEG it
+/// embeds), with a look's lookup table and exposure compensation `ev` put on
+/// them: much quicker than [`look_pixels_ev`], which develops a RAW file.
+pub fn shown_pixels_ev(state: &AppState, path: &Path, look: Option<&str>, ev: f32, edge: u32) -> Result<image::RgbImage, String> {
+    let mut img = pixels(state, path, if edge == 0 { u32::MAX } else { edge }).map_err(|e| e.to_string())?;
+    if let Some(id) = look.filter(|l| !l.is_empty() && *l != NO_LOOK) {
+        state.look(id)?.lut.apply(&mut img);
+    }
+    let steps = ev_steps(ev);
+    if steps != 0 {
+        sift_core::edit::apply_ev(&mut img, steps as f32 / 10.0);
     }
     Ok(img)
 }

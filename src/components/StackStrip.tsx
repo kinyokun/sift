@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { imageUrl, type Item, type StackKind } from "../lib/api";
 import { useT } from "../lib/i18n";
+import { APPLE } from "../lib/shortcuts";
 import { flagOf, turnOf, useStore } from "../lib/store";
-import { tipProps } from "../ui/controls";
+import { IconButton, tipProps } from "../ui/controls";
 import { Icon } from "../ui/Icon";
 import { ThumbImg } from "../ui/ThumbImg";
 
@@ -22,6 +23,10 @@ type Props = {
   /** Photo id -> numbers of the compare panes showing it. */
   marks?: Record<string, number[]>;
   onChoose: (id: string) => void;
+  /** Frames picked to be edited together; empty when only the one on screen is. */
+  picked?: string[];
+  /** Present when frames can be picked: ⌘/Ctrl-click adds or removes one, Shift-click takes the run from the one on screen. */
+  onPick?: (ids: string[]) => void;
   /** Present when the frames can be written out as a Live Photo. */
   onLivePhoto?: () => void;
 };
@@ -42,7 +47,7 @@ function sameView(a: ViewState, b: ViewState): boolean {
 }
 
 /** The frames of the stack the photo on screen belongs to, virtualized so even 200-frame bursts stay bounded and smooth. */
-export function StackStrip({ kind, frames, current, marks, onChoose, onLivePhoto }: Props) {
+export function StackStrip({ kind, frames, current, marks, onChoose, picked = [], onPick, onLivePhoto }: Props) {
   const t = useT();
   const flags = useStore((s) => s.flags);
   const ratings = useStore((s) => s.ratings);
@@ -136,6 +141,18 @@ export function StackStrip({ kind, frames, current, marks, onChoose, onLivePhoto
   const last = Math.min(frames.length, view.bucket + Math.ceil(view.width / PITCH) + OVERSCAN + 1);
   const visible = frames.slice(first, last);
   const label = kind === "pixelshift" ? t.pixelShift : kind === "bracket" ? t.bracket : t.burst;
+  const chosen = new Set(picked);
+  const click = (e: React.MouseEvent, id: string, idx: number) => {
+    if (onPick && (APPLE ? e.metaKey : e.ctrlKey)) {
+      const from = picked.length ? picked : [current];
+      return onPick(from.includes(id) ? from.filter((p) => p !== id) : [...from, id]);
+    }
+    if (onPick && e.shiftKey && at >= 0) {
+      const [lo, hi] = [Math.min(at, idx), Math.max(at, idx)];
+      return onPick(frames.slice(lo, hi + 1).map((f) => f.id));
+    }
+    onChoose(id);
+  };
 
   return (
     <div className="stack-strip glass" role="group" aria-label={label}>
@@ -165,12 +182,13 @@ export function StackStrip({ kind, frames, current, marks, onChoose, onLivePhoto
             return (
               <button
                 key={f.id}
-                className={`${f.id === current ? "on" : ""} ${flag === -1 ? "rejected" : ""} ${turn ? "turned" : ""} ${turn % 2 ? "quarter" : ""}`}
+                className={`${f.id === current ? "on" : ""} ${chosen.has(f.id) ? "picked" : ""} ${flag === -1 ? "rejected" : ""} ${turn ? "turned" : ""} ${turn % 2 ? "quarter" : ""}`}
                 style={{ left: idx * PITCH, ...(turn ? ({ "--turn": `${turn * 90}deg` } as React.CSSProperties) : undefined) }}
                 {...tipProps(f.name)}
                 aria-label={f.name}
                 aria-current={f.id === current}
-                onClick={() => onChoose(f.id)}
+                aria-pressed={onPick ? chosen.has(f.id) : undefined}
+                onClick={(e) => click(e, f.id, idx)}
               >
                 <ThumbImg src={imageUrl("thumb", f.id, f.mtime, THUMB_EDGE)} deferred={flinging} settleSeq={settleSeq} />
                 {/\.nefx$/i.test(f.id) && <i className="merged">{t.merged}</i>}
@@ -183,6 +201,17 @@ export function StackStrip({ kind, frames, current, marks, onChoose, onLivePhoto
           })}
         </div>
       </div>
+      {onPick &&
+        (picked.length > 1 ? (
+          <span className="stack-strip-picked">
+            {t.selectedCount(picked.length)}
+            <IconButton icon="x" size={14} label={t.deselect} onClick={() => onPick([])} />
+          </span>
+        ) : (
+          <button className="button stack-strip-action" {...tipProps(t.burstPickHint(APPLE ? "⌘" : "Ctrl"))} onClick={() => onPick(frames.map((f) => f.id))}>
+            {t.selectAll}
+          </button>
+        ))}
       {onLivePhoto && (
         <button className="button stack-strip-action" {...tipProps(t.livePhotoHint)} onClick={onLivePhoto}>
           <Icon name="live" size={15} />

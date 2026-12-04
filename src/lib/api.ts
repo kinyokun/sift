@@ -215,6 +215,8 @@ export type ExportKind = "all" | "raw" | "jpeg";
 /** A crop as normalised [x, y, width, height] of the photo as turned, and the angle in degrees (clockwise)
  * the photo is straightened by before it is cut, when it is. */
 export type CropBox = [number, number, number, number, number?];
+/** A frame of a Live Photo as it was edited while culling: every file of its shot, its look, exposure and crop. */
+export type LiveFrame = { files: string[]; look: string | null; ev: number; crop: CropBox | null };
 /** Where on a picture the watermark goes: a corner, the middle of a side, or the centre. */
 export type MarkPlace = "nw" | "n" | "ne" | "w" | "c" | "e" | "sw" | "s" | "se";
 export type MarkKind = "picture" | "text";
@@ -340,7 +342,9 @@ export const api = {
   livePhotoPace: (frames: string[]) => invoke<number>("live_photo_pace", { frames }),
   /** Writes `frames` as a Live Photo next to them (a still and a MOV of the same name), `key` being the still, a HEIC with `heif` and a JPEG without; resolves to the still's path. */
   /** `turn`: the quarter turns the photos were given, put on every frame. */
-  saveLivePhoto: (frames: string[], key: number, turn: number, heif: boolean) => invoke<string>("save_live_photo", { frames, key, turn, heif }),
+  /** `edits` are each frame's look, exposure and crop; with `raw` the frames that have a RAW file are developed from it. */
+  saveLivePhoto: (frames: string[], key: number, turn: number, heif: boolean, edits: LiveFrame[] = [], raw = false) =>
+    invoke<string>("save_live_photo", { frames, key, turn, heif, edits, raw }),
   setRating: (paths: string[], rating: number) => invoke<"embedded" | "sidecar">("set_rating", { paths, rating }),
   /** Writes pick (1) / reject (-1) / clear (0) to standard `xmp:Label` (RAW always uses `.xmp` sidecar). */
   syncXmpFlag: (paths: string[], flag: number) => invoke<"embedded" | "sidecar" | "none">("sync_xmp_flag", { paths, flag }),

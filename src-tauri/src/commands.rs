@@ -396,14 +396,34 @@ pub async fn live_photo_pace(app: AppHandle, frames: Vec<String>) -> CmdResult<f
     blocking(move || Ok(live_pace(&app.state::<AppState>(), &frames))).await
 }
 
+/// How a frame of a Live Photo was edited while culling: every file of its
+/// shot, and its look, exposure compensation and crop.
+#[derive(Deserialize, Default)]
+pub struct LiveFrame {
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub look: Option<String>,
+    #[serde(default)]
+    pub ev: f32,
+    #[serde(default)]
+    pub crop: Option<Crop>,
+}
+
 /// Writes a burst as a Live Photo (a still and a movie of the same name that
 /// belong together) next to its frames. `frames` are the displayed files in
 /// shooting order and `key` is the one that becomes the still, a HEIC with
-/// `heif` and a JPEG without; `turn` is the quarter turns the photos were
-/// given while culling. Returns the path of the still.
-pub fn live_photo(state: &AppState, frames: &[String], key: usize, turn: u8, heif: bool, on_frame: impl FnMut(usize)) -> CmdResult<String> {
+/// `heif` and a JPEG without; `turn` is the quarter turns the still was
+/// given while culling, which the whole movie takes. `edits` (one per frame,
+/// or none) are the frames' looks, exposures and crops: with `raw` every frame
+/// that has a RAW file is developed from it (Nikon's SDK for a NEF), otherwise
+/// the edits are put on the picture each file shows, which is much quicker.
+/// Returns the path of the still.
+#[allow(clippy::too_many_arguments)]
+pub fn live_photo(state: &AppState, frames: &[String], key: usize, turn: u8, heif: bool, edits: &[LiveFrame], raw: bool, on_frame: impl FnMut(usize)) -> CmdResult<String> {
     use sift_core::live::Still;
     let files = frames.iter().map(|p| state.check(p)).collect::<Result<Vec<_>, _>>()?;
+    let shots = edits.iter().map(|e| e.files.iter().map(|p| state.check(p)).collect::<Result<Vec<_>, _>>()).collect::<Result<Vec<_>, _>>()?;
     let key = key.min(files.len().saturating_sub(1));
     let cover = files.get(key).ok_or("no frames")?;
     let dest = cover.parent().ok_or("no folder")?;
@@ -416,22 +436,38 @@ pub fn live_photo(state: &AppState, frames: &[String], key: usize, turn: u8, hei
         .find(|stem| !taken_name(stem))
         .unwrap_or_default();
     let taken = taken_at(state, frames);
+    let turn = turn % 4;
+    let edited = |i: usize, edge: u32| -> Option<sift_core::Result<image::RgbImage>> {
+        let e = edits.get(i)?;
+        let look = e.look.as_deref().filter(|l| !l.is_empty());
+        let crop = e.crop.as_ref().and_then(crop_parts);
+        let raw_file = shots.get(i).and_then(|shot| shot.iter().find(|p| formats::is_raw(p))).filter(|_| raw);
+        if raw_file.is_none() && look.is_none() && protocol::ev_steps(e.ev) == 0 && crop.is_none() {
+            return None;
+        }
+        let edge = needed_edge(edge, crop);
+        let img = match raw_file {
+            Some(src) => protocol::look_pixels_ev(state, src, look, e.ev, edge),
+            None => protocol::shown_pixels_ev(state, &files[i], look, e.ev, edge),
+        };
+        Some(img.map(|img| shaped(img, turn, crop)).map_err(sift_core::Error::Decode))
+    };
     state.cancel.store(false, AtomicOrdering::Relaxed);
     let format = if heif { Still::Heic } else { Still::Jpeg };
-    let (still, _) = sift_core::live::export(&files, &taken, key, turn, format, dest, &stem, &state.cancel, on_frame).map_err(err)?;
+    let (still, _) = sift_core::live::export(&files, &taken, key, turn, format, dest, &stem, &state.cancel, &edited, on_frame).map_err(err)?;
     Ok(still.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
-pub async fn save_live_photo(app: AppHandle, frames: Vec<String>, key: usize, turn: Option<u8>, heif: bool) -> CmdResult<String> {
+pub async fn save_live_photo(app: AppHandle, frames: Vec<String>, key: usize, turn: Option<u8>, heif: bool, edits: Option<Vec<LiveFrame>>, raw: Option<bool>) -> CmdResult<String> {
     blocking(move || {
         let total = frames.len();
         let mut emit = progress(&app);
-        live_photo(&app.state::<AppState>(), &frames, key, turn.unwrap_or(0), heif, |done| emit(Progress { done, total, name: String::new() }))
+        let edits = edits.unwrap_or_default();
+        live_photo(&app.state::<AppState>(), &frames, key, turn.unwrap_or(0), heif, &edits, raw.unwrap_or(false), |done| emit(Progress { done, total, name: String::new() }))
     })
     .await
 }
-
 #[tauri::command]
 pub async fn read_briefs(app: AppHandle, paths: Vec<String>, fresh: Option<bool>, background: Option<bool>) -> CmdResult<Vec<meta::Brief>> {
     blocking(move || Ok(briefs_of_with(&app.state::<AppState>(), &paths, fresh.unwrap_or(false), background.unwrap_or(false)))).await

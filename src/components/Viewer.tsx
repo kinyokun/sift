@@ -143,7 +143,7 @@ export function Viewer() {
   const [previewEv, setPreviewEv] = useState(0);
   const [draftEv, setDraftEv] = useState<{ id: string; value: number } | null>(null);
   const evCommitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingEv = useRef<{ id: string; value: number } | null>(null);
+  const pendingEv = useRef<{ ids: string[]; value: number } | null>(null);
   const [showEv, setShowEv] = useState(false);
   const [active, setActive] = useState(0);
   const [picking, setPicking] = useState<number | null>(null);
@@ -284,6 +284,12 @@ export function Viewer() {
     return frames.length > 1 ? frames : [];
   }, [stack, inViewer, byId]);
   const showStrip = stackFrames.length > 0 && !crop && !immersive;
+  // Burst frames picked in the strip to be edited together; another stack forgets them.
+  const [picked, setPicked] = useState<string[]>([]);
+  const stackKey = stack?.ids[0];
+  useEffect(() => setPicked([]), [stackKey]);
+  /** The photos an edit made in the viewer goes to: every picked frame when the one on screen is among them. */
+  const editTargets = (it: Item) => (picked.length > 1 && picked.includes(it.id) ? picked : [it.id]);
   const filmstripItems = useMemo(() => viewer.ids.map((id) => byId.get(id)!).filter(Boolean), [viewer.ids, byId]);
   const showFilmstrip = !mobile && !immersive && !crop && !live && !showStrip && settings.filmstrip && filmstripItems.length > 1;
 
@@ -456,6 +462,7 @@ export function Viewer() {
   const copies = stack?.copies;
   const liveSource = useMemo(() => stackFrames.filter((f) => !copies?.[f.id]), [stackFrames, copies]);
   const liveFrames = live ? liveSource.slice(live.start, live.end + 1) : [];
+  const liveHasRaw = liveFrames.some((f) => f.paths.some(isRawPath));
   // The movie is turned as its still is.
   const liveTurn = live && liveSource[live.cover] ? turnOf(quarters, liveSource[live.cover]) : 0;
   const startLive = () => {
@@ -468,9 +475,16 @@ export function Viewer() {
     setActive(0);
     setPicking(null);
     panes[0].current?.fit();
-    // A very long burst starts as the stretch around the frame on screen.
-    const start = Math.max(0, Math.min(at - MAX_LIVE_FRAMES / 2, liveSource.length - MAX_LIVE_FRAMES));
-    setLive({ start, end: Math.min(liveSource.length, start + MAX_LIVE_FRAMES) - 1, cover: at });
+    // Frames picked in the strip are the range; otherwise a very long burst starts as the stretch around the frame on screen.
+    const chosen = liveSource.map((f, i) => (picked.includes(f.id) ? i : -1)).filter((i) => i >= 0);
+    if (chosen.length >= MIN_LIVE_FRAMES) {
+      const start = chosen[0];
+      const end = Math.min(chosen[chosen.length - 1], start + MAX_LIVE_FRAMES - 1);
+      setLive({ start, end, cover: at >= start && at <= end ? at : start });
+    } else {
+      const start = Math.max(0, Math.min(at - MAX_LIVE_FRAMES / 2, liveSource.length - MAX_LIVE_FRAMES));
+      setLive({ start, end: Math.min(liveSource.length, start + MAX_LIVE_FRAMES) - 1, cover: at });
+    }
     setLiveReady(0);
     setPlaying(false);
     api
@@ -503,7 +517,10 @@ export function Viewer() {
     setSaving(true);
     setPlaying(false);
     try {
-      const saved = await api.saveLivePhoto(liveFrames.map((f) => f.id), live.cover - live.start, liveTurn, settings.liveHeif);
+      const st = useStore.getState();
+      // Each frame as it was edited while culling: its look, exposure and crop.
+      const edits = liveFrames.map((f) => ({ files: f.paths, look: lookOf(st.looks, f), ev: exposureOf(st.exposures, f), crop: cropOf(st.crops, f) }));
+      const saved = await api.saveLivePhoto(liveFrames.map((f) => f.id), live.cover - live.start, liveTurn, settings.liveHeif, edits, liveHasRaw && settings.liveRaw);
       endLive();
       useStore.getState().notify(`${info?.platform === "macos" ? "livePhotoSaved" : "livePhotoSavedElsewhere"}:${fileName(saved)}`);
       useStore.getState().refresh();
@@ -617,7 +634,7 @@ export function Viewer() {
     if (!current || !crop) return;
     const angle = Math.round((crop.angle ?? 0) * 10) / 10;
     const whole = crop.w > 0.999 && crop.h > 0.999 && !angle;
-    useStore.getState().setCrop([current.id], whole ? null : angle ? [crop.x, crop.y, crop.w, crop.h, angle] : [crop.x, crop.y, crop.w, crop.h]);
+    useStore.getState().setCrop(editTargets(current), whole ? null : angle ? [crop.x, crop.y, crop.w, crop.h, angle] : [crop.x, crop.y, crop.w, crop.h]);
     chooseCrop(null);
   };
 
@@ -633,13 +650,13 @@ export function Viewer() {
   /** Turns the photo on screen by quarter turns, clockwise for positive `by`; a crop being drawn turns with it. */
   const rotate = (by: number) => {
     if (!current) return;
-    useStore.getState().turn([current.id], by);
+    useStore.getState().turn(editTargets(current), by);
     if (crop) setCrop(turnRect(crop, by));
     useStore.getState().flashHud({ icon: "rotate", label: by > 0 ? t.actions.rotateRight : t.actions.rotateLeft, tone: "neutral" });
   };
 
   const resetCrop = () => {
-    if (current) useStore.getState().setCrop([current.id], null);
+    if (current) useStore.getState().setCrop(editTargets(current), null);
     chooseCrop(null);
   };
 
@@ -672,7 +689,7 @@ export function Viewer() {
     if (!current) return;
     const options: (string | null)[] = [null, ...(current.paths.some(isRawPath) ? [NO_LOOK] : []), ...library.map((l) => l.id)];
     const at = Math.max(0, options.indexOf(lookOf(looks, current)));
-    useStore.getState().setLook([current.id], options[(at + delta + options.length) % options.length]);
+    useStore.getState().setLook(editTargets(current), options[(at + delta + options.length) % options.length]);
   };
 
   const cycleGuides = (delta: number) =>
@@ -734,7 +751,7 @@ export function Viewer() {
   const chooseLook = (look: string | null) => {
     if (!current) return;
     if (look === NO_LOOK && !current.paths.some(isRawPath)) return useStore.getState().notify("originalNeedsRaw");
-    useStore.getState().setLook([current.id], look);
+    useStore.getState().setLook(editTargets(current), look);
   };
 
   const toggleOriginal = () => chooseLook(current && lookOf(looks, current) === NO_LOOK ? null : NO_LOOK);
@@ -785,7 +802,7 @@ export function Viewer() {
     const p = pendingEv.current;
     if (p) {
       pendingEv.current = null;
-      useStore.getState().setExposure([p.id], p.value);
+      useStore.getState().setExposure(p.ids, p.value);
     }
   }, []);
   useEffect(() => {
@@ -906,6 +923,7 @@ export function Viewer() {
         else if (showEv) setShowEv(false);
         else if (immersive) setImmersive(false);
         else if (picking !== null) setPicking(null);
+        else if (picked.length) setPicked([]);
         else if (compare) endCompare();
         else st.closeViewer();
         return;
@@ -1043,19 +1061,20 @@ export function Viewer() {
     const rounded = Math.round(next * 10) / 10;
     if (canRawEv) {
       const id = current.id;
+      const ids = editTargets(current);
       setDraftEv({ id, value: rounded });
       if (evCommitTimer.current) clearTimeout(evCommitTimer.current);
       if (rounded === 0) {
         pendingEv.current = null;
         evCommitTimer.current = null;
-        useStore.getState().setExposure([id], 0);
+        useStore.getState().setExposure(ids, 0);
         setDraftEv(null);
       } else {
-        pendingEv.current = { id, value: rounded };
+        pendingEv.current = { ids, value: rounded };
         evCommitTimer.current = setTimeout(() => {
           evCommitTimer.current = null;
           pendingEv.current = null;
-          useStore.getState().setExposure([id], rounded);
+          useStore.getState().setExposure(ids, rounded);
           setDraftEv((d) => (d?.id === id && d.value === rounded ? null : d));
         }, 220);
       }
@@ -1392,6 +1411,8 @@ export function Viewer() {
                     saving={saving}
                     heif={settings.liveHeif}
                     onHeif={(liveHeif) => useStore.getState().setSettings({ liveHeif })}
+                    raw={liveHasRaw ? settings.liveRaw : undefined}
+                    onRaw={(liveRaw) => useStore.getState().setSettings({ liveRaw })}
                     onChange={changeLive}
                     onPeek={peek}
                     onPlay={() =>
@@ -1409,7 +1430,13 @@ export function Viewer() {
                     frames={stackFrames}
                     current={current.id}
                     marks={compare ? marks : undefined}
-                    onChoose={(id) => show(viewer.ids.indexOf(id))}
+                    onChoose={(id) => {
+                      // Looking at a frame that is not picked lets the picked ones go.
+                      if (!picked.includes(id)) setPicked([]);
+                      show(viewer.ids.indexOf(id));
+                    }}
+                    picked={picked}
+                    onPick={compare ? undefined : (ids) => setPicked(ids.length > 1 ? ids : [])}
                     onLivePhoto={stack.kind === "burst" && liveSource.length >= MIN_LIVE_FRAMES && info?.live_photo && !mobile ? startLive : undefined}
                   />
                 )
@@ -1545,7 +1572,7 @@ export function Viewer() {
           onOpenTags={openTags}
           onSaveLook={saveLook}
           onApplyCameraCrop={(c) => {
-            useStore.getState().setCrop([current.id], [c.x, c.y, c.w, c.h]);
+            useStore.getState().setCrop(editTargets(current), [c.x, c.y, c.w, c.h]);
             useStore.getState().notify(t.cameraCropApplied);
           }}
           onReveal={mobile ? undefined : reveal}
@@ -1564,7 +1591,7 @@ export function Viewer() {
           onOpenTags={openTags}
           onSaveLook={saveLook}
           onApplyCameraCrop={(c) => {
-            useStore.getState().setCrop([current.id], [c.x, c.y, c.w, c.h]);
+            useStore.getState().setCrop(editTargets(current), [c.x, c.y, c.w, c.h]);
             useStore.getState().notify(t.cameraCropApplied);
           }}
         />

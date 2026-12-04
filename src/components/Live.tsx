@@ -1,5 +1,6 @@
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { imageUrl, type Item } from "../lib/api";
+import { imageUrl, type Item, type Progress } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import { quarter, turnedSize } from "../lib/turn";
@@ -197,6 +198,9 @@ type EditorProps = {
   /** Whether the still is saved as HEIC and not as JPEG. */
   heif: boolean;
   onHeif: (heif: boolean) => void;
+  /** Whether the frames are developed from their RAW files; `undefined` when none has one. */
+  raw?: boolean;
+  onRaw: (raw: boolean) => void;
   onChange: (draft: LiveDraft) => void;
   /** A frame to look at while an end of the range is dragged; `null` when the drag ends. */
   onPeek: (index: number | null) => void;
@@ -206,8 +210,15 @@ type EditorProps = {
 };
 
 /** Timeline of a burst for making a Live Photo: drag the ends to choose the frames, click one to make it the still. */
-export function LiveEditor({ frames, draft, step, turn, playing, ready, saving, heif, onHeif, onChange, onPeek, onPlay, onCancel, onSave }: EditorProps) {
+export function LiveEditor({ frames, draft, step, turn, playing, ready, saving, heif, onHeif, raw, onRaw, onChange, onPeek, onPlay, onCancel, onSave }: EditorProps) {
   const t = useT();
+  // Developing every frame from its RAW file takes a while, so saving counts the frames.
+  const [made, setMade] = useState<Progress | null>(null);
+  useEffect(() => {
+    if (!saving) return setMade(null);
+    const off = listen<Progress>("task-progress", (e) => setMade(e.payload));
+    return () => void off.then((f) => f());
+  }, [saving]);
   const track = useRef<HTMLDivElement>(null);
   const last = frames.length - 1;
   const count = draft.end - draft.start + 1;
@@ -288,6 +299,18 @@ export function LiveEditor({ frames, draft, step, turn, playing, ready, saving, 
         </div>
       </div>
       <span className="live-length">{t.liveLength(count, (count * step).toFixed(1))}</span>
+      {raw !== undefined && (
+        <div className="live-format" {...tipProps(t.liveSourceHint)}>
+          <Segmented
+            value={raw ? "raw" : "shown"}
+            options={[
+              { value: "shown", label: t.liveFromPreview },
+              { value: "raw", label: "RAW" },
+            ]}
+            onChange={(v) => onRaw(v === "raw")}
+          />
+        </div>
+      )}
       <div className="live-format" {...tipProps(t.liveFormatHint)}>
         <Segmented
           value={heif ? "heif" : "jpg"}
@@ -303,7 +326,7 @@ export function LiveEditor({ frames, draft, step, turn, playing, ready, saving, 
       </button>
       <button className="button primary" onClick={onSave} disabled={saving}>
         {saving && <span className="spinner" />}
-        {t.liveSave}
+        {saving && made?.total ? `${Math.min(made.done + 1, made.total)}/${made.total}` : t.liveSave}
       </button>
     </div>
   );

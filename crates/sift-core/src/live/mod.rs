@@ -135,26 +135,104 @@ fn enough(frames: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
-/// The frame as the movie shows it: upright, turned clockwise by `turn` more
-/// quarter turns, and `width` x `height`.
+/// Pictures of frames edited while culling, made by the caller: frame `index`
+/// upright, turned and cut as it is to be shown, at least `edge` long (0:
+/// full size); `None` for a frame shown as its file is.
+pub type Edited<'a> = &'a (dyn Fn(usize, u32) -> Option<Result<image::RgbImage>> + Sync);
+
+/// The frame as the movie shows it: `edited` when there is such a picture,
+/// otherwise the frame upright and turned clockwise by `turn` more quarter
+/// turns; at most [`MOVIE_EDGE`] long.
 #[cfg(any(target_vendor = "apple", windows))]
-fn frame(path: &Path, size: Option<(u32, u32)>, turn: u8) -> Result<image::RgbImage> {
-    use crate::preview::ResizeFilter;
+fn frame(path: &Path, turn: u8, edited: Option<Result<image::RgbImage>>) -> Result<image::RgbImage> {
+    if let Some(img) = edited {
+        return Ok(crate::preview::fit(img?, MOVIE_EDGE));
+    }
     let img = match crate::preview::pixels(path, MOVIE_EDGE) {
         Err(Error::NoPreview) if crate::formats::is_raw(path) => {
             crate::preview::fit(crate::preview::decode_upright_at(&crate::render::matched(path, 95)?, MOVIE_EDGE)?, MOVIE_EDGE)
         }
         other => other?,
     };
-    let img = crate::edit::turn(img, turn);
-    // The encoder wants even sides; every frame takes the size of the first.
-    let (w, h) = size.unwrap_or((img.width() & !1, img.height() & !1));
+    Ok(crate::edit::turn(img, turn))
+}
+
+/// The size of the movie when `first` is its first frame: the encoder wants even sides.
+#[cfg(any(target_vendor = "apple", windows))]
+fn movie_size(first: &image::RgbImage) -> Result<(u32, u32)> {
+    let (w, h) = (first.width() & !1, first.height() & !1);
     if w < 2 || h < 2 {
         return Err(Error::Malformed);
     }
-    Ok(if (img.width(), img.height()) == (w, h) { img } else { crate::preview::resize_rgb(&img, w, h, ResizeFilter::Bilinear) })
+    Ok((w, h))
 }
 
+/// `img` made `size`, which every frame takes from the first.
+#[cfg(any(target_vendor = "apple", windows))]
+fn sized(img: image::RgbImage, (w, h): (u32, u32)) -> image::RgbImage {
+    if (img.width(), img.height()) == (w, h) { img } else { crate::preview::resize_rgb(&img, w, h, crate::preview::ResizeFilter::Bilinear) }
+}
+
+/// Makes `count` frames with `make` on a few threads, never far ahead of the
+/// one being written, and hands them to `take` in order. A frame that cannot
+/// be made, or `take` failing, stops the rest.
+#[cfg(any(target_vendor = "apple", windows))]
+fn in_order<T: Send>(count: usize, make: impl Fn(usize) -> Result<T> + Sync, mut take: impl FnMut(usize, T) -> Result<()>) -> Result<()> {
+    use std::collections::BTreeMap;
+    use std::sync::{Condvar, Mutex};
+    struct Shared<T> {
+        made: BTreeMap<usize, Result<T>>,
+        next: usize,
+        taken: usize,
+        stop: bool,
+    }
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(1, 4).min(count.max(1));
+    let ahead = threads * 2;
+    let shared = Mutex::new(Shared { made: BTreeMap::new(), next: 0, taken: 0, stop: false });
+    let changed = Condvar::new();
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| loop {
+                let i = {
+                    let mut s = shared.lock().unwrap();
+                    while !s.stop && s.next < count && s.next >= s.taken + ahead {
+                        s = changed.wait(s).unwrap();
+                    }
+                    if s.stop || s.next >= count {
+                        return;
+                    }
+                    s.next += 1;
+                    s.next - 1
+                };
+                // A frame that panics must still arrive, or the writer would wait for it forever.
+                let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(i))).unwrap_or_else(|_| Err(Error::Decode("a frame could not be made".into())));
+                shared.lock().unwrap().made.insert(i, made);
+                changed.notify_all();
+            });
+        }
+        let mut written = || {
+            for i in 0..count {
+                let made = {
+                    let mut s = shared.lock().unwrap();
+                    loop {
+                        if let Some(made) = s.made.remove(&i) {
+                            break made;
+                        }
+                        s = changed.wait(s).unwrap();
+                    }
+                };
+                take(i, made?)?;
+                shared.lock().unwrap().taken = i + 1;
+                changed.notify_all();
+            }
+            Ok(())
+        };
+        let result = written();
+        shared.lock().unwrap().stop = true;
+        changed.notify_all();
+        result
+    })
+}
 /// Has `make` write the still and the movie of `<stem>` at the two paths it
 /// is given, then puts them in `dest` and returns where. They are put
 /// together in a hidden folder, so that half-written files are never listed,

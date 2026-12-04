@@ -174,6 +174,8 @@ export type Settings = {
   stacks: boolean;
   /** Write the still of a Live Photo as HEIC instead of JPEG. */
   liveHeif: boolean;
+  /** Develop the frames of a Live Photo from their RAW files (slower) instead of using the pictures they show. */
+  liveRaw: boolean;
   autoDevelop: boolean;
   /** Move to the next photo after rating or flagging in the viewer. */
   autoAdvance: boolean;
@@ -276,6 +278,7 @@ const defaults: Settings = {
   subfolders: false,
   stacks: true,
   liveHeif: false,
+  liveRaw: false,
   autoDevelop: true,
   autoAdvance: false,
   sidebar: true,

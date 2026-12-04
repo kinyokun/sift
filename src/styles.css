@@ -5318,6 +5318,35 @@ kbd {
   opacity: 1;
 }
 
+/* Frames picked to be edited together. */
+.stack-strip-frames button.picked {
+  opacity: 1;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--tint) 55%, transparent);
+}
+
+.stack-strip-frames button.picked.on {
+  box-shadow: 0 0 0 2px var(--tint);
+}
+
+.stack-strip-frames button.picked::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--tint) 18%, transparent);
+  pointer-events: none;
+}
+
+.stack-strip-picked {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--tint);
+}
+
 .stack-strip-action {
   flex: none;
   white-space: nowrap;

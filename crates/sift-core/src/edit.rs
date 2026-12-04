@@ -102,33 +102,37 @@ pub fn shrink(img: RgbImage, edge: u32) -> RgbImage {
 }
 
 /// Applies photographic exposure compensation (`ev` stops, linear `2^ev` gain)
-/// to an 8-bit sRGB image in place via a precomputed 256-entry exact sRGB LUT.
+/// to an 8-bit sRGB image in place, along the exact sRGB curve.
+///
+/// An 8-bit value stands for every level that rounds to it, so each sample is
+/// taken from a fixed point within that level's width (a dither of at most half
+/// a level, the same for the same position every time) before the gain: a gain
+/// above 1 otherwise leaves every level in between empty (a comb in the
+/// histogram, bands in skies) and one below 1 piles neighbours into spikes.
 pub fn apply_ev(img: &mut RgbImage, ev: f32) {
+    use rayon::prelude::*;
+    const SUB: usize = 32;
+    const CHUNK: usize = 1 << 16;
     if ev.abs() < 1e-4 {
         return;
     }
     let gain = 2.0f32.powf(ev);
-    let mut lut = [0u8; 256];
+    let mut lut = vec![0u8; 256 * SUB];
     for (i, slot) in lut.iter_mut().enumerate() {
-        let s = i as f32 / 255.0;
-        let lin = if s <= 0.04045 {
-            s / 12.92
-        } else {
-            ((s + 0.055) / 1.055).powf(2.4)
-        };
+        let s = ((i / SUB) as f32 + (i % SUB) as f32 / SUB as f32 + 0.5 / SUB as f32 - 0.5).clamp(0.0, 255.0) / 255.0;
+        let lin = if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) };
         let adj = (lin * gain).clamp(0.0, 1.0);
-        let out = if adj <= 0.0031308 {
-            adj * 12.92
-        } else {
-            1.055 * adj.powf(1.0 / 2.4) - 0.055
-        };
+        let out = if adj <= 0.0031308 { adj * 12.92 } else { 1.055 * adj.powf(1.0 / 2.4) - 0.055 };
         *slot = (out * 255.0).round().clamp(0.0, 255.0) as u8;
     }
-    for px in img.as_mut() {
-        *px = lut[*px as usize];
-    }
+    img.as_mut().par_chunks_mut(CHUNK).enumerate().for_each(|(c, chunk)| {
+        for (j, px) in chunk.iter_mut().enumerate() {
+            // Golden-ratio steps spread the offsets evenly along a run of samples.
+            let d = ((c * CHUNK + j) as u32).wrapping_mul(0x9E37_79B1) >> 27;
+            *px = lut[*px as usize * SUB + d as usize];
+        }
+    });
 }
-
 /// The header segments of a JPEG, then where its picture starts and ends.
 fn segments(data: &[u8]) -> Option<(Vec<jpeg::Segment>, usize, usize)> {
     let src = Src::mem(data.to_vec());
@@ -231,6 +235,35 @@ mod tests {
     /// A small picture no turn or mirroring leaves as it was.
     fn lopsided() -> RgbImage {
         RgbImage::from_fn(5, 3, |x, y| Rgb([(x * 50) as u8, (y * 100) as u8, (x * 7 + y * 31) as u8]))
+    }
+
+    #[test]
+    fn exposure_leaves_no_level_empty_and_stays_on_the_curve() {
+        // A ramp through every level, many pixels each, as a smooth photo has.
+        let ramp = RgbImage::from_fn(256, 64, |x, _| Rgb([x as u8; 3]));
+        let exact = |v: u8, ev: f32| {
+            let s = v as f64 / 255.0;
+            let lin = if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) };
+            let adj = (lin * 2f64.powf(ev as f64)).min(1.0);
+            255.0 * if adj <= 0.0031308 { adj * 12.92 } else { 1.055 * adj.powf(1.0 / 2.4) - 0.055 }
+        };
+        for ev in [1.0f32, 2.0, -1.0, 0.3] {
+            let mut img = ramp.clone();
+            apply_ev(&mut img, ev);
+            let mut again = ramp.clone();
+            apply_ev(&mut again, ev);
+            assert_eq!(img, again, "the same picture comes out the same");
+            let h = crate::histogram::of(&img, None);
+            let lo = h.r.iter().position(|&n| n > 0).unwrap();
+            let hi = h.r.iter().rposition(|&n| n > 0).unwrap();
+            assert!(h.r[lo..=hi].iter().all(|&n| n > 0), "{ev} EV leaves a level between {lo} and {hi} empty");
+            for v in [16u8, 64, 128, 200] {
+                let column: Vec<f64> = (0..64).map(|y| img.get_pixel(v as u32, y).0[0] as f64).collect();
+                let mean = column.iter().sum::<f64>() / 64.0;
+                let want = exact(v, ev).min(255.0);
+                assert!((mean - want).abs() < 0.6, "{ev} EV at {v}: mean {mean}, exact {want}");
+            }
+        }
     }
 
     #[test]

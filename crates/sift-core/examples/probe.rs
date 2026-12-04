@@ -151,7 +151,7 @@ fn main() {
         let t = Instant::now();
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let turn = std::env::var("TURN").ok().and_then(|t| t.parse().ok()).unwrap_or(0);
-        match sift_core::live::export(&frames, &taken, key, turn, format, &dir, &stem, &cancel, |_| {}) {
+        match sift_core::live::export(&frames, &taken, key, turn, format, &dir, &stem, &cancel, &|_, _| None, |_| {}) {
             Ok((still, movie)) => println!("{} + {} in {:.2}s", still.display(), movie.display(), t.elapsed().as_secs_f64()),
             Err(e) => println!("ERROR {e}"),
         }

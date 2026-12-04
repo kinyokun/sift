@@ -1278,6 +1278,61 @@ await session("compare", desktop, async (page, shot) => {
   await shot("from-grid");
 });
 
+await session("burst-pick", desktop, async (page, shot) => {
+  await openLibrary(page);
+  await page.locator(".cell").first().dblclick();
+  await page.locator(".tier.full.ready").first().waitFor({ timeout: 30000 });
+  const frames = page.locator(".stack-strip-frames button");
+  await frames.first().waitFor({ timeout: 10000 });
+  const count = await frames.count();
+  const picked = () => page.locator(".stack-strip-frames button.picked").count();
+  console.log(`[burst-pick] burst of ${count}`);
+  const on = await page.evaluate(() => [...document.querySelectorAll(".stack-strip-frames button")].findIndex((b) => b.getAttribute("aria-current") === "true"));
+  // Mod-click with nothing picked takes the frame on screen and the one clicked.
+  await frames.nth(on === 1 ? 2 : 1).click({ modifiers: ["ControlOrMeta"] });
+  console.log(`[burst-pick] Mod-click: ${await picked()} picked (want 2), label ${await page.locator(".stack-strip-picked").textContent()}`);
+  // Shift-click takes the run from the frame on screen.
+  await frames.nth(on < count / 2 ? count - 1 : 0).click({ modifiers: ["Shift"] });
+  console.log(`[burst-pick] Shift-click to the last: ${await picked()} picked (want ${count})`);
+  await page.locator(".stack-strip-picked .icon-button").click();
+  await page.locator(".stack-strip .button", { hasText: "全选" }).click();
+  console.log(`[burst-pick] select all: ${await picked()} picked (want ${count})`);
+  await shot("all-picked");
+
+  // Edits made in the viewer go to every picked frame.
+  await page.locator('.dock [aria-label="向右旋转 90°"]').click();
+  await page.waitForTimeout(200);
+  console.log(`[burst-pick] turned frames after one turn: ${await page.locator(".stack-strip-frames button.turned").count()} (want ${count})`);
+  await page.locator('.dock [aria-label="RAW 曝光"]').click();
+  await page.locator(".ev-bar input[type=range]").fill("1");
+  await page.waitForTimeout(500);
+  await frames.nth(count - 1).click();
+  await page.waitForTimeout(300);
+  console.log(`[burst-pick] last frame after +1 EV on the first: ${await page.locator(".dock-pill-label").textContent().catch(() => "none")} (want +1.0 EV), still ${await picked()} picked`);
+  await page.keyboard.press("Escape");
+  await shot("edited");
+
+  // The Live Photo editor starts on the picked frames and offers to develop them from RAW.
+  await page.locator(".stack-strip-action", { hasText: "实况照片" }).click();
+  await page.locator(".live-editor").waitFor();
+  console.log(`[burst-pick] live editor: ${await page.locator(".live-length").textContent()}, source choice ${await page.locator(".live-editor .segmented", { hasText: "RAW" }).count()} (want 1)`);
+  await shot("live");
+  await page.locator(".live-editor button.primary").click();
+  await page.locator(".live-editor").waitFor({ state: "detached", timeout: 120000 });
+  console.log(`[burst-pick] saved: ${await page.locator(".toast").first().textContent().catch(() => "no toast")}`);
+
+  // Mod-click takes one out; a plain click on a frame that is not picked lets them all go.
+  await page.locator(".stack-strip-frames button").first().waitFor({ timeout: 20000 });
+  await page.locator(".stack-strip .button", { hasText: "全选" }).click().catch(() => {});
+  await frames.nth(1).click({ modifiers: ["ControlOrMeta"] });
+  console.log(`[burst-pick] Mod-click a picked frame: ${await picked()} picked (want ${count - 1})`);
+  await frames.nth(1).click();
+  console.log(`[burst-pick] plain click on it: ${await picked()} picked (want 0)`);
+  // Afterwards an edit is the frame's own again.
+  await page.locator('.dock [aria-label="向右旋转 90°"]').click();
+  await page.waitForTimeout(200);
+  console.log(`[burst-pick] one turn more on one frame: ${await page.locator(".stack-strip-frames button.quarter").count()} frames a quarter turned (want ${count - 1})`);
+});
 await session("compare-phone", phone, async (page, shot) => {
   await openLibrary(page);
   await page.locator(".cell").nth(2).tap();

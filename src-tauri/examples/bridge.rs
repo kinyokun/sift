@@ -62,7 +62,7 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
         )),
         "group_shots" => json(&commands::stacks_of(state, &arg::<Vec<String>>(args, "paths")?)),
         "live_photo_pace" => json(&commands::live_pace(state, &arg::<Vec<String>>(args, "frames")?)),
-        "save_live_photo" => json(&commands::live_photo(state, &arg::<Vec<String>>(args, "frames")?, arg(args, "key")?, arg::<Option<u8>>(args, "turn")?.unwrap_or(0), arg::<Option<bool>>(args, "heif")?.unwrap_or(false), |_| {})?),
+        "save_live_photo" => json(&commands::live_photo(state, &arg::<Vec<String>>(args, "frames")?, arg(args, "key")?, arg::<Option<u8>>(args, "turn")?.unwrap_or(0), arg::<Option<bool>>(args, "heif")?.unwrap_or(false), &arg::<Option<Vec<commands::LiveFrame>>>(args, "edits")?.unwrap_or_default(), arg::<Option<bool>>(args, "raw")?.unwrap_or(false), |_| {})?),
         "set_rating" => json(&commands::rate(state, &arg::<Vec<String>>(args, "paths")?, arg(args, "rating")?)?),
         "sync_xmp_flag" => json(&commands::write_xmp_flag(state, &arg::<Vec<String>>(args, "paths")?, arg(args, "flag")?)?),
         "sync_xmp_tags" => json(&commands::write_xmp_tags(state, &arg::<Vec<String>>(args, "paths")?, &arg::<Vec<String>>(args, "tags")?)?),
