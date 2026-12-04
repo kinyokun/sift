@@ -405,6 +405,9 @@ pub struct Brief {
     pub flag: Option<i8>,
     /// Keywords read from XMP `dc:subject` (`<rdf:Bag>`), if present.
     pub subjects: Vec<String>,
+    /// True when a JPEG/HEIC embeds an Android/Samsung Motion Photo MP4 trailer.
+    #[serde(default)]
+    pub motion_photo: bool,
     /// What the file says about the burst or pixel-shift series it belongs to.
     #[serde(skip)]
     pub series: stack::Hint,
@@ -445,11 +448,13 @@ pub fn brief(path: &Path) -> Result<Brief> {
         }
     }
     let ex = exif::read(&p);
-    let fb = camera::fast_fallbacks(&p, ex.make.as_deref());
+    let make = ex.make.as_deref();
+    let fb = camera::fast_fallbacks(&p, make);
     let camera = non_empty(crate::frame::camera_name(&ex));
     let serial = ex.body_serial.or(fb.body_serial).and_then(non_empty);
     let lens = ex.lens.or(fb.lens).or(ex.lens_spec).and_then(non_empty);
     let date = sortable_date(ex.datetime, ex.subsec.as_deref());
+    let motion_photo = crate::live::is_motion_photo_parsed(&src, &p, make);
     Ok(Brief {
         rating: xmp.rating,
         date,
@@ -460,6 +465,7 @@ pub fn brief(path: &Path) -> Result<Brief> {
         focal: ex.focal,
         flag: xmp.flag,
         subjects: xmp.subjects,
+        motion_photo,
         series: stack::hint(&p, path),
         places: rating::Places::of(&p),
     })
@@ -470,11 +476,13 @@ pub fn brief_beside(src: &Src, path: &Path, sidecar: Option<&Path>) -> Brief {
     let p = container::parse_metadata(src);
     let xmp = rating::read_xmp_beside(src, &p, sidecar);
     let ex = exif::read(&p);
-    let fb = camera::fast_fallbacks(&p, ex.make.as_deref());
+    let make = ex.make.as_deref();
+    let fb = camera::fast_fallbacks(&p, make);
     let camera = non_empty(crate::frame::camera_name(&ex));
     let serial = ex.body_serial.or(fb.body_serial).and_then(non_empty);
     let lens = ex.lens.or(fb.lens).or(ex.lens_spec).and_then(non_empty);
     let date = sortable_date(ex.datetime, ex.subsec.as_deref());
+    let motion_photo = crate::live::is_motion_photo_parsed(src, &p, make);
     Brief {
         rating: xmp.rating,
         date,
@@ -485,6 +493,7 @@ pub fn brief_beside(src: &Src, path: &Path, sidecar: Option<&Path>) -> Brief {
         focal: ex.focal,
         flag: xmp.flag,
         subjects: xmp.subjects,
+        motion_photo,
         series: stack::hint(&p, path),
         places: rating::Places::of(&p),
     }

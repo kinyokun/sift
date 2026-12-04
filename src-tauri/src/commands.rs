@@ -241,8 +241,10 @@ pub fn scan_with_state(state: Option<&AppState>, dir: &Path, pair: bool, prefer_
         // or the RAW's embedded preview when the user prefers that.
         g.sort_by_key(|p| if prefer_raw { (!formats::is_raw(p), false) } else { (!formats::is_jpeg(p), formats::is_raw(p)) });
     }
-    // One round trip each on a network share, so all at once. Also checks
-    // Live Photo pairs and embedded Android/Samsung Motion Photos in parallel.
+    // One `stat()` round trip per shot on a network share, all in parallel.
+    // Companion `.mov` Live Photos are matched only when a movie with the same stem exists;
+    // embedded Android/Samsung Motion Photos are detected and cached in `briefs` instead of
+    // opening every JPEG/HEIC over SMB during folder scan.
     let stats = crate::briefs::each(&groups, crate::briefs::READERS, |g| {
         let primary = &g[0];
         let stamp = stat_full(primary);
@@ -250,17 +252,10 @@ pub fn scan_with_state(state: Option<&AppState>, dir: &Path, pair: bool, prefer_
             if stamp.len > 0 || stamp.mtime_ns > 0 {
                 st.remember_stat(primary, stamp);
             }
-            for p in &g[1..] {
-                let s = stat_full(p);
-                if s.len > 0 || s.mtime_ns > 0 {
-                    st.remember_stat(p, s);
-                }
-            }
         }
         let live = movies
             .get(&shot_key(primary))
             .and_then(|m| sift_core::live::movie_of(primary, m))
-            .or_else(|| sift_core::live::motion_photo_range(primary).map(|_| primary.to_path_buf()))
             .map(|m| m.to_string_lossy().into_owned());
         (stamp.len, stamp.mtime_ms, live)
     });
@@ -312,7 +307,7 @@ pub async fn read_meta(app: AppHandle, path: String) -> CmdResult<meta::Meta> {
     blocking(move || meta::read(&app.state::<AppState>().check(&path)?).map_err(err)).await
 }
 
-pub use crate::briefs::{briefs_of, kept_of};
+pub use crate::briefs::{briefs_of, briefs_of_with, kept_of};
 
 /// Shots that belong together, by the path they are displayed by.
 #[derive(Serialize)]
@@ -438,8 +433,8 @@ pub async fn save_live_photo(app: AppHandle, frames: Vec<String>, key: usize, tu
 }
 
 #[tauri::command]
-pub async fn read_briefs(app: AppHandle, paths: Vec<String>, fresh: Option<bool>) -> CmdResult<Vec<meta::Brief>> {
-    blocking(move || Ok(briefs_of(&app.state::<AppState>(), &paths, fresh.unwrap_or(false)))).await
+pub async fn read_briefs(app: AppHandle, paths: Vec<String>, fresh: Option<bool>, background: Option<bool>) -> CmdResult<Vec<meta::Brief>> {
+    blocking(move || Ok(briefs_of_with(&app.state::<AppState>(), &paths, fresh.unwrap_or(false), background.unwrap_or(false)))).await
 }
 
 /// Starts making the grid's thumbnails of `paths` ahead, in the background;

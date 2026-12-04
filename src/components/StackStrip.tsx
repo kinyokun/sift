@@ -4,13 +4,16 @@ import { useT } from "../lib/i18n";
 import { flagOf, turnOf, useStore } from "../lib/store";
 import { tipProps } from "../ui/controls";
 import { Icon } from "../ui/Icon";
+import { ThumbImg } from "../ui/ThumbImg";
 
 /** Same rendition as the grid and filmstrip, so the thumbnails are already cached. */
 const THUMB_EDGE = 512;
 const ITEM_W = 66;
 const GAP = 4;
 const PITCH = ITEM_W + GAP;
-const OVERSCAN = 14;
+const OVERSCAN = 10;
+const FLING_VELOCITY_PX_MS = 2.6;
+const SETTLE_MS = 90;
 
 type Props = {
   kind: StackKind;
@@ -47,6 +50,8 @@ export function StackStrip({ kind, frames, current, marks, onChoose, onLivePhoto
   const list = useRef<HTMLDivElement>(null);
   const positioned = useRef(false);
   const scrollRaf = useRef(0);
+  const settleTimer = useRef(0);
+  const lastScroll = useRef({ left: 0, at: 0 });
   const at = frames.findIndex((f) => f.id === current);
   const totalW = Math.max(0, frames.length * PITCH - GAP);
 
@@ -54,8 +59,16 @@ export function StackStrip({ kind, frames, current, marks, onChoose, onLivePhoto
     const startBucket = at > 0 ? Math.max(0, at - 6) : 0;
     return { bucket: startBucket, width: 700, fadeLeft: startBucket > 0, fadeRight: totalW > 700 };
   });
+  const [flinging, setFlinging] = useState(false);
+  const [settleSeq, setSettleSeq] = useState(0);
 
-  useEffect(() => () => cancelAnimationFrame(scrollRaf.current), []);
+  useEffect(
+    () => () => {
+      cancelAnimationFrame(scrollRaf.current);
+      window.clearTimeout(settleTimer.current);
+    },
+    [],
+  );
 
   useLayoutEffect(() => {
     const el = list.current;
@@ -92,12 +105,29 @@ export function StackStrip({ kind, frames, current, marks, onChoose, onLivePhoto
   }, [at, frames.length, totalW]);
 
   const onScroll = () => {
+    const el = list.current;
+    if (el) {
+      const now = performance.now();
+      const dt = now - lastScroll.current.at;
+      const dx = Math.abs(el.scrollLeft - lastScroll.current.left);
+      lastScroll.current = { left: el.scrollLeft, at: now };
+      if (dt > 0 && dt < 200) {
+        const v = dx / dt;
+        if (v > FLING_VELOCITY_PX_MS) setFlinging(true);
+        else if (v < 0.8) setFlinging(false);
+      }
+      window.clearTimeout(settleTimer.current);
+      settleTimer.current = window.setTimeout(() => {
+        setFlinging(false);
+        setSettleSeq((n) => n + 1);
+      }, SETTLE_MS);
+    }
     if (scrollRaf.current) return;
     scrollRaf.current = requestAnimationFrame(() => {
       scrollRaf.current = 0;
-      const el = list.current;
-      if (!el) return;
-      const next = calcView(el.scrollLeft, el.clientWidth, totalW);
+      const cur = list.current;
+      if (!cur) return;
+      const next = calcView(cur.scrollLeft, cur.clientWidth, totalW);
       setView((v) => (sameView(v, next) ? v : next));
     });
   };
@@ -142,7 +172,7 @@ export function StackStrip({ kind, frames, current, marks, onChoose, onLivePhoto
                 aria-current={f.id === current}
                 onClick={() => onChoose(f.id)}
               >
-                <img src={imageUrl("thumb", f.id, f.mtime, THUMB_EDGE)} alt="" decoding="async" draggable={false} />
+                <ThumbImg src={imageUrl("thumb", f.id, f.mtime, THUMB_EDGE)} deferred={flinging} settleSeq={settleSeq} />
                 {/\.nefx$/i.test(f.id) && <i className="merged">{t.merged}</i>}
                 {flag === 1 && <i className="pick" />}
                 {flag === -1 && <i className="reject" />}

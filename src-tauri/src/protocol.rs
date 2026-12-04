@@ -159,23 +159,52 @@ fn clipping_png(state: &AppState, path: &Path, look: Option<&str>, edge: u32) ->
 
 const MAX_LOOK_EDGE: u32 = 4096;
 
-/// Makes the grid's thumbnails of `paths` ahead, in order, on half the cores
-/// (the ones asked for on screen go first), until `stale` says to stop.
+/// Makes the grid's thumbnails of `paths` ahead, in order, on a modest pool
+/// (the ones asked for on screen go first), yielding whenever foreground
+/// `sift://` requests are queued so warming never steals SMB bandwidth.
 /// Shares single-flight deduplication with `sift://thumb` so a visible photo
 /// and the background warmer never decode the same file simultaneously.
 pub fn warm_thumbs(state: &AppState, paths: &[String], edge: u32, stale: impl Fn() -> bool + Sync) {
     let edge = edge.clamp(64, 1024);
-    let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).max(2);
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 3).clamp(2, 4);
     crate::briefs::each(paths, threads, |p| {
         let Ok(path) = state.check(p) else { return };
         if stale() {
             return;
+        }
+        // Yield briefly whenever foreground thumbnails or viewer images are active/queued.
+        while state.images.has_pressure() {
+            if stale() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
         }
         let file = state.cache_file_versioned("thumb3", &path, edge, None);
         if state.mem_get(&file).is_none() && !file.exists() {
             let _ = state.cached_bytes(&file, || scaled(state, &path, edge, THUMB_QUALITY));
         }
     });
+}
+
+/// Scheduling priority of a `sift://` URI: viewer images go first, thumbnails use LIFO.
+pub fn priority_of(uri: &tauri::http::Uri) -> crate::state::ImagePriority {
+    if uri.path().trim_matches('/') == "thumb" {
+        crate::state::ImagePriority::Thumb
+    } else {
+        crate::state::ImagePriority::High
+    }
+}
+
+/// Returned when a low-priority thumbnail request was shed during fast scrolling so the
+/// client retries it cleanly if still visible, without caching the failure.
+pub fn busy_response() -> Response<Vec<u8>> {
+    Response::builder()
+        .status(StatusCode::SERVICE_UNAVAILABLE)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .body(b"busy".to_vec())
+        .expect("static headers are valid")
 }
 
 fn look_jpeg(state: &AppState, path: &Path, look: &str, edge: u32, url_v: Option<u64>) -> sift_core::Result<Vec<u8>> {
@@ -254,7 +283,21 @@ pub fn mem_hit(state: &AppState, uri: &tauri::http::Uri) -> Option<Response<Vec<
     let edge: u32 = query(uri, "e").and_then(|e| e.parse().ok()).unwrap_or(0);
     let kind = uri.path().trim_matches('/');
     let key = match kind {
-        "thumb" => crate::state::cache_file_for_stamp(&state.cache_dir, "thumb3", &path, edge.clamp(64, 1024), stamp.len, stamp.mtime_ns),
+        "thumb" => {
+            let clamped = edge.clamp(64, 1024);
+            let exact = crate::state::cache_file_for_stamp(&state.cache_dir, "thumb3", &path, clamped, stamp.len, stamp.mtime_ns);
+            if let Some(data) = state.mem_get(&exact) {
+                return ok_response((*data).clone());
+            }
+            // If the grid already cached 1024px in RAM while filmstrip asks for 512px, reuse it directly.
+            if clamped <= 512 {
+                let larger = crate::state::cache_file_for_stamp(&state.cache_dir, "thumb3", &path, 1024, stamp.len, stamp.mtime_ns);
+                if let Some(data) = state.mem_get(&larger) {
+                    return ok_response((*data).clone());
+                }
+            }
+            return None;
+        }
         "dev" => crate::state::cache_file_for_stamp(&state.cache_dir, "dev4", &path, 0, stamp.len, stamp.mtime_ns),
         "orig" => crate::state::cache_file_for_stamp(&state.cache_dir, "orig3", &path, 0, stamp.len, stamp.mtime_ns),
         "look" => {
@@ -304,8 +347,22 @@ pub fn fast_hit(state: &AppState, uri: &tauri::http::Uri) -> Option<Response<Vec
         return ok_response(data);
     }
     let file = cache_key_for(state, uri)?;
-    let data = state.read_hot_or_disk(&file)?;
-    ok_response((*data).clone())
+    if let Some(data) = state.read_hot_or_disk(&file) {
+        return ok_response((*data).clone());
+    }
+    // Reuse an already-cached 1024px grid thumbnail on disk when 512px is requested (zero NAS read).
+    if kind == "thumb" {
+        let edge: u32 = query(uri, "e").and_then(|e| e.parse().ok()).unwrap_or(0).clamp(64, 1024);
+        if edge <= 512 {
+            let path = state.check(&query(uri, "p")?).ok()?;
+            let url_v = query_u64(uri, "v");
+            let larger = state.cache_file_versioned("thumb3", &path, 1024, url_v);
+            if let Some(data) = state.read_hot_or_disk(&larger) {
+                return ok_response((*data).clone());
+            }
+        }
+    }
+    None
 }
 
 fn image(state: &AppState, uri: &tauri::http::Uri) -> Result<Vec<u8>, String> {
@@ -320,7 +377,20 @@ fn image(state: &AppState, uri: &tauri::http::Uri) -> Result<Vec<u8>, String> {
         "thumb" => {
             let edge = edge.clamp(64, 1024);
             let file = state.cache_file_versioned("thumb3", &path, edge, url_v);
-            state.cached_bytes(&file, || scaled(state, &path, edge, THUMB_QUALITY))
+            if edge <= 512 {
+                if let Some(hit) = state.read_hot_or_disk(&file) {
+                    Ok((*hit).clone())
+                } else {
+                    let larger = state.cache_file_versioned("thumb3", &path, 1024, url_v);
+                    if let Some(hit) = state.read_hot_or_disk(&larger) {
+                        Ok((*hit).clone())
+                    } else {
+                        state.cached_bytes(&file, || scaled(state, &path, edge, THUMB_QUALITY))
+                    }
+                }
+            } else {
+                state.cached_bytes(&file, || scaled(state, &path, edge, THUMB_QUALITY))
+            }
         }
         "screen" => {
             let edge = edge.clamp(512, 4096);
@@ -386,6 +456,7 @@ pub fn respond(state: &AppState, uri: &tauri::http::Uri) -> Response<Vec<u8>> {
         Err(msg) => Response::builder()
             .status(StatusCode::NOT_FOUND)
             .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-store")
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .body(msg.into_bytes())
             .expect("static headers are valid"),

@@ -54,7 +54,12 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
             ok(Value::Null)
         }
         "kept_briefs" => json(&commands::kept_of(state, &arg::<Vec<String>>(args, "paths")?)),
-        "read_briefs" => json(&commands::briefs_of(state, &arg::<Vec<String>>(args, "paths")?, arg::<Option<bool>>(args, "fresh")?.unwrap_or(false))),
+        "read_briefs" => json(&commands::briefs_of_with(
+            state,
+            &arg::<Vec<String>>(args, "paths")?,
+            arg::<Option<bool>>(args, "fresh")?.unwrap_or(false),
+            arg::<Option<bool>>(args, "background")?.unwrap_or(false),
+        )),
         "group_shots" => json(&commands::stacks_of(state, &arg::<Vec<String>>(args, "paths")?)),
         "live_photo_pace" => json(&commands::live_pace(state, &arg::<Vec<String>>(args, "frames")?)),
         "save_live_photo" => json(&commands::live_photo(state, &arg::<Vec<String>>(args, "frames")?, arg(args, "key")?, arg::<Option<u8>>(args, "turn")?.unwrap_or(0), arg::<Option<bool>>(args, "heif")?.unwrap_or(false), |_| {})?),
@@ -174,7 +179,26 @@ async fn invoke(State(state): Ctx, UrlPath(cmd): UrlPath<String>, body: Bytes) -
 }
 
 async fn image(State(state): Ctx, uri: Uri) -> Response {
-    let made = tokio::task::spawn_blocking(move || protocol::respond(&state, &uri)).await;
+    if let Some(hit) = protocol::mem_hit(&state, &uri) {
+        return hit.map(axum::body::Body::from);
+    }
+    let fast_state = state.clone();
+    let fast_uri = uri.clone();
+    if let Ok(Some(hit)) = tokio::task::spawn_blocking(move || protocol::fast_hit(&fast_state, &fast_uri)).await {
+        return hit.map(axum::body::Body::from);
+    }
+    let priority = protocol::priority_of(&uri);
+    let Some(_permit) = state.images.acquire(priority).await else {
+        return protocol::busy_response().map(axum::body::Body::from);
+    };
+    let sim_ms: u64 = std::env::var("SIFT_SIMULATE_NAS_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let made = tokio::task::spawn_blocking(move || {
+        if sim_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(sim_ms));
+        }
+        protocol::respond(&state, &uri)
+    })
+    .await;
     match made {
         Ok(response) => response.map(axum::body::Body::from),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),

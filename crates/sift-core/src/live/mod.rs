@@ -442,6 +442,69 @@ pub fn motion_photo_range(path: &Path) -> Option<(u64, u64)> {
     None
 }
 
+/// Fast check for Android / Samsung Motion Photos using an already-open `Src` and
+/// already-parsed container metadata (`parse_metadata`), avoiding duplicate file opens
+/// and skipping the EOF `SEFT` seek on non-Samsung camera JPEGs.
+pub fn is_motion_photo_parsed(src: &crate::io::Src, p: &crate::container::Parsed, make: Option<&str>) -> bool {
+    let file_len = src.len();
+    if file_len < 64 {
+        return false;
+    }
+    match p.format {
+        crate::container::Format::Heif => {
+            for b in crate::container::boxes(src, 0, file_len) {
+                if &b.kind == b"mpvd" && looks_like_mp4(src, b.body, b.body_len) {
+                    return true;
+                }
+            }
+            false
+        }
+        crate::container::Format::Jpeg => {
+            if let Some(xmp_region) = p.xmp {
+                if xmp_region.len <= (1 << 20) {
+                    if let Some(raw) = src.read(xmp_region.pos, xmp_region.len) {
+                        let xmp = String::from_utf8_lossy(&raw);
+                        if let Some((off, len)) = motion_photo_range_from_xmp(&xmp, file_len) {
+                            if looks_like_mp4(src, off, len) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            // Legacy Samsung `SEFT` trailer requires an EOF seek; skip on non-Samsung cameras
+            // (Nikon/Canon/Sony/Fuji/Apple) so scanning thousands of JPEGs over SMB stays fast.
+            let check_seft = make.is_none_or(|m| m.to_ascii_lowercase().contains("samsung"));
+            if check_seft {
+                let tail_len = file_len.min(64) as usize;
+                if let Some(tail) = src.read(file_len - tail_len as u64, tail_len) {
+                    if find(&tail, b"SEFT").is_some() {
+                        let scan_len = file_len.min(32 << 20) as usize;
+                        let start = file_len - scan_len as u64;
+                        if let Some(data) = src.read(start, scan_len) {
+                            const MARKER: &[u8] = b"MotionPhoto_Data";
+                            if let Some(pos) = find(&data, MARKER) {
+                                let mp4_start = start + (pos + MARKER.len()) as u64;
+                                let mut mp4_len = file_len - mp4_start;
+                                if let Some(sefh) = find(&data[pos + MARKER.len()..], b"SEFH") {
+                                    if sefh >= 24 {
+                                        mp4_len = sefh as u64;
+                                    }
+                                }
+                                if looks_like_mp4(src, mp4_start, mp4_len) {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Extracts the embedded MP4 video bytes from an Android / Samsung Motion Photo.
 pub fn extract_motion_photo(path: &Path) -> Result<Vec<u8>> {
     let (offset, len) = motion_photo_range(path).ok_or(Error::NoPreview)?;

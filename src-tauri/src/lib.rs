@@ -116,13 +116,14 @@ pub fn run() {
                     responder.respond(hit);
                     return;
                 }
-                let slots = app.state::<AppState>().image_slots.clone();
-                let _permit = slots.acquire_owned().await;
+                let priority = protocol::priority_of(&uri);
+                let Some(_permit) = app.state::<AppState>().images.acquire(priority).await else {
+                    responder.respond(protocol::busy_response());
+                    return;
+                };
                 let worker = app.clone();
                 let response = tauri::async_runtime::spawn_blocking(move || protocol::respond(&worker.state::<AppState>(), &uri)).await;
-                if let Ok(response) = response {
-                    responder.respond(response);
-                }
+                responder.respond(response.unwrap_or_else(|_| protocol::busy_response()));
             });
         })
         .invoke_handler(tauri::generate_handler![

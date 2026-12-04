@@ -15,6 +15,115 @@ pub const MEM_CACHE_BYTES: usize = 96 * 1024 * 1024;
 const MEM_CACHE_MAX_ENTRY: usize = 24 * 1024 * 1024;
 /// Upper bound on cached `fs::metadata` stamps kept in memory.
 const STAT_CACHE_LIMIT: usize = 65_536;
+/// Maximum queued thumbnail decode requests before the oldest scrolled-past entries are shed.
+const MAX_PENDING_THUMBS: usize = 48;
+
+/// Scheduling priority for `sift://` image decoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImagePriority {
+    /// Main viewer images (`screen`, `full`, `dev`, `orig`, `look`, `clip`, `live`): FIFO, never shed.
+    High,
+    /// Filmstrip / grid / stack-strip thumbnails (`thumb`): LIFO (newest first), oldest shed under heavy scroll.
+    Thumb,
+}
+
+struct SchedulerInner {
+    max_workers: usize,
+    max_pending_thumbs: usize,
+    active: usize,
+    high: VecDeque<tokio::sync::oneshot::Sender<Option<ImagePermit>>>,
+    thumbs: VecDeque<tokio::sync::oneshot::Sender<Option<ImagePermit>>>,
+}
+
+/// Priority + LIFO concurrency scheduler for `sift://` decoding.
+/// Keeps visible viewer images responsive and ensures rapid filmstrip/grid scrolling
+/// decodes the newest visible thumbnails first instead of waiting behind hundreds of
+/// long-scrolled-away FIFO requests.
+#[derive(Clone)]
+pub struct ImageScheduler {
+    inner: Arc<Mutex<SchedulerInner>>,
+}
+
+pub struct ImagePermit {
+    inner: Arc<Mutex<SchedulerInner>>,
+}
+
+impl Drop for ImagePermit {
+    fn drop(&mut self) {
+        // Hand the slot to the next live waiter outside the mutex so a dropped receiver
+        // never deadlocks on recursive Drop.
+        let next = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            match g.high.pop_front().or_else(|| g.thumbs.pop_back()) {
+                Some(tx) => Some(tx),
+                None => {
+                    g.active = g.active.saturating_sub(1);
+                    None
+                }
+            }
+        };
+        if let Some(tx) = next {
+            // If the receiver was already dropped, `Err(Some(permit))` drops `permit`,
+            // which cleanly passes the slot to the next waiter.
+            let _ = tx.send(Some(ImagePermit { inner: self.inner.clone() }));
+        }
+    }
+}
+
+impl ImageScheduler {
+    pub fn new(max_workers: usize) -> ImageScheduler {
+        Self::with_limit(max_workers, MAX_PENDING_THUMBS)
+    }
+
+    pub fn with_limit(max_workers: usize, max_pending_thumbs: usize) -> ImageScheduler {
+        ImageScheduler {
+            inner: Arc::new(Mutex::new(SchedulerInner {
+                max_workers: max_workers.max(1),
+                max_pending_thumbs: max_pending_thumbs.max(1),
+                active: 0,
+                high: VecDeque::new(),
+                thumbs: VecDeque::new(),
+            })),
+        }
+    }
+
+    /// Acquires a decode slot. Returns `None` if this low-priority thumbnail request was
+    /// evicted because newer requests overflowed the pending queue.
+    pub async fn acquire(&self, priority: ImagePriority) -> Option<ImagePermit> {
+        let (rx, evicted) = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.active < g.max_workers && (priority == ImagePriority::High || g.high.is_empty()) {
+                g.active += 1;
+                return Some(ImagePermit { inner: self.inner.clone() });
+            }
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let mut evicted = Vec::new();
+            match priority {
+                ImagePriority::High => g.high.push_back(tx),
+                ImagePriority::Thumb => {
+                    while g.thumbs.len() >= g.max_pending_thumbs {
+                        if let Some(old) = g.thumbs.pop_front() {
+                            evicted.push(old);
+                        }
+                    }
+                    g.thumbs.push_back(tx);
+                }
+            }
+            (rx, evicted)
+        };
+        for old in evicted {
+            let _ = old.send(None);
+        }
+        rx.await.ok().flatten()
+    }
+
+    /// True when foreground `sift://` image loads are queued or using at least half the workers,
+    /// signalling background tasks (`warm_thumbs`, background XMP re-checks) to yield.
+    pub fn has_pressure(&self) -> bool {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        !g.high.is_empty() || !g.thumbs.is_empty() || g.active >= (g.max_workers / 2).max(1)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileStamp {
@@ -181,8 +290,8 @@ pub struct AppState {
     pub cancel: Arc<AtomicBool>,
     /// Counts the folders thumbnails were made ahead for; a run for an earlier one stops.
     pub warming: std::sync::atomic::AtomicU64,
-    /// Bounds concurrent image decodes so a fast scroll cannot saturate the CPU.
-    pub image_slots: Arc<tokio::sync::Semaphore>,
+    /// Priority + LIFO scheduler for `sift://` decodes so rapid scrolling never starves visible images.
+    pub images: ImageScheduler,
     /// Hot in-memory LRU cache (96 MiB) for `sift://` encoded responses.
     pub mem_cache: Mutex<MemLru>,
     /// Single-flight deduplication for concurrent decodes of the same cache entry.
@@ -203,7 +312,7 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(cache_dir: PathBuf, data_dir: PathBuf) -> AppState {
-        let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8);
+        let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 10);
         // Versions up to 0.1 kept a copy of Nikon's SDK here; it is part of the app now.
         let _ = std::fs::remove_dir_all(data_dir.join("nikon-sdk"));
         AppState {
@@ -217,7 +326,7 @@ impl AppState {
             briefs: Default::default(),
             cancel: Arc::new(AtomicBool::new(false)),
             warming: Default::default(),
-            image_slots: Arc::new(tokio::sync::Semaphore::new(workers)),
+            images: ImageScheduler::new(workers),
             mem_cache: Mutex::new(MemLru::new(MEM_CACHE_BYTES)),
             inflight: InFlight::default(),
             stat_cache: RwLock::new(HashMap::new()),
@@ -656,5 +765,62 @@ mod tests {
         assert!(fresh.exists());
         assert!(brief.exists(), "briefs cache must not be pruned");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn image_scheduler_prioritizes_high_and_lifo_thumbs_and_sheds_oldest() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let sched = ImageScheduler::with_limit(1, 2);
+            let p0 = sched.acquire(ImagePriority::High).await.expect("initial slot");
+            assert!(sched.has_pressure());
+
+            // Enqueue 3 thumbnails (limit = 2 -> oldest t1 is shed immediately, leaving [t2, t3])
+            // plus 1 high-priority viewer image.
+            let t1 = tokio::spawn({
+                let s = sched.clone();
+                async move { s.acquire(ImagePriority::Thumb).await.is_some() }
+            });
+            tokio::task::yield_now().await;
+            let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+            let t2 = tokio::spawn({
+                let s = sched.clone();
+                let o = order.clone();
+                async move {
+                    let _p = s.acquire(ImagePriority::Thumb).await.expect("t2");
+                    o.lock().unwrap().push("t2");
+                }
+            });
+            tokio::task::yield_now().await;
+            let t3 = tokio::spawn({
+                let s = sched.clone();
+                let o = order.clone();
+                async move {
+                    let _p = s.acquire(ImagePriority::Thumb).await.expect("t3");
+                    o.lock().unwrap().push("t3");
+                }
+            });
+            tokio::task::yield_now().await;
+            let h1 = tokio::spawn({
+                let s = sched.clone();
+                let o = order.clone();
+                async move {
+                    let _p = s.acquire(ImagePriority::High).await.expect("h1");
+                    o.lock().unwrap().push("h1");
+                }
+            });
+            tokio::task::yield_now().await;
+
+            // Oldest thumbnail t1 must have been shed immediately.
+            assert!(!t1.await.unwrap(), "oldest thumbnail should be shed when pending limit is exceeded");
+
+            // Release the slot: High (h1) must go first, then newest thumb (t3), then older thumb (t2)!
+            drop(p0);
+            h1.await.unwrap();
+            t3.await.unwrap();
+            t2.await.unwrap();
+            assert_eq!(*order.lock().unwrap(), vec!["h1", "t3", "t2"]);
+            assert!(!sched.has_pressure());
+        });
     }
 }

@@ -10,6 +10,7 @@ import { cropOf, flagOf, focalBandOf, folderName, framesOf, lookOf, tagsOf, turn
 import { turnRect } from "../lib/turn";
 import { ContextMenu, IconButton, Menu, Segmented, Stars, tipProps, type MenuItem } from "../ui/controls";
 import { Icon } from "../ui/Icon";
+import { ThumbImg } from "../ui/ThumbImg";
 import { useWheelSize } from "../lib/wheelSize";
 import { chooseFolder, importPhotos, openFile } from "./Welcome";
 import { MAX_PANES } from "./Compare";
@@ -162,11 +163,8 @@ const Cell = memo(function Cell(props: {
     >
       <div className={`cell-frame ${ready ? "" : "pending"}`} style={frame}>
         {asked && (
-          <img
+          <ThumbImg
             src={imageUrl("thumb", item.id, item.mtime, thumbEdge(size))}
-            alt=""
-            decoding="async"
-            draggable={false}
             style={turned}
             onLoad={(e) => {
               const r = e.currentTarget.naturalWidth / Math.max(1, e.currentTarget.naturalHeight);
@@ -174,7 +172,7 @@ const Cell = memo(function Cell(props: {
               setRatio(r);
               setReady(true);
             }}
-            onError={() => setReady(true)}
+            onErrorFinal={() => setReady(true)}
           />
         )}
         <div className="cell-badges">

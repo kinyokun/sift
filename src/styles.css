@@ -4808,11 +4808,34 @@ kbd {
   filter: grayscale(0.65);
 }
 
-.filmstrip-item img {
+.filmstrip-item img,
+.filmstrip-item .thumb-placeholder {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+.filmstrip-item .thumb-img,
+.stack-strip-frames .thumb-img {
+  opacity: 0;
+  transition: opacity 0.12s ease-out;
+}
+
+.filmstrip-item .thumb-img.ready,
+.stack-strip-frames .thumb-img.ready {
+  opacity: 1;
+}
+
+.filmstrip-item.rejected .thumb-img.ready,
+.stack-strip-frames button.rejected .thumb-img.ready {
+  opacity: 0.35;
+}
+
+.thumb-placeholder {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .filmstrip-item i.pick,

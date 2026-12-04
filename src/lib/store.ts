@@ -254,9 +254,12 @@ const SAVE_DELAY_MS = 250;
 /** A folder opened is shown once what it is sorted and stacked by has been read, so the grid is laid out once;
  * a folder that takes, or by the pace of its first photos will take, longer than this to read is shown before,
  * and laid out again once at the end. */
-const LAYOUT_PATIENCE_MS = 15000;
+/** Show the grid quickly instead of staring at a spinner on large/NAS folders while briefs stream in. */
+const LAYOUT_PATIENCE_MS = 900;
 /** Files asked about in one call while a folder is read, between which the count on screen moves on. */
-const BRIEF_BATCH = 400;
+const BRIEF_BATCH = 120;
+/** Wait briefly after opening a cached folder before background XMP re-checks so visible thumbnails go first. */
+const BG_XMP_REFRESH_DELAY_MS = 2500;
 /** The update check waits this long after launch, so reopening the last folder goes first. */
 const UPDATE_CHECK_DELAY_MS = 3000;
 /** While the app stays open, updates are looked for again this often. */
@@ -842,7 +845,7 @@ export const useStore = create<State>((set, get) => {
     get().settings.folderResults && !get().info?.mobile ? [...new Set(items.map((it) => it.dir ?? ""))] : null;
 
   /** Takes in what the results files beside the photos had, for what was not changed here since `sent` was saved. */
-  const takeResults = (folder: string, sent: Session, changes: SessionChanges) => {
+  const takeResults = (folder: string, sent: Partial<Session>, changes: SessionChanges) => {
     const s = get();
     if (s.folder !== folder) return;
     set({
@@ -865,10 +868,15 @@ export const useStore = create<State>((set, get) => {
     let items: Item[] = [];
     for (const deep of tries) {
       items = await api.scanFolder(folder, pair, preferRaw, deep);
-      // A folder can only be asked about once it has been listed. What changes in between is a file
-      // that is new this moment, which `unsettled` has the folder read again for.
-      const stamp = await api.folderChanges(folder, deep).then((c) => c.stamp, () => "");
-      seen = { folder, deep, stamp, unsettled: unsettled(items) };
+      // Record the folder's baseline stamp asynchronously so opening a NAS folder never waits
+      // for a second full directory listing before showing the grid.
+      seen = { folder, deep, stamp: "", unsettled: unsettled(items) };
+      void api.folderChanges(folder, deep).then(
+        (c) => {
+          if (seen && seen.folder === folder && seen.deep === deep) seen.stamp = c.stamp;
+        },
+        () => {},
+      );
       if (items.length) return { items, deep, found: deep && !subfolders };
     }
     // An empty folder is watched all the way down, wherever its first photos turn up.
@@ -886,7 +894,11 @@ export const useStore = create<State>((set, get) => {
       nextWatch = Date.now() + Math.max(WATCH_MS, (Date.now() - began) * 20);
       if (results) saveNow();
       const known = seen && seen.folder === folder && seen.deep === deep ? seen.stamp : null;
-      if (get().folder === folder && (stamp !== known || seen?.unsettled)) await get().refresh();
+      if (known === "") {
+        if (seen && seen.folder === folder && seen.deep === deep) seen.stamp = stamp;
+      } else if (get().folder === folder && (stamp !== known || seen?.unsettled)) {
+        await get().refresh();
+      }
     } catch {
       nextWatch = Date.now() + WATCH_MS;
     } finally {
@@ -936,7 +948,12 @@ export const useStore = create<State>((set, get) => {
   const briefsOf = async (
     path: string,
     items: Item[],
-    { again = false, known, onBatch }: { again?: boolean; known?: (Brief | null)[]; onBatch?: (done: number, total: number) => void } = {},
+    {
+      again = false,
+      background = false,
+      known,
+      onBatch,
+    }: { again?: boolean; background?: boolean; known?: (Brief | null)[]; onBatch?: (done: number, total: number) => void } = {},
   ) => {
     const before = get().ratings;
     const values: (Brief | null | undefined)[] = items.map((_, k) => known?.[k]);
@@ -944,7 +961,7 @@ export const useStore = create<State>((set, get) => {
     for (let i = 0; i < unread.length; i += BRIEF_BATCH) {
       const part = unread.slice(i, i + BRIEF_BATCH);
       const ids = part.map((k) => items[k].id);
-      const got = await (again ? api.readBriefs(ids, true).catch(() => []) : api.readBriefs(ids));
+      const got = await (again ? api.readBriefs(ids, true, background).catch(() => []) : api.readBriefs(ids, false, background));
       if (get().folder !== path) return null;
       part.forEach((k, j) => (values[k] = got[j]));
       onBatch?.(i + part.length, unread.length);
@@ -965,6 +982,7 @@ export const useStore = create<State>((set, get) => {
       let flagsChanged = false;
       let tagsChanged = false;
       let taggedChanged = false;
+      const motionPhotoIds = new Set<string>();
       const put = <T>(map: Record<string, T>, id: string, value: T | undefined) => {
         if (map[id] === value) return;
         changed = true;
@@ -997,6 +1015,7 @@ export const useStore = create<State>((set, get) => {
         put(serials, it.id, value.serial ?? undefined);
         put(lenses, it.id, value.lens ?? undefined);
         put(focals, it.id, value.focal ?? undefined);
+        if (value.motion_photo && !it.live) motionPhotoIds.add(it.id);
         // Import standard XMP `xmp:Label` when bidirectional sync is on and photo has no flag yet in Sift.
         if (cur.settings.xmpSync && value.flag && !flagTouched.has(it.id) && flagOf(flags, it) === 0) {
           for (const p of it.paths) flags[shotKey(it.dir, p)] = value.flag;
@@ -1020,20 +1039,34 @@ export const useStore = create<State>((set, get) => {
           }
         }
       });
-      if (!changed && !flagsChanged && !tagsChanged && !taggedChanged) return null;
+      if (!changed && !flagsChanged && !tagsChanged && !taggedChanged && motionPhotoIds.size === 0) return null;
       const cameras = changed ? disambiguateCameras(rawCameras, serials) : cur.cameras;
+      let livePatch: { items: Item[]; itemById: Map<string, Item> } | undefined;
+      if (motionPhotoIds.size > 0) {
+        const baseItems = cur.items.length ? cur.items : items;
+        let updatedAny = false;
+        const nextItems = baseItems.map((it) => {
+          if (motionPhotoIds.has(it.id) && !it.live) {
+            updatedAny = true;
+            return { ...it, live: it.id };
+          }
+          return it;
+        });
+        if (updatedAny) livePatch = { items: nextItems, itemById: indexOf(nextItems) };
+      }
       return {
         ...(changed ? { ratings, dates, hdr, rawCameras, serials, cameras, lenses, focals } : {}),
         ...(flagsChanged ? { flags } : {}),
         ...(tagsChanged ? { tags } : {}),
         ...(taggedChanged ? { tagged } : {}),
+        ...(livePatch ?? {}),
       };
     };
   };
 
   /** Reads and takes over the briefs of `items`; false when the folder was left meanwhile. */
-  const readBriefs = async (path: string, items: Item[], again = false): Promise<boolean> => {
-    const briefs = await briefsOf(path, items, { again });
+  const readBriefs = async (path: string, items: Item[], again = false, background = false): Promise<boolean> => {
+    const briefs = await briefsOf(path, items, { again, background });
     if (!briefs) return false;
     const changed = briefs();
     if (changed) set(changed);
@@ -1104,8 +1137,14 @@ export const useStore = create<State>((set, get) => {
         settle();
       }
       // Stars and XMP sidecars may have been edited elsewhere without changing the image mtime.
+      // Defer briefly and throttle to gentle background concurrency so initial visible thumbnails
+      // over NAS SMB get 100% priority.
       const kept = items.filter((_, k) => known[k]);
-      if (kept.length) void readBriefs(path, kept).catch(() => {});
+      if (kept.length) {
+        setTimeout(() => {
+          if (get().folder === path) void readBriefs(path, kept, false, true).catch(() => {});
+        }, BG_XMP_REFRESH_DELAY_MS);
+      }
     })().finally(() => {
       clearTimeout(waited);
       if (reading === run) reading = null;
@@ -1464,10 +1503,21 @@ export const useStore = create<State>((set, get) => {
         const [{ items, deep, found }, stored] = await Promise.all([scanFolder(path), api.loadSession(path)]);
         if (get().folder !== path) return;
         let saved = stored;
-        // What another computer did in this folder comes in before it is shown.
+        // Sync `.sift.json` from another computer without blocking slow NAS opens for seconds.
         const dirs = resultDirs(items);
-        const changes = dirs && (await api.saveSession(path, saved ?? {}, dirs).catch(() => null));
-        if (get().folder !== path) return;
+        let changes: SessionChanges | null = null;
+        if (dirs) {
+          const syncReq = api.saveSession(path, saved ?? {}, dirs).catch(() => null);
+          const timedOut = Symbol("timeout");
+          const raced = await Promise.race([syncReq, new Promise<typeof timedOut>((r) => setTimeout(() => r(timedOut), 350))]);
+          if (get().folder !== path) return;
+          if (raced !== timedOut) {
+            changes = raced;
+          } else {
+            // Merge asynchronously once the network share finishes replying.
+            void syncReq.then((late) => late && takeResults(path, saved ?? {}, late));
+          }
+        }
         if (changes) {
           saved = {
             ...saved,

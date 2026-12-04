@@ -18,9 +18,12 @@ use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 /// Files read at once. Each read waits on the disk or the network far longer
-/// than it computes, so this is many more than there are cores: on a share
-/// over Wi-Fi 8 threads took 10.4 s for 1,600 photos, 32 took 5.0 s, 64 3.7 s.
-pub const READERS: usize = 64;
+/// than it computes, so this is larger than core count while bounded enough not
+/// to thrash NAS spinning disks or starve foreground image loads.
+pub const READERS: usize = 32;
+/// Gentle concurrency for post-open background XMP/sidecar refreshes so they
+/// never compete with visible grid or filmstrip thumbnail decodes over SMB.
+pub const BG_READERS: usize = 6;
 
 /// Bump when what is kept changes, so what was kept earlier is read again.
 const KIND: &str = "briefs4";
@@ -49,6 +52,7 @@ struct Entry {
     focal: Option<f32>,
     flag: Option<i8>,
     subjects: Vec<String>,
+    motion_photo: bool,
     series: stack::Hint,
     places: rating::Places,
 }
@@ -66,6 +70,7 @@ impl Entry {
             focal: b.focal,
             flag: b.flag,
             subjects: b.subjects.clone(),
+            motion_photo: b.motion_photo,
             series: b.series.clone(),
             places: b.places,
         }
@@ -82,6 +87,7 @@ impl Entry {
             focal: self.focal,
             flag: self.flag,
             subjects: self.subjects.clone(),
+            motion_photo: self.motion_photo,
             series: self.series.clone(),
             places: self.places,
         }
@@ -232,6 +238,8 @@ fn encode_record(name: &str, e: &Entry, out: &mut Vec<u8>) {
         }
         None => rec.push(0),
     }
+    // Optional trailing byte (backwards-compatible with earlier briefs4 records).
+    rec.push(u8::from(e.motion_photo));
     put_u32(out, rec.len() as u32);
     out.extend_from_slice(&rec);
 }
@@ -355,7 +363,8 @@ fn decode_record(buf: &[u8]) -> Option<(String, Entry)> {
         _ => return None,
     };
     let places = rating::Places::from_raw(jpeg, xmp, sony);
-    Some((name, Entry { file, rating, date, hdr, camera, serial, lens, focal, flag, subjects, series, places }))
+    let motion_photo = r.u8().is_some_and(|v| v != 0);
+    Some((name, Entry { file, rating, date, hdr, camera, serial, lens, focal, flag, subjects, motion_photo, series, places }))
 }
 
 fn load_folder(file: &Path) -> FolderCache {
@@ -505,24 +514,52 @@ fn note_series<'a>(state: &AppState, read: impl Iterator<Item = (&'a String, &'a
 /// since, without opening any: what a folder opened again is laid out by
 /// at once, before [`briefs_of`] reads the stars/XMP again. `None` for a file
 /// that has to be read.
+///
+/// Reuses `state.stat_cache` populated milliseconds earlier by `scan_folder`
+/// so opening a cached NAS folder avoids repeating thousands of SMB `stat()` calls.
 pub fn kept_of(state: &AppState, paths: &[String]) -> Vec<Option<meta::Brief>> {
     let files: Vec<Option<PathBuf>> = paths.iter().map(|p| state.check(p).ok()).collect();
     let known = known_of(state, &dirs_of(&files));
-    let out = each(&files, READERS, |f| {
-        let f = f.as_ref()?;
-        let (dir, name) = split(f)?;
-        let e = known.get(dir)?.get(&name)?;
-        let md = fs::metadata(f).ok()?;
-        state.remember_stat(f, FileStamp::from_meta(&md));
-        (stamp(&md) == e.file).then(|| {
-            // Do not hand back cached XMP labels/tags before live sidecars are checked:
-            // an externally edited or deleted `.xmp` would otherwise poison `.sift.json`.
-            let mut b = e.brief();
-            b.flag = None;
-            b.subjects.clear();
-            b
-        })
-    });
+
+    // Fast path: match against in-memory `stat_cache` under a single read lock.
+    let mut out: Vec<Option<meta::Brief>> = vec![None; files.len()];
+    let mut need_stat: Vec<(usize, &Path, &Entry)> = Vec::new();
+    {
+        let stats = state.stat_cache.read().unwrap();
+        for (i, f) in files.iter().enumerate() {
+            let Some(f) = f.as_ref() else { continue };
+            let Some((dir, name)) = split(f) else { continue };
+            let Some(e) = known.get(dir).and_then(|k| k.get(&name)) else { continue };
+            if let Some(cached) = stats.get(f) {
+                if (cached.len, cached.mtime_ns as u64) == e.file {
+                    let mut b = e.brief();
+                    b.flag = None;
+                    b.subjects.clear();
+                    out[i] = Some(b);
+                }
+            } else {
+                need_stat.push((i, f.as_path(), e));
+            }
+        }
+    }
+
+    // Fallback for files not yet in `stat_cache` (e.g. direct calls without prior `scan_folder`).
+    if !need_stat.is_empty() {
+        let fetched = each(&need_stat, READERS, |&(_, f, e)| {
+            let md = fs::metadata(f).ok()?;
+            state.remember_stat(f, FileStamp::from_meta(&md));
+            (stamp(&md) == e.file).then(|| {
+                let mut b = e.brief();
+                b.flag = None;
+                b.subjects.clear();
+                b
+            })
+        });
+        for ((i, _, _), brief) in need_stat.into_iter().zip(fetched) {
+            out[i] = brief;
+        }
+    }
+
     note_series(state, paths.iter().zip(&out).filter_map(|(p, b)| Some((p, b.as_ref()?))));
     out
 }
@@ -530,11 +567,27 @@ pub fn kept_of(state: &AppState, paths: &[String]) -> Vec<Option<meta::Brief>> {
 /// Rating, XMP label/tags, EXIF filter fields, and capture time for many files
 /// at once, in input order. `fresh` reads every file whole again.
 pub fn briefs_of(state: &AppState, paths: &[String], fresh: bool) -> Vec<meta::Brief> {
+    briefs_of_with(state, paths, fresh, false)
+}
+
+/// Like [`briefs_of`], with optional `background` throttling so post-open XMP
+/// re-checks yield to foreground image loads over slow network shares.
+pub fn briefs_of_with(state: &AppState, paths: &[String], fresh: bool, background: bool) -> Vec<meta::Brief> {
     let files: Vec<Option<PathBuf>> = paths.iter().map(|p| state.check(p).ok()).collect();
     let dirs = dirs_of(&files);
-    let beside: HashMap<&Path, Beside> = dirs.iter().map(PathBuf::as_path).zip(each(&dirs, READERS, |d| Some(Beside::of(d)))).filter_map(|(d, b)| Some((d, b?))).collect();
+    let threads = if background { BG_READERS } else { READERS };
+    let beside: HashMap<&Path, Beside> = dirs.iter().map(PathBuf::as_path).zip(each(&dirs, threads, |d| Some(Beside::of(d)))).filter_map(|(d, b)| Some((d, b?))).collect();
     let known = known_of(state, &dirs);
-    let read = each(&files, READERS, |f| -> Option<(meta::Brief, Option<Entry>)> {
+    let read = each(&files, threads, |f| -> Option<(meta::Brief, Option<Entry>)> {
+        if background {
+            // Briefly yield when the user is actively loading visible thumbnails or viewer photos.
+            for _ in 0..8 {
+                if !state.images.has_pressure() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
         let f = f.as_ref()?;
         let (dir, name) = split(f)?;
         let around = beside.get(dir)?;

@@ -112,6 +112,7 @@ export type Brief = {
   focal: number | null;
   flag: number | null;
   subjects: string[];
+  motion_photo?: boolean;
 };
 
 export type Meta = {
@@ -326,7 +327,7 @@ export const api = {
   /** What was read before from those of `paths` that have not changed since, without opening them. */
   keptBriefs: (paths: string[]) => invoke<(Brief | null)[]>("kept_briefs", { paths }),
   /** `fresh` reads the files again rather than taking what was read from them before. */
-  readBriefs: (paths: string[], fresh = false) => invoke<Brief[]>("read_briefs", { paths, fresh }),
+  readBriefs: (paths: string[], fresh = false, background = false) => invoke<Brief[]>("read_briefs", { paths, fresh, background }),
   /** Bursts and pixel-shift series among the displayed files of a folder. */
   groupShots: (paths: string[]) => invoke<Stack[]>("group_shots", { paths }),
   /** Seconds each of `frames` is shown for when they play as a Live Photo. */
