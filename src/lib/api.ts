@@ -277,7 +277,7 @@ export type Session = {
   hdrOnly?: boolean;
   /** File name -> look id chosen for that photo (absent: as shot). */
   looks?: Record<string, string>;
-  /** File name -> RAW exposure compensation in EV (-5..+5, absent: 0). */
+  /** File name -> exposure compensation in EV (-5..+5, absent: 0). */
   exposures?: Record<string, number>;
   /** File name -> tone curve as `x,y,x,y,…` (absent: none). */
   curves?: Record<string, string>;

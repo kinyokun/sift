@@ -580,7 +580,7 @@ export function lookOf(looks: Record<string, string>, item: Item): string | null
   return null;
 }
 
-/** The saved RAW exposure compensation (EV) for a shot, or 0 if untouched. */
+/** The saved exposure compensation (EV) for a shot, or 0 if untouched. */
 export function exposureOf(exposures: Record<string, number>, item: Item): number {
   for (const p of item.paths) {
     const ev = exposures[shotKey(item.dir, p)];

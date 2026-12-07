@@ -54,9 +54,9 @@ type Props = {
   showLevel?: boolean;
   /** Mark blown highlights and crushed shadows on the photo. */
   clip?: boolean;
-  /** Committed exposure compensation in EV (-5..+5) a RAW file is developed with (by Nikon's SDK for a NEF). */
-  rawEv?: number;
-  /** Live desired exposure compensation in EV (including active slider drag, or the preview of a photo without RAW). */
+  /** Saved exposure compensation in EV: a RAW file is developed with it (by Nikon's SDK for a NEF), other photos get it on their pixels. */
+  savedEv?: number;
+  /** Live desired exposure compensation in EV (including an active slider drag). */
   ev?: number;
   /** Committed tone curve (`x,y,x,y,…`), rendered by the app (by Nikon's SDK for a NEF). */
   curve?: string | null;
@@ -95,17 +95,17 @@ const TINY_PREVIEW_EDGE = 2048;
 export function fullUrlOf(
   item: Item,
   meta: Meta | null,
-  opts: { mobile: boolean; autoDevelop: boolean; hdr: boolean; nikon: boolean; look: string | null; rawEv?: number; curve?: string | null; zoomed?: boolean },
+  opts: { mobile: boolean; autoDevelop: boolean; hdr: boolean; nikon: boolean; look: string | null; savedEv?: number; curve?: string | null; zoomed?: boolean },
 ): string {
   const raw = item.paths.find(isRawPath);
   const source = lookSource(item, opts);
-  // Exposure is developed from the RAW; a photo without one only previews it.
-  const rawEv = raw && opts.rawEv && Math.abs(opts.rawEv) >= 0.05 ? Math.round(opts.rawEv * 10) / 10 : 0;
-  if ((opts.nikon && raw && isNefPath(raw) && opts.look) || rawEv || opts.curve) {
+  // Exposure is developed from the RAW when there is one, else put on the photo's pixels.
+  const ev = opts.savedEv && Math.abs(opts.savedEv) >= 0.05 ? Math.round(opts.savedEv * 10) / 10 : 0;
+  if ((opts.nikon && raw && isNefPath(raw) && opts.look) || ev || opts.curve) {
     // Exposure and a curve alone are developed at screen size until the photo is zoomed: a full-size
     // picture is several times the work, and decoding it holds the webview up for a moment.
     const edge = source.edge || (opts.look || opts.zoomed ? 0 : TONE_SCREEN_EDGE);
-    return imageUrl("look", source.path, item.mtime, edge, opts.look ?? undefined, false, rawEv, opts.curve);
+    return imageUrl("look", source.path, item.mtime, edge, opts.look ?? undefined, false, ev, opts.curve);
   }
   if (opts.look === NO_LOOK && raw) return imageUrl("orig", raw, item.mtime);
   if (opts.look && opts.look !== NO_LOOK) return imageUrl("look", source.path, item.mtime, source.edge, opts.look);
@@ -220,34 +220,34 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
   const restoring = useRef(false);
 
   const hasRaw = item.paths.some(isRawPath);
-  const committedRawEv = hasRaw && props.rawEv && Math.abs(props.rawEv) >= 0.05 ? Math.round(props.rawEv * 10) / 10 : 0;
+  const committedEv = props.savedEv && Math.abs(props.savedEv) >= 0.05 ? Math.round(props.savedEv * 10) / 10 : 0;
   const committedCurve = props.curve || null;
   const original = props.look === NO_LOOK && hasRaw;
   const styled = !!props.look && props.look !== NO_LOOK;
-  const rawEvActive = committedRawEv !== 0;
+  const evActive = committedEv !== 0;
   const curveActive = !!committedCurve;
   // Rendered by the app rather than shown from the file as it is.
-  const toned = original || styled || rawEvActive || curveActive;
+  const toned = original || styled || evActive || curveActive;
   const wantDev = !!meta?.raw && meta.low_res && props.autoDevelop && (Math.max(meta.preview_width, meta.preview_height) <= TINY_PREVIEW_EDGE || zoomed);
   const isInterimPreview = !!meta?.raw && meta.low_res && props.autoDevelop && !wantDev && !toned;
   const develop = toned || wantDev;
   const screenUrl = screenUrlOf(item, props.hdr);
-  const fullUrl = fullUrlOf(item, meta, { ...props, rawEv: committedRawEv, curve: committedCurve, zoomed });
+  const fullUrl = fullUrlOf(item, meta, { ...props, savedEv: committedEv, curve: committedCurve, zoomed });
   live.current.fullUrl = fullUrl;
   // A picture shown from the file itself from the start has nothing larger to come.
   const fullSame = fullUrl === screenUrl;
   const fullReady = fullSame || readyUrl === fullUrl;
   const prevFullUrl = settledFull?.id === item.id && settledFull.url !== fullUrl ? settledFull.url : null;
-  // The clipping warning is taken from what is on screen; a look or RAW EV still
+  // The clipping warning is taken from what is on screen; a look or EV still
   // rendering is not asked for a second time.
-  const clipEv = hasRaw ? committedRawEv : props.ev && Math.abs(props.ev) >= 0.05 ? Math.round(props.ev * 10) / 10 : 0;
+  const clipEv = committedEv;
   const clipFrom = toned ? { ...lookSource(item, props), look: props.look ?? undefined } : { path: item.id, edge: 0, look: undefined };
   const clipUrl = props.clip && wantFull && (fullReady || !toned) ? imageUrl("clip", clipFrom.path, item.mtime, clipFrom.edge, clipFrom.look, false, clipEv, committedCurve) : null;
   // A curve not yet in the picture on screen is put on a quick copy of the picture without one, in the
   // webview, until the render arrives: while it is drawn, and on a photo that has one until then.
   const desiredCurve = props.draftCurve !== undefined ? props.draftCurve : committedCurve;
   const paintedCurve = fullReady ? committedCurve : prevFullUrl && settledFull ? settledFull.curve : null;
-  const previewBase = !props.look && !committedRawEv ? screenUrl : imageUrl("look", lookSource(item, props).path, item.mtime, lookSource(item, props).edge || SCREEN_EDGE, props.look ?? undefined, false, committedRawEv);
+  const previewBase = !props.look && !committedEv ? screenUrl : imageUrl("look", lookSource(item, props).path, item.mtime, lookSource(item, props).edge || SCREEN_EDGE, props.look ?? undefined, false, committedEv);
   const curvePreview = wantFull && desiredCurve !== paintedCurve;
 
   useLayoutEffect(() => {
@@ -364,7 +364,7 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
     // For HEIC / HDR HEIC, the 2048px `screen` rendition is already crisp when fitted;
     // defer full-res decoding (and full-res HDR gain-map generation) until zoomed, cropped,
     // look-styled, or clipping-checked so flipping through Apple Photos stays stutter-free.
-    const heavy = !props.look && !committedRawEv && !committedCurve && !props.clip && !props.crop && (isHeifPath(item.id) || (props.hdr && !!meta?.hdr));
+    const heavy = !props.look && !committedEv && !committedCurve && !props.clip && !props.crop && (isHeifPath(item.id) || (props.hdr && !!meta?.hdr));
     if (!heavy || held.current || !live.current.fitMode) {
       const timer = setTimeout(() => setFullOf(item.id), FULL_RES_DELAY_MS);
       return () => clearTimeout(timer);
@@ -373,8 +373,8 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
 
   // Trigger full-resolution load immediately when look, RAW EV, a curve, clipping, or crop becomes active.
   useEffect(() => {
-    if ((props.look || committedRawEv || committedCurve || props.draftCurve !== undefined || props.clip || props.crop) && fullOf !== item.id) setFullOf(item.id);
-  }, [item.id, props.look, committedRawEv, committedCurve, props.draftCurve, props.clip, props.crop]);
+    if ((props.look || committedEv || committedCurve || props.draftCurve !== undefined || props.clip || props.crop) && fullOf !== item.id) setFullOf(item.id);
+  }, [item.id, props.look, committedEv, committedCurve, props.draftCurve, props.clip, props.crop]);
 
   // Keep a fitted image fitted when the pane or the chrome changes size.
   useLayoutEffect(() => {
@@ -404,14 +404,14 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
 
   // A look or RAW EV is shown as soon as it is chosen, without waiting for the usual delay; one that
   // comes with the photo waits like any full-size picture.
-  const chosen = useRef({ id: item.id, look: props.look, rawEv: committedRawEv, curve: committedCurve });
+  const chosen = useRef({ id: item.id, look: props.look, ev: committedEv, curve: committedCurve });
   useEffect(() => {
     const was = chosen.current;
-    if (was.id === item.id && ((props.look && was.look !== props.look) || committedRawEv !== was.rawEv || committedCurve !== was.curve)) {
+    if (was.id === item.id && ((props.look && was.look !== props.look) || committedEv !== was.ev || committedCurve !== was.curve)) {
       setFullOf(item.id);
     }
-    chosen.current = { id: item.id, look: props.look, rawEv: committedRawEv, curve: committedCurve };
-  }, [item.id, props.look, committedRawEv, committedCurve]);
+    chosen.current = { id: item.id, look: props.look, ev: committedEv, curve: committedCurve };
+  }, [item.id, props.look, committedEv, committedCurve]);
 
   // The viewer turns the page only after this photo was shown: tell it once a frame with the picture is out.
   const shown = useRef(0);
@@ -432,7 +432,7 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
           ? "look"
           : original
             ? "original"
-            : rawEvActive
+            : evActive
               ? "ev"
               : curveActive
                 ? "curve"
@@ -785,7 +785,7 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
     const nh = img.naturalHeight;
     const photoId = item.id;
     const interim = isInterimPreview;
-    const loadedEv = committedRawEv;
+    const loadedEv = committedEv;
     const loadedCurve = committedCurve;
     const commit = () => {
       // Ignore if the user already moved to another photo or URL while decoding.
@@ -833,8 +833,8 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
 
   // Compute only the visual CSS delta between the desired live EV and the RAW EV already baked
   // into the currently painted image, so dragging feels instant and drops to 0 the frame Nikon SDK swaps in.
-  const desiredEv = props.ev !== undefined && Number.isFinite(props.ev) ? props.ev : committedRawEv;
-  const paintedEv = fullReady ? committedRawEv : prevFullUrl && settledFull ? settledFull.ev : 0;
+  const desiredEv = props.ev !== undefined && Number.isFinite(props.ev) ? props.ev : committedEv;
+  const paintedEv = fullReady ? committedEv : prevFullUrl && settledFull ? settledFull.ev : 0;
   const cssEv = desiredEv - paintedEv;
   const ev = Math.abs(cssEv) > 0.001 ? cssEv : 0;
   // Photographic EV in sRGB (gamma ~2.2): 2^(ev / 2.2) shifts linear scene luminance by exact 2^ev stops.

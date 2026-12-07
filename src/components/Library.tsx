@@ -1922,7 +1922,7 @@ export function Library() {
                 const raw = inspectedSingle.paths.find(isRawPath);
                 const nikon = !!s.info?.nikon_sdk && !!raw && isNefPath(raw);
                 // As the viewer renders it (`fullUrlOf`).
-                if ((nikon && look) || (raw && ev !== 0) || curve) return { ...lookSource(inspectedSingle, { mobile: !!s.info?.mobile, nikon: !!s.info?.nikon_sdk }), look, ev: raw ? ev : 0, curve };
+                if ((nikon && look) || ev !== 0 || curve) return { ...lookSource(inspectedSingle, { mobile: !!s.info?.mobile, nikon: !!s.info?.nikon_sdk }), look, ev, curve };
                 return { path: inspectedSingle.id, look, edge: 0, ev };
               })()}
               rating={s.ratings[inspectedSingle.id] || 0}

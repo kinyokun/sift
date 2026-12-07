@@ -145,7 +145,6 @@ export function Viewer() {
   const [curtain, setCurtain] = useState(false);
   const [split, setSplit] = useState(50);
   const [draggingSplit, setDraggingSplit] = useState(false);
-  const [previewEv, setPreviewEv] = useState(0);
   const [draftEv, setDraftEv] = useState<{ id: string; value: number } | null>(null);
   const evCommitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingEv = useRef<{ ids: string[]; value: number } | null>(null);
@@ -268,14 +267,14 @@ export function Viewer() {
       if (passed) return;
       const now = useStore.getState();
       const nextLook = lookOf(now.looks, next);
-      const nextRawEv = next.paths.some(isRawPath) ? exposureOf(now.exposures, next) : 0;
+      const nextEv = exposureOf(now.exposures, next);
       const nextCurve = curveOf(now.curves, next);
       // Skip pre-decoding full resolution for HEIC / HDR HEIC photos while browsing fitted,
       // matching Pane's lazy-on-zoom strategy so Apple Photos browsing stays stutter-free.
-      if (!nextLook && !nextRawEv && !nextCurve && (isHeifPath(next.id) || (settings.showHdr && !!meta?.hdr))) return;
+      if (!nextLook && !nextEv && !nextCurve && (isHeifPath(next.id) || (settings.showHdr && !!meta?.hdr))) return;
       const full = new Image();
       full.decoding = "async";
-      full.src = fullUrlOf(next, meta, { mobile, autoDevelop: settings.autoDevelop, hdr: settings.showHdr, nikon: !!now.info?.nikon_sdk, look: nextLook, rawEv: nextRawEv, curve: nextCurve });
+      full.src = fullUrlOf(next, meta, { mobile, autoDevelop: settings.autoDevelop, hdr: settings.showHdr, nikon: !!now.info?.nikon_sdk, look: nextLook, savedEv: nextEv, curve: nextCurve });
       full.decode?.().catch(() => {});
       aheadFull.current = full;
     }, hurried ? HURRY_MS : 0);
@@ -814,7 +813,6 @@ export function Viewer() {
     flushPendingEv();
     setDraftEv(null);
     setDraftCurve(null);
-    setPreviewEv(0);
   }, [current?.id, flushPendingEv]);
   useEffect(() => flushPendingEv, [flushPendingEv]);
 
@@ -822,8 +820,7 @@ export function Viewer() {
   const copyImage = () => {
     if (!current || mobile) return;
     const look = lookOf(looks, current);
-    const rawEv = current.paths.some(isRawPath) ? exposureOf(exposures, current) : 0;
-    const evNow = rawEv || previewEv;
+    const evNow = exposureOf(exposures, current);
     const curve = curveOf(curves, current);
     const src = look || evNow || curve ? (current.paths.find(isRawPath) ?? current.id) : current.id;
     api
@@ -1062,7 +1059,7 @@ export function Viewer() {
     if (compare && (link || curtainOn)) panes.forEach((p, i) => i !== from && i < indices.length && p.current?.nudge(n));
   };
   const sdk = !!info?.nikon_sdk;
-  // A RAW file is developed again with its exposure (by Nikon's SDK for a NEF); other photos only preview it.
+  // A RAW file is developed again with its exposure (by Nikon's SDK for a NEF); other photos get it on their pixels.
   const canRawEv = current.paths.some(isRawPath);
   const nikonDevelops = sdk && current.paths.some(isNefPath);
   const savedCurve = curveOf(curves, current);
@@ -1074,25 +1071,19 @@ export function Viewer() {
     setDraftCurve(null);
   };
   const curveTag = nikonDevelops ? "Nikon SDK" : canRawEv ? "RAW" : "";
-  const savedEv = canRawEv ? exposureOf(exposures, current) : 0;
-  const activeEv = canRawEv ? (draftEv?.id === current.id ? draftEv.value : savedEv) : previewEv;
+  const savedEv = exposureOf(exposures, current);
+  const activeEv = draftEv?.id === current.id ? draftEv.value : savedEv;
   // While the slider is held only the quick preview follows it: every value saved would develop the
   // RAW again, save the folder and write the sidecar, and pauses in a drag would set that off.
   const changeEv = (next: number) => {
     const rounded = Math.round(next * 10) / 10;
-    if (canRawEv) {
-      const id = current.id;
-      const ids = editTargets(current);
-      setDraftEv({ id, value: rounded });
-      if (evCommitTimer.current) clearTimeout(evCommitTimer.current);
-      evCommitTimer.current = null;
-      pendingEv.current = { ids, value: rounded };
-      if (evHeld.current) return;
-      if (rounded === 0) return flushPendingEv();
-      evCommitTimer.current = setTimeout(flushPendingEv, EV_SETTLE_MS);
-    } else {
-      setPreviewEv(rounded);
-    }
+    setDraftEv({ id: current.id, value: rounded });
+    if (evCommitTimer.current) clearTimeout(evCommitTimer.current);
+    evCommitTimer.current = null;
+    pendingEv.current = { ids: editTargets(current), value: rounded };
+    if (evHeld.current) return;
+    if (rounded === 0) return flushPendingEv();
+    evCommitTimer.current = setTimeout(flushPendingEv, EV_SETTLE_MS);
   };
   const holdEv = () => {
     evHeld.current = true;
@@ -1174,8 +1165,8 @@ export function Viewer() {
   const chosenLook = library.find((l) => l.id === currentLook);
   // The histogram follows what is on screen (look + EV); a look or RAW EV still rendering is not asked for twice.
   const lookFrom = lookSource(current, { mobile, nikon: sdk });
-  const histEv = canRawEv ? savedEv : previewEv;
-  const rendered = !!currentLook || (canRawEv && savedEv !== 0) || !!savedCurve;
+  const histEv = savedEv;
+  const rendered = !!currentLook || savedEv !== 0 || !!savedCurve;
   const histogramOf = !rendered
     ? { path: current.id, look: null, edge: 0, ev: histEv }
     : status
@@ -1183,7 +1174,7 @@ export function Viewer() {
       : { ...lookFrom, look: currentLook, ev: histEv, curve: savedCurve };
   // Looks go by their name alone: who renders them is not part of what they are called.
   const lookName = currentLook === NO_LOOK ? t.original : chosenLook && nameOfLook(chosenLook, t);
-  const evBadge = canRawEv && savedEv !== 0 ? `${savedEv > 0 ? "+" : ""}${savedEv.toFixed(1)} EV` : "";
+  const evBadge = savedEv !== 0 ? `${savedEv > 0 ? "+" : ""}${savedEv.toFixed(1)} EV` : "";
   const idlePill = [lookName, evBadge, savedCurve ? t.toneCurve : ""].filter(Boolean).join(" · ");
   const pill =
     status === "developing"
@@ -1265,18 +1256,10 @@ export function Viewer() {
                     active={!curtainOn && active === i}
                     dimmed={flagOf(flags, item) === -1}
                     look={lookOf(looks, item)}
-                    rawEv={item.paths.some(isRawPath) ? exposureOf(exposures, item) : 0}
+                    savedEv={exposureOf(exposures, item)}
                     curve={curveOf(curves, item)}
                     draftCurve={active === i && draftCurve?.id === item.id ? (isLinear(draftCurve.points) ? null : encodeCurve(draftCurve.points)) : undefined}
-                    ev={
-                      item.paths.some(isRawPath)
-                        ? active === i && draftEv?.id === item.id
-                          ? draftEv.value
-                          : exposureOf(exposures, item)
-                        : active === i
-                          ? previewEv
-                          : 0
-                    }
+                    ev={active === i && draftEv?.id === item.id ? draftEv.value : exposureOf(exposures, item)}
                     frame={crop ? null : cropOf(crops, item)}
                     turn={turnOf(quarters, item)}
                     onSwipeV={cycleLook}
@@ -1439,14 +1422,14 @@ export function Viewer() {
               {showEv && !crop && !live && (
                 <div
                   className={`ev-bar glass ${canRawEv ? "raw-ev" : ""}`}
-                  {...tipProps(canRawEv ? t.rawExposureHint : t.exposureHint)}
-                  onPointerDownCapture={(e) => canRawEv && (e.target as HTMLElement).matches("input[type=range]") && holdEv()}
+                  {...tipProps(canRawEv ? t.rawExposureHint : t.photoExposureHint)}
+                  onPointerDownCapture={(e) => (e.target as HTMLElement).matches("input[type=range]") && holdEv()}
                 >
                   <Icon name="exposure" size={15} />
-                  <span>{canRawEv ? t.rawExposure : t.exposurePreview}</span>
-                  {canRawEv && <em className="ev-mode-tag">{savedEv !== 0 ? t.exposureSaved : nikonDevelops ? "Nikon SDK" : "RAW"}</em>}
+                  <span>{canRawEv ? t.rawExposure : t.photoExposure}</span>
+                  {(canRawEv || savedEv !== 0) && <em className="ev-mode-tag">{savedEv !== 0 ? t.exposureSaved : nikonDevelops ? "Nikon SDK" : "RAW"}</em>}
                   <NumberSlider
-                    label={canRawEv ? t.rawExposure : t.exposurePreview}
+                    label={canRawEv ? t.rawExposure : t.photoExposure}
                     min={canRawEv ? -5 : -2}
                     max={canRawEv ? 5 : 2}
                     step={0.1}
@@ -1596,9 +1579,9 @@ export function Viewer() {
             />
             <button
               className={`icon-button ${showEv || activeEv !== 0 ? "on" : ""} ${activeEv !== 0 ? "dock-ev-pill" : ""}`}
-              aria-label={canRawEv ? t.rawExposure : t.exposurePreview}
+              aria-label={canRawEv ? t.rawExposure : t.photoExposure}
               aria-pressed={showEv || activeEv !== 0}
-              {...tipProps(canRawEv ? t.rawExposureHint : t.exposureHint)}
+              {...tipProps(canRawEv ? t.rawExposureHint : t.photoExposureHint)}
               onClick={() => setShowEv((v) => !v)}
             >
               <Icon name="exposure" size={18} />
