@@ -35,6 +35,9 @@ type Props = {
   raw: boolean;
   /** Quarter turns clockwise the photo was given. */
   turn: number;
+  /** The photo's saved exposure (RAW files only) and tone curve, which every look is shown with, as in the viewer. */
+  ev: number;
+  curve: string | null;
   onChoose: (look: string | null) => void;
   onClose: () => void;
 };
@@ -49,7 +52,7 @@ const FIT: View = { scale: 1, x: 0.5, y: 0.5 };
 
 /** One photo in every look of the library, side by side; a click picks one, a closer look shows one large or
  * up to four beside each other, zoomed together. */
-export function LookWall({ item, source, looks, current, raw, turn, onChoose, onClose }: Props) {
+export function LookWall({ item, source, looks, current, raw, turn, ev, curve, onChoose, onClose }: Props) {
   const t = useT();
   const tileSize = useStore((s) => s.settings.wallTile);
   const meta = useStore((s) => s.settings.lookMeta);
@@ -84,20 +87,23 @@ export function LookWall({ item, source, looks, current, raw, turn, onChoose, on
     return (["starred", ...groups.map((g) => `group:${g}` as Collection)] as Collection[]).filter(has);
   }, [looks, meta, groups]);
   const here: Collection = shelf === "all" || shelves.includes(shelf) ? shelf : "all";
-  const allTiles = useMemo<Tile[]>(
-    () => [
+  const toned = ev !== 0 || !!curve;
+  const allTiles = useMemo<Tile[]>(() => {
+    const look = (id: string | undefined, size: number) => imageUrl("look", source.path, item.mtime, size, id, false, ev, curve);
+    return [
       // Looks make ordinary pictures, so the photo as shot is one here too.
-      { id: null, name: t.lookAsShot, url: imageUrl("screen", item.id, item.mtime, 1024, undefined, true), close: imageUrl("screen", item.id, item.mtime, CLOSE_EDGE, undefined, true) },
-      ...(raw ? [{ id: NO_LOOK, name: t.original, url: imageUrl("look", source.path, item.mtime, edge, NO_LOOK), close: imageUrl("look", source.path, item.mtime, CLOSE_EDGE, NO_LOOK) }] : []),
+      toned
+        ? { id: null, name: t.lookAsShot, url: look(undefined, edge), close: look(undefined, CLOSE_EDGE) }
+        : { id: null, name: t.lookAsShot, url: imageUrl("screen", item.id, item.mtime, 1024, undefined, true), close: imageUrl("screen", item.id, item.mtime, CLOSE_EDGE, undefined, true) },
+      ...(raw ? [{ id: NO_LOOK, name: t.original, url: look(NO_LOOK, edge), close: look(NO_LOOK, CLOSE_EDGE) }] : []),
       ...collectionLooks(looks, meta, here, groups, sort, t).map((l) => ({
         id: l.id,
         name: l.preset ? t.presetNames[l.preset] : l.name,
-        url: imageUrl("look", source.path, item.mtime, edge, l.id),
-        close: imageUrl("look", source.path, item.mtime, CLOSE_EDGE, l.id),
+        url: look(l.id, edge),
+        close: look(l.id, CLOSE_EDGE),
       })),
-    ],
-    [item.id, item.mtime, raw, source.path, edge, looks, meta, here, groups, sort, t],
-  );
+    ];
+  }, [item.id, item.mtime, raw, source.path, edge, ev, curve, toned, looks, meta, here, groups, sort, t]);
   const q = query.trim().toLowerCase();
   const tiles = useMemo(() => (q ? allTiles.filter((tile) => tile.name.toLowerCase().includes(q)) : allTiles), [allTiles, q]);
   const tileOf = (id: string | null) => allTiles.find((tile) => tile.id === id);

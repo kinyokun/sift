@@ -1671,6 +1671,8 @@ export function Viewer() {
           current={currentLook}
           raw={current.paths.some(isRawPath)}
           turn={turnOf(quarters, current)}
+          ev={savedEv}
+          curve={savedCurve}
           onChoose={(id) => {
             chooseLook(id);
             setWall(false);
