@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NO_LOOK, imageUrl, isRawPath } from "../lib/api";
 import { useT } from "../lib/i18n";
+import { lookName } from "../lib/looks";
 import { keyCaps } from "../lib/shortcuts";
 import { lookOf, useStore, visibleEntries, type ThemeMode } from "../lib/store";
 import { Icon } from "../ui/Icon";
@@ -157,6 +158,14 @@ export function CommandPalette() {
         keys: "Mod+,",
         keywords: "settings preferences 设置 偏好",
         run: () => st.openSettings("general"),
+      },
+      {
+        id: "look-library",
+        group: t.commandGroupActions,
+        label: t.lookLibrary,
+        icon: "sliders",
+        keywords: "look library manage groups star pin 滤镜库 管理 分组 星标 置顶",
+        run: () => st.setSheet("looks"),
       },
       {
         id: "keys",
@@ -486,7 +495,7 @@ export function CommandPalette() {
           const valid = lookId === NO_LOOK ? targetIds.filter((id) => itemById.get(id)?.paths.some(isRawPath)) : targetIds;
           if (!valid.length) return st.notify("originalNeedsRaw");
           st.setLook(valid, lookId);
-          st.flashHud({ icon: "look", label: lookId === null ? t.lookAsShot : lookId === NO_LOOK ? t.original : (library.find((l) => l.id === lookId)?.name ?? lookId), tone: "tint" });
+          st.flashHud({ icon: "look", label: lookId === null ? t.lookAsShot : lookId === NO_LOOK ? t.original : ((l) => (l ? lookName(l, t) : lookId))(library.find((l) => l.id === lookId)), tone: "tint" });
         };
         list.push(
           {
@@ -510,13 +519,14 @@ export function CommandPalette() {
           },
         );
         for (const l of library) {
+          const name = lookName(l, t);
           list.push({
             id: `look-${l.id}`,
             group: t.commandGroupLooks,
-            label: `${t.looks}: ${l.name}`,
+            label: `${t.looks}: ${name}`,
             icon: "look",
             active: currentLook === l.id,
-            keywords: `look lut np3 filter 滤镜 ${l.name}`,
+            keywords: `look lut np3 filter 滤镜 ${name} ${l.name} ${settings.lookMeta[l.id]?.note ?? ""} ${settings.lookMeta[l.id]?.group ?? ""}`,
             run: () => applyLook(l.id),
           });
         }

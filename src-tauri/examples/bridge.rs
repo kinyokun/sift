@@ -100,6 +100,12 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
         }
         "list_looks" => json(&commands::looks_of(state)),
         "save_camera_look" => json(&commands::keep_camera_look(state, &arg::<String>(args, "path")?)?),
+        "add_preset_looks" => {
+            commands::add_presets(state, &arg::<Vec<String>>(args, "keys")?)?;
+            json(&commands::looks_of(state))
+        }
+        "remove_look" => json(&commands::remove_looks_of(state, &[arg::<String>(args, "id")?])),
+        "remove_looks" => json(&commands::remove_looks_of(state, &arg::<Vec<String>>(args, "ids")?)),
         "histogram" => json(&commands::histogram_of(
             state,
             &arg::<String>(args, "path")?,

@@ -17,6 +17,7 @@ import { ExportSheet, FindRawSheet, RenameSheet, TransferSheet } from "./sheets/
 import { KeysOverlay } from "./sheets/Keys";
 import { ApplePhotosSheet } from "./sheets/Photos";
 import { HelpSheet, SettingsSheet } from "./sheets/Settings";
+import { LooksSheet } from "./sheets/Looks";
 import { ChangelogSheet, UpdateSheet } from "./sheets/Update";
 import { Tips } from "./ui/Tip";
 
@@ -39,6 +40,9 @@ function Toast() {
     lookImported: t.lookImported(Number(detail) || 0),
     lookSaved: t.lookSaved(detail ?? ""),
     lookApplied: t.lookApplied(Number(detail) || 0),
+    presetsAdded: t.presetsAdded(Number(detail) || 0),
+    noCameraLook: t.noCameraLook,
+    cameraLooksSaved: (([added, found]) => t.cameraLooksSaved(Number(added) || 0, Number(found) || 0))((detail ?? "").split(":")),
     selectFirst: t.selectFirst,
     tagOn: t.tagOn(detail ?? ""),
     tagOff: t.tagOff(detail ?? ""),
@@ -191,6 +195,7 @@ export function App() {
       {sheet === "changelog" && <ChangelogSheet onClose={() => setSheet("settings")} />}
       {sheet === "delete" && <DeleteSheet />}
       {sheet === "photos" && <ApplePhotosSheet onClose={close} />}
+      {sheet === "looks" && <LooksSheet onClose={close} />}
       {draggingOver && (
         <div className="drop-overlay" aria-hidden="true">
           <div className="drop-box solid">

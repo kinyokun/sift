@@ -3,7 +3,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { NO_LOOK, api, fileName, isHeifPath, isNefPath, isRawPath, type Item, type Meta } from "../lib/api";
 import { editIn } from "../lib/editor";
-import { importLooks } from "../lib/looks";
+import { cycleLooks, importLooks, lookName as nameOfLook, lookPicker, saveCameraLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { tiltOf } from "../lib/level";
 import { APPLE, NO_KEYS, RATE_ACTIONS, actionFor, isTyping, keyCaps, keyOf, ratingOf, tagOf, type Action } from "../lib/shortcuts";
@@ -694,10 +694,11 @@ export function Viewer() {
     setFocusRatio(true);
   };
 
-  /** Steps through: as shot, original (RAW only), then every imported look. */
+  /** Steps through: as shot, original (RAW only), then the starred looks, or every look when none is starred. */
   const cycleLook = (delta: number) => {
     if (!current) return;
-    const options: (string | null)[] = [null, ...(current.paths.some(isRawPath) ? [NO_LOOK] : []), ...library.map((l) => l.id)];
+    const { lookMeta, lookSort } = useStore.getState().settings;
+    const options: (string | null)[] = [null, ...(current.paths.some(isRawPath) ? [NO_LOOK] : []), ...cycleLooks(library, lookMeta, lookSort, t)];
     const at = Math.max(0, options.indexOf(lookOf(looks, current)));
     useStore.getState().setLook(editTargets(current), options[(at + delta + options.length) % options.length]);
   };
@@ -766,17 +767,10 @@ export function Viewer() {
 
   const toggleOriginal = () => chooseLook(current && lookOf(looks, current) === NO_LOOK ? null : NO_LOOK);
 
-  /** Saves the recipe the current photo was shot with to the look library. */
+  /** Saves the Picture Control the current photo was shot with to the look library. */
   const saveCameraLook = async () => {
     if (!current) return;
-    try {
-      const id = await api.saveCameraLook(current.paths.find(isRawPath) ?? current.id);
-      const next = await api.listLooks();
-      useStore.getState().setLibrary(next);
-      useStore.getState().notify(`lookSaved:${next.find((l) => l.id === id)?.name ?? id}`);
-    } catch (e) {
-      useStore.getState().notify(String(e));
-    }
+    await saveCameraLooks([current.paths.find(isRawPath) ?? current.id]);
   };
 
   const toggleClipping = () => {
@@ -1188,7 +1182,7 @@ export function Viewer() {
       ? null
       : { ...lookFrom, look: currentLook, ev: histEv, curve: savedCurve };
   // Looks go by their name alone: who renders them is not part of what they are called.
-  const lookName = currentLook === NO_LOOK ? t.original : chosenLook?.name;
+  const lookName = currentLook === NO_LOOK ? t.original : chosenLook && nameOfLook(chosenLook, t);
   const evBadge = canRawEv && savedEv !== 0 ? `${savedEv > 0 ? "+" : ""}${savedEv.toFixed(1)} EV` : "";
   const idlePill = [lookName, evBadge, savedCurve ? t.toneCurve : ""].filter(Boolean).join(" · ");
   const pill =
@@ -1205,8 +1199,8 @@ export function Viewer() {
               : status === "failed"
               ? t.developFailed
               : idlePill;
-  // A recipe that only lives in this photo can be kept, unless the library already has it by name.
-  const saveLook = look?.custom && currentMeta?.look_recordable && !library.some((l) => l.nikon && l.name === look.name) ? saveCameraLook : undefined;
+  // The Picture Control the photo was shot with can be kept, unless the library already has one of its name.
+  const saveLook = look && !library.some((l) => l.nikon && !l.preset && l.name.localeCompare(look.name, undefined, { sensitivity: "base" }) === 0) ? saveCameraLook : undefined;
   const hintOf = (binding?: string) => (binding ? keyCaps(binding).join("") : undefined);
   const overlayActive = settings.clipping || (settings.level && currentTilt !== null) || guides > 0;
   const overlayItems: MenuItem[] = [
@@ -1231,19 +1225,22 @@ export function Viewer() {
       : []),
     { label: t.delete, icon: "trash", danger: true, hint: hintOf(keys.delete), disabled: !!crop || !!live, onSelect: () => useStore.getState().deletePhotos([current.id]) },
   ];
-  const lookItems: MenuItem[] = [
-    { label: t.lookAsShot, checked: !currentLook, onSelect: () => chooseLook(null) },
-    { label: t.original, checked: currentLook === NO_LOOK, onSelect: () => chooseLook(NO_LOOK) },
-    ...(library.length ? ["divider" as const] : []),
-    ...library.map((l) => ({
-      label: l.name,
-      checked: currentLook === l.id,
-      onSelect: () => chooseLook(l.id),
-    })),
-    "divider",
-    ...(library.length ? [{ label: t.lookWall, icon: "wall", onSelect: () => setWall(true) } as MenuItem] : []),
-    { label: t.lookImport, icon: "plus", onSelect: importLooks },
-  ];
+  const lookMenu = lookPicker({
+    t,
+    library,
+    meta: settings.lookMeta,
+    groups: settings.lookGroups,
+    sort: settings.lookSort,
+    current: currentLook,
+    original: current.paths.some(isRawPath),
+    pick: chooseLook,
+    extra: [
+      ...(library.length ? [{ label: t.lookWall, icon: "wall", hint: hintOf(keys.wall), onSelect: () => setWall(true) } as MenuItem] : []),
+      ...(saveLook ? [{ label: t.lookSaveFromPhoto, icon: "camera", onSelect: saveLook } as MenuItem] : []),
+      { label: t.lookLibrary, icon: "sliders", onSelect: () => useStore.getState().setSheet("looks") },
+      { label: t.lookImport, icon: "plus", onSelect: importLooks },
+    ],
+  });
 
   return (
     <div className={`viewer ${immersive ? "immersive" : ""} ${slideshow ? "slideshow" : ""} ${compare ? "comparing" : ""} ${docked ? "with-info" : ""}`}>
@@ -1587,7 +1584,8 @@ export function Viewer() {
               label={t.looks}
               up
               className={`${currentLook ? "on" : ""} ${lookName ? "dock-look-pill" : ""}`}
-              items={lookItems}
+              items={lookMenu.items}
+              search={lookMenu.search}
               button={
                 <>
                   <Icon name="look" />
@@ -1671,6 +1669,7 @@ export function Viewer() {
           source={lookFrom}
           looks={library}
           current={currentLook}
+          raw={current.paths.some(isRawPath)}
           turn={turnOf(quarters, current)}
           onChoose={(id) => {
             chooseLook(id);

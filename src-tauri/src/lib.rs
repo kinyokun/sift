@@ -154,6 +154,8 @@ pub fn run() {
             commands::raw_clip_stats,
             commands::import_looks,
             commands::remove_look,
+            commands::remove_looks,
+            commands::add_preset_looks,
             commands::histogram,
             commands::export_framed,
             commands::preview_export,

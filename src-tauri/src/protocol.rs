@@ -133,7 +133,7 @@ fn original_v(state: &AppState, path: &Path, url_v: Option<u64>) -> sift_core::R
 }
 
 /// Part of the cache key of rendered looks; bump when look rendering changes.
-const LOOK_RENDER_VERSION: u32 = 13;
+const LOOK_RENDER_VERSION: u32 = 14;
 
 /// Develops a NEF with Nikon's own renderer: As Shot when `look` is `None`,
 /// Standard for "no look" and `.cube` looks, or the Picture Control itself for
@@ -155,10 +155,21 @@ fn nikon_pixels(state: &AppState, engine: &sift_core::nikon::Engine, path: &Path
     };
     recipe.ev = tone.ev as f64;
     if let Some(curve) = &tone.curve {
-        recipe.curve = Some(curve.clone());
-        // The curve goes into the look's file, also where its settings alone would do.
-        if let Some(np3) = look_obj.as_ref().and_then(|l| l.np3.as_ref()) {
-            recipe.recorded.get_or_insert_with(|| np3.file.clone());
+        match look_obj.as_ref().and_then(|l| l.np3.as_ref()) {
+            // A preset cannot be recorded with a curve, as the values it leaves to the camera's
+            // defaults would read as not set; Standard's are known (`with_curve`), the others
+            // get the curve afterwards.
+            Some(np3) if np3.bare => {
+                if recipe.base == Base::Standard {
+                    recipe.curve = Some(curve.clone());
+                }
+            }
+            // The curve goes into the look's file, also where its settings alone would do.
+            Some(np3) => {
+                recipe.curve = Some(curve.clone());
+                recipe.recorded.get_or_insert_with(|| np3.file.clone());
+            }
+            None => recipe.curve = Some(curve.clone()),
         }
     }
     let sift_core::nikon::Rendered { image: mut img, recorded } = engine.render(path, &recipe, edge).map_err(|e| e.to_string())?;

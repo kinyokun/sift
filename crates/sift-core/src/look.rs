@@ -339,6 +339,38 @@ pub struct Np3 {
     /// Every Flexible Color value and all three sharpening values are given:
     /// nothing is left for the camera's own setting to fill in.
     pub spelled_out: bool,
+    /// Nothing but a name and a base: one of the camera's own Picture
+    /// Controls as it comes ([`preset_np3`]).
+    pub bare: bool,
+}
+
+/// The camera's own Picture Controls, offered as looks of their own: the name
+/// the helper knows the base by, its code in a file, its name in the camera.
+pub const PRESETS: [(&str, u16, &str); 8] = [
+    ("standard", 0x0001, "Standard"),
+    ("neutral", 0x03c2, "Neutral"),
+    ("vivid", 0x00c3, "Vivid"),
+    ("monochrome", 0x064d, "Monochrome"),
+    ("portrait", 0x0486, "Portrait"),
+    ("landscape", 0x04c7, "Landscape"),
+    ("auto", 0x02cf, "Auto"),
+    ("flexible-color", 0x0020, "Flexible Color"),
+];
+
+/// An NP3 file holding one of [`PRESETS`] by its name, every value left to
+/// the Picture Control's own defaults.
+pub fn preset_np3(key: &str) -> Option<Vec<u8>> {
+    let (_, code, name) = PRESETS.iter().find(|p| p.0 == key)?;
+    let mut field = name.as_bytes().to_vec();
+    field.resize(20, 0);
+    let mut out = b"NCP\0".to_vec();
+    for (tag, value) in [(0x100, &b"0310"[..]), (TAG_NAME, &field), (TAG_BASE, &code.to_be_bytes())] {
+        out.extend_from_slice(&u32::to_be_bytes(tag));
+        out.extend_from_slice(&(value.len() as u32).to_be_bytes());
+        out.extend_from_slice(value);
+    }
+    out.extend_from_slice(&[0; 4]);
+    Some(out)
 }
 
 /// Hue centres of the colour blender bands, in degrees.
@@ -375,7 +407,9 @@ fn base_offsets(base: u16) -> (f32, f32) {
     match base {
         0x00c3 => (22.0, 28.0),  // Vivid
         0x03c2 => (-18.0, -8.0), // Neutral
-        _ => (0.0, 0.0),         // Standard, Flexible Color and others
+        0x0486 => (-8.0, -6.0),  // Portrait
+        0x04c7 => (12.0, 18.0),  // Landscape
+        _ => (0.0, 0.0),         // Standard, Monochrome, Flexible Color and others
     }
 }
 
@@ -387,6 +421,7 @@ pub fn parse_np3(buf: &[u8]) -> Result<Np3> {
     let (mut classic, mut base) = ([0f32; 4], 0u16);
     // One bit for each value [`Np3::spelled_out`] asks for.
     let mut given = 0u32;
+    let mut bare = true;
     let mut pos = 4;
     while pos + 8 <= buf.len() {
         let word = |o: usize| u32::from_be_bytes(buf[o..o + 4].try_into().unwrap());
@@ -396,6 +431,7 @@ pub fn parse_np3(buf: &[u8]) -> Result<Np3> {
         }
         let v = &buf[pos + 8..pos + 8 + len];
         pos += 8 + len;
+        bare &= matches!(tag, 0x100 | TAG_NAME | TAG_BASE);
         // Two-byte sliders are (value, divisor).
         let stored = || slider_opt(v[0]).map(|s| s / (*v.get(1).unwrap_or(&1)).max(1) as f32);
         let scaled = || stored().unwrap_or(0.0);
@@ -440,6 +476,7 @@ pub fn parse_np3(buf: &[u8]) -> Result<Np3> {
     }
     np3.base = base;
     np3.spelled_out = given == (1 << 11) - 1;
+    np3.bare = bare && base != 0;
     // Classic sliders run -3..+3; bring them onto the -100..+100 scale.
     let (base_contrast, base_saturation) = base_offsets(base);
     np3.contrast += classic[0] * 30.0 + base_contrast;
@@ -556,6 +593,9 @@ impl Np3 {
                 p[c] += (tint[c] - tint_luma) * amount + zone.brightness / 100.0 * 0.08 * w;
             }
         }
+        if self.base == 0x064d {
+            p = [luma(p); 3];
+        }
         p.map(|v| v.clamp(0.0, 1.0))
     }
 
@@ -573,7 +613,8 @@ impl Np3 {
     /// A Flexible Color look without a curve that gives every value needs no
     /// copy: its settings alone develop to the same pixels, and the engine
     /// can then keep the photo open from look to look, which is about three
-    /// times as fast as opening a copy for each.
+    /// times as fast as opening a copy for each. So does a preset: recorded,
+    /// the values it leaves out would be "not set", which the SDK refuses.
     pub fn recipe(&self) -> crate::nikon::Recipe {
         use crate::nikon::{Base, Recipe};
         let base = match self.base {
@@ -587,7 +628,7 @@ impl Np3 {
             _ => Base::Standard,
         };
         let mut recipe = Recipe::base(base);
-        if !(base == Base::FlexibleColor && self.curve.is_none() && self.spelled_out) {
+        if !self.bare && !(base == Base::FlexibleColor && self.curve.is_none() && self.spelled_out) {
             recipe.recorded = Some(self.file.clone());
         }
         let raw = |v: Option<f32>| v.map_or(f64::NAN, f64::from);
@@ -606,6 +647,11 @@ impl Np3 {
             }
         }
         recipe
+    }
+
+    /// The key in [`PRESETS`] of a look that is one of them as it comes.
+    pub fn preset(&self) -> Option<&'static str> {
+        PRESETS.iter().find(|p| self.bare && p.1 == self.base).map(|p| p.0)
     }
 
     /// Applies the custom tone curve the way the camera does: on luminance,
@@ -753,6 +799,20 @@ mod tests {
         assert!(!look(0x20, 0xff, false).spelled_out && look(0x20, 0xff, false).recipe().recorded.is_some());
         assert!(look(0xc3, 0x84, false).recipe().recorded.is_some());
     }
+    #[test]
+    fn presets_are_developed_from_their_settings() {
+        for (key, code, name) in PRESETS {
+            let np3 = parse_np3(&preset_np3(key).unwrap()).unwrap();
+            assert_eq!((np3.name.as_str(), np3.base, np3.preset()), (name, code, Some(key)));
+            let recipe = np3.recipe();
+            assert!(recipe.recorded.is_none() && recipe.detail.iter().all(|v| v.is_nan()), "{key}");
+        }
+        assert!(preset_np3("flat").is_none());
+        assert!(parse_np3(&np3(0, 0)).unwrap().preset().is_none());
+        let mono = parse_np3(&preset_np3("monochrome").unwrap()).unwrap().to_lut().map([200, 40, 90]);
+        assert!(mono[0] == mono[1] && mono[1] == mono[2], "{mono:?}");
+    }
+
     #[test]
     fn three_dl_and_hald_tables_match_the_same_cube() {
         // The same look (swap red and blue, halve green) in both formats.

@@ -3,6 +3,7 @@ import { create } from "zustand";
 import {
   api,
   isRawPath,
+  NO_LOOK,
   shotKey,
   type AppInfo,
   type CropBox,
@@ -56,7 +57,12 @@ export function focalBandOf(mm: number | undefined): FocalBand | null {
 }
 /** "custom": the order the photos were dragged into in the grid (`State.order`). */
 export type SortBy = "name" | "time" | "rating" | "size" | "custom";
-export type SheetName = "export" | "rename" | "findraw" | "transfer" | "settings" | "help" | "keys" | "update" | "changelog" | "delete" | "photos";
+export type SheetName = "export" | "rename" | "findraw" | "transfer" | "settings" | "help" | "keys" | "update" | "changelog" | "delete" | "photos" | "looks";
+/** What the user keeps about a look of the library. `source` is where it came from when that was not a file:
+ * a photo's own Picture Control, or one of the camera's presets. `used`: when it was last put on a photo (ms). */
+export type LookMeta = { group?: string; note?: string; pinned?: boolean; starred?: boolean; used?: number; source?: "photo" | "preset" };
+/** Order of the looks in the library, the picker and the look wall; pinned looks come first whatever it is. */
+export type LookSort = "name" | "added" | "used" | "kind";
 export type SettingsTab = "general" | "inspector" | "keys" | "looks" | "about";
 
 /** Cards shown in the right-hand Photo Inspector, reorderable and toggleable in Settings. */
@@ -211,6 +217,11 @@ export type Settings = {
   fileNames: boolean;
   /** Width of a tile on the look wall. */
   wallTile: number;
+  /** Groups, notes, pins and stars of the looks in the library, by look id. */
+  lookMeta: Record<string, LookMeta>;
+  /** The groups looks can be put in, in the order they were made. */
+  lookGroups: string[];
+  lookSort: LookSort;
   /** Order of the grid and of the viewer opened from it. */
   sortBy: SortBy;
   sortDesc: boolean;
@@ -298,6 +309,9 @@ const defaults: Settings = {
   thumb: 184,
   fileNames: false,
   wallTile: 230,
+  lookMeta: {},
+  lookGroups: [],
+  lookSort: "name",
   sortBy: "name",
   sortDesc: false,
   keys: { ...DEFAULT_KEYS },
@@ -2042,6 +2056,10 @@ export const useStore = create<State>((set, get) => {
       }
       set({ looks: next });
       save();
+      const { settings } = get();
+      if (look && look !== NO_LOOK && ids.length && get().library.some((l) => l.id === look)) {
+        get().setSettings({ lookMeta: { ...settings.lookMeta, [look]: { ...settings.lookMeta[look], used: Date.now() } } });
+      }
     },
     setExposure: (ids, ev) => {
       const { itemById, exposures, settings } = get();

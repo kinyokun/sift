@@ -2,7 +2,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { NO_LOOK, api, imageUrl, isNefPath, isRawPath, type Item, type StackKind } from "../lib/api";
 import { editIn } from "../lib/editor";
-import { importLooks } from "../lib/looks";
+import { importLooks, lookName, lookPicker, saveCameraLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { actionFor, isTyping, keyOf, ratingOf, tagOf } from "../lib/shortcuts";
 import { useShallow } from "zustand/react/shallow";
@@ -313,6 +313,9 @@ export function Library() {
       turns: st.turns,
       metas: st.metas,
       library: st.library,
+      lookMeta: st.settings.lookMeta,
+      lookGroups: st.settings.lookGroups,
+      lookSort: st.settings.lookSort,
       tags: st.tags,
       tagged: st.tagged,
       tagFilter: st.tagFilter,
@@ -1129,15 +1132,27 @@ export function Library() {
     act.setLook(ids, look);
     act.notify(`lookApplied:${ids.length}`);
   };
-  const lookNames = useMemo(() => new Map(s.library.map((l) => [l.id, l.name])), [s.library]);
-  const lookItems: MenuItem[] = [
-    { label: t.lookAsShot, onSelect: () => applyLook(null) },
-    { label: t.original, onSelect: () => applyLook(NO_LOOK) },
-    ...(s.library.length ? ["divider" as const] : []),
-    ...s.library.map((l) => ({ label: l.name, onSelect: () => applyLook(l.id) })),
-    "divider",
-    { label: t.lookImport, icon: "plus", onSelect: importLooks },
-  ];
+  const lookNames = useMemo(() => new Map(s.library.map((l) => [l.id, lookName(l, t)])), [s.library, t]);
+  /** Keeps the Picture Controls the selected photos were shot with, each recipe once. */
+  const saveSelectedLooks = () => {
+    const picked = frames(s.selection.length ? s.selection : s.cursor ? [s.cursor] : []);
+    if (!picked.length) return act.notify("selectFirst");
+    void saveCameraLooks(picked.map((it) => it.paths.find(isRawPath) ?? it.id));
+  };
+  const lookMenu = lookPicker({
+    t,
+    library: s.library,
+    meta: s.lookMeta,
+    groups: s.lookGroups,
+    sort: s.lookSort,
+    original: true,
+    pick: applyLook,
+    extra: [
+      { label: t.lookSaveFromSelection, icon: "camera", onSelect: saveSelectedLooks },
+      { label: t.lookLibrary, icon: "sliders", onSelect: () => act.setSheet("looks") },
+      { label: t.lookImport, icon: "plus", onSelect: importLooks },
+    ],
+  });
 
   const switchFolder = async () => {
     try {
@@ -1726,7 +1741,7 @@ export function Library() {
                 />
               )}
               <Menu label={t.sort} items={viewItems} className={customSort ? "on" : ""} button={<Icon name="sort" />} />
-              <Menu label={t.lookApply} items={lookItems} button={<Icon name="look" />} />
+              <Menu label={t.lookApply} items={lookMenu.items} search={lookMenu.search} button={<Icon name="look" />} />
               <TagMenu ref={tagMenu} label={t.tagApply} targets={tagTargets} />
               {!mobile && !narrowWin && (
                 <IconButton

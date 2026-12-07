@@ -1,8 +1,8 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api } from "../lib/api";
+import { PRESETS, api } from "../lib/api";
 import { chooseEditor, editorName } from "../lib/editor";
-import { importLooks } from "../lib/looks";
+import { addPresets, importLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { ACTIONS, DEFAULT_KEYS, comboOf, keyCaps, type Action } from "../lib/shortcuts";
 import {
@@ -600,21 +600,22 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
 
       {tab === "looks" && (
         <div className="form">
-          <h4>
-            {t.lookManage}
-            <button className="link" onClick={importLooks}>
-              {t.lookImport}
-            </button>
-          </h4>
           <div className="group">
-            {library.map((l) => (
-              <Row key={l.id} label={l.name} hint={l.id}>
-                <button className="link" onClick={async () => useStore.getState().setLibrary(await api.removeLook(l.id))}>
-                  {t.remove}
-                </button>
-              </Row>
-            ))}
-            {!library.length && <Row label={<span className="dim">{t.lookEmpty}</span>} />}
+            <Row label={t.lookLibrary} hint={library.length ? t.lookSummary(library.length, library.filter((l) => settings.lookMeta[l.id]?.starred).length, settings.lookGroups.length) : t.lookEmpty}>
+              <button className="button" onClick={() => useStore.getState().setSheet("looks")}>
+                {t.lookManage}
+              </button>
+            </Row>
+            <Row label={t.lookImport}>
+              <button className="link" onClick={importLooks}>
+                {t.lookImportShort}
+              </button>
+            </Row>
+            <Row label={t.presetsAdd} hint={t.presetsHint}>
+              <button className="link" disabled={PRESETS.every((k) => library.some((l) => l.preset === k))} onClick={() => void addPresets([...PRESETS])}>
+                {t.presetsAll}
+              </button>
+            </Row>
           </div>
 
           {info?.nikon_supported ? (

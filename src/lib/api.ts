@@ -204,7 +204,15 @@ export type LookInfo = {
   nikon: boolean;
   /** It has a custom tone curve, which Nikon's SDK only develops from files that can record it. */
   curve: boolean;
+  kind: "np3" | "cube" | "3dl" | "vlt" | "hald";
+  /** When it came into the library, ms since 1970. */
+  added: number;
+  /** One of the camera's own Picture Controls as it comes. */
+  preset: PresetKey | null;
 };
+/** The camera's own Picture Controls that can be added as looks. */
+export const PRESETS = ["standard", "neutral", "vivid", "monochrome", "portrait", "landscape", "auto", "flexible-color"] as const;
+export type PresetKey = (typeof PRESETS)[number];
 
 export function isNefPath(path: string): boolean {
   return /\.(nef|nrw)$/i.test(path);
@@ -379,6 +387,8 @@ export const api = {
   listLooks: () => invoke<LookInfo[]>("list_looks"),
   importLooks: (sources: string[]) => invoke<LookInfo[]>("import_looks", { sources }),
   removeLook: (id: string) => invoke<LookInfo[]>("remove_look", { id }),
+  removeLooks: (ids: string[]) => invoke<LookInfo[]>("remove_looks", { ids }),
+  addPresetLooks: (keys: PresetKey[]) => invoke<LookInfo[]>("add_preset_looks", { keys }),
   /** Saves the Picture Control a photo was shot with to the look library; resolves to its id. */
   saveCameraLook: (path: string) => invoke<string>("save_camera_look", { path }),
   /** `crop` is a rectangle of the upright photo; `ev` is exposure compensation in EV, `curve` a tone curve. */

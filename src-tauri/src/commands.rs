@@ -1130,6 +1130,12 @@ pub struct LookInfo {
     nikon: bool,
     /// It carries a custom tone curve, which stays an approximation even then.
     curve: bool,
+    /// What the file is: `np3`, `cube`, `3dl`, `vlt` or `hald`.
+    kind: &'static str,
+    /// When it came into the library (the file's modification time), ms since 1970.
+    added: u64,
+    /// One of the camera's own Picture Controls as it comes (`look::PRESETS`).
+    preset: Option<&'static str>,
 }
 
 /// Histogram of the photo as the viewer shows it: with its look, tone, and crop.
@@ -1165,7 +1171,25 @@ pub fn looks_of(state: &AppState) -> Vec<LookInfo> {
     ids.sort_by(|a, b| natural_cmp(a, b));
     ids.into_iter()
         .filter_map(|id| {
-            state.look(&id).ok().map(|l| LookInfo { name: l.name.clone(), approximate: l.approximate, nikon: l.np3.is_some(), curve: l.np3.as_ref().is_some_and(|n| n.curve.is_some()), id })
+            let path = state.looks_dir().join(&id);
+            let added = fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
+            let kind = match sift_core::formats::ext_of(&path).as_str() {
+                "np3" => "np3",
+                "cube" => "cube",
+                "3dl" => "3dl",
+                "vlt" => "vlt",
+                _ => "hald",
+            };
+            state.look(&id).ok().map(|l| LookInfo {
+                name: l.name.clone(),
+                approximate: l.approximate,
+                nikon: l.np3.is_some(),
+                curve: l.np3.as_ref().is_some_and(|n| n.curve.is_some()),
+                kind,
+                added,
+                preset: l.np3.as_ref().and_then(|n| n.preset()),
+                id,
+            })
         })
         .collect()
 }
@@ -1209,6 +1233,31 @@ pub fn keep_camera_look(state: &AppState, path: &str) -> CmdResult<String> {
     Ok(id)
 }
 
+/// Adds the camera's own Picture Controls (keys of `look::PRESETS`) to the library; returns their ids.
+/// One already there stays as it is.
+pub fn add_presets(state: &AppState, keys: &[String]) -> CmdResult<Vec<String>> {
+    keys.iter()
+        .map(|key| {
+            let np3 = sift_core::look::preset_np3(key).ok_or_else(|| format!("{key}: no such Picture Control"))?;
+            let id = format!("preset-{key}.NP3");
+            if !state.looks_dir().join(&id).exists() {
+                add_look(state, &id, &np3)?;
+            }
+            Ok(id)
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub async fn add_preset_looks(app: AppHandle, keys: Vec<String>) -> CmdResult<Vec<LookInfo>> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        add_presets(&state, &keys)?;
+        Ok(looks_of(&state))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn save_camera_look(app: AppHandle, path: String) -> CmdResult<String> {
     blocking(move || keep_camera_look(&app.state::<AppState>(), &path)).await
@@ -1239,17 +1288,25 @@ pub async fn import_looks(app: AppHandle, sources: Vec<String>) -> CmdResult<Vec
     .await
 }
 
+/// Takes looks out of the library by id; ids that are not a bare file name are passed over.
+pub fn remove_looks_of(state: &AppState, ids: &[String]) -> Vec<LookInfo> {
+    for id in ids {
+        if Path::new(id).file_name().is_some_and(|n| n.to_str() == Some(id.as_str())) {
+            let _ = fs::remove_file(state.looks_dir().join(id));
+            state.looks.lock().unwrap().remove(id);
+        }
+    }
+    looks_of(state)
+}
+
 #[tauri::command]
 pub async fn remove_look(app: AppHandle, id: String) -> CmdResult<Vec<LookInfo>> {
-    blocking(move || {
-        let state = app.state::<AppState>();
-        if Path::new(&id).file_name().is_some_and(|n| n.to_str() == Some(id.as_str())) {
-            let _ = fs::remove_file(state.looks_dir().join(&id));
-            state.looks.lock().unwrap().remove(&id);
-        }
-        Ok(looks_of(&state))
-    })
-    .await
+    blocking(move || Ok(remove_looks_of(&app.state::<AppState>(), &[id]))).await
+}
+
+#[tauri::command]
+pub async fn remove_looks(app: AppHandle, ids: Vec<String>) -> CmdResult<Vec<LookInfo>> {
+    blocking(move || Ok(remove_looks_of(&app.state::<AppState>(), &ids))).await
 }
 
 /// The names a rename rule gives the first shots, for the export sheet's preview.
