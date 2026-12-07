@@ -98,6 +98,8 @@ const TURN_PATIENCE_MS = 2000;
 /** Pages turned faster than this are being passed, not looked at: the full-size picture of the
  * next one is then only decoded once a photo is rested on for as long. */
 const HURRY_MS = 250;
+/** RAW exposure typed or stepped with keys is saved once it has stood this long. */
+const EV_SETTLE_MS = 300;
 
 /** What can be done during a slideshow without stopping it. */
 const SLIDESHOW_KEEPS: Action[] = ["next", "prev", "stackNext", "stackPrev", "pick", "reject", "unflag", "copy", "reveal", "fullscreen"];
@@ -147,6 +149,7 @@ export function Viewer() {
   const [draftEv, setDraftEv] = useState<{ id: string; value: number } | null>(null);
   const evCommitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingEv = useRef<{ ids: string[]; value: number } | null>(null);
+  const evHeld = useRef(false);
   const [showEv, setShowEv] = useState(false);
   // The curve being drawn, shown at once and saved when the point is let go.
   const [draftCurve, setDraftCurve] = useState<{ id: string; points: Point[] } | null>(null);
@@ -810,6 +813,7 @@ export function Viewer() {
     if (p) {
       pendingEv.current = null;
       useStore.getState().setExposure(p.ids, p.value);
+      if (p.value === 0) setDraftEv(null);
     }
   }, []);
   useEffect(() => {
@@ -1078,6 +1082,8 @@ export function Viewer() {
   const curveTag = nikonDevelops ? "Nikon SDK" : canRawEv ? "RAW" : "";
   const savedEv = canRawEv ? exposureOf(exposures, current) : 0;
   const activeEv = canRawEv ? (draftEv?.id === current.id ? draftEv.value : savedEv) : previewEv;
+  // While the slider is held only the quick preview follows it: every value saved would develop the
+  // RAW again, save the folder and write the sidecar, and pauses in a drag would set that off.
   const changeEv = (next: number) => {
     const rounded = Math.round(next * 10) / 10;
     if (canRawEv) {
@@ -1085,23 +1091,26 @@ export function Viewer() {
       const ids = editTargets(current);
       setDraftEv({ id, value: rounded });
       if (evCommitTimer.current) clearTimeout(evCommitTimer.current);
-      if (rounded === 0) {
-        pendingEv.current = null;
-        evCommitTimer.current = null;
-        useStore.getState().setExposure(ids, 0);
-        setDraftEv(null);
-      } else {
-        pendingEv.current = { ids, value: rounded };
-        evCommitTimer.current = setTimeout(() => {
-          evCommitTimer.current = null;
-          pendingEv.current = null;
-          useStore.getState().setExposure(ids, rounded);
-          setDraftEv((d) => (d?.id === id && d.value === rounded ? null : d));
-        }, 220);
-      }
+      evCommitTimer.current = null;
+      pendingEv.current = { ids, value: rounded };
+      if (evHeld.current) return;
+      if (rounded === 0) return flushPendingEv();
+      evCommitTimer.current = setTimeout(flushPendingEv, EV_SETTLE_MS);
     } else {
       setPreviewEv(rounded);
     }
+  };
+  const holdEv = () => {
+    evHeld.current = true;
+    // The slider may be let go of outside itself.
+    const release = () => {
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
+      evHeld.current = false;
+      flushPendingEv();
+    };
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
   };
 
   const paneProps = {
@@ -1431,7 +1440,11 @@ export function Viewer() {
                 </div>
               )}
               {showEv && !crop && !live && (
-                <div className={`ev-bar glass ${canRawEv ? "raw-ev" : ""}`} {...tipProps(canRawEv ? t.rawExposureHint : t.exposureHint)}>
+                <div
+                  className={`ev-bar glass ${canRawEv ? "raw-ev" : ""}`}
+                  {...tipProps(canRawEv ? t.rawExposureHint : t.exposureHint)}
+                  onPointerDownCapture={(e) => canRawEv && (e.target as HTMLElement).matches("input[type=range]") && holdEv()}
+                >
                   <Icon name="exposure" size={15} />
                   <span>{canRawEv ? t.rawExposure : t.exposurePreview}</span>
                   {canRawEv && <em className="ev-mode-tag">{savedEv !== 0 ? t.exposureSaved : nikonDevelops ? "Nikon SDK" : "RAW"}</em>}

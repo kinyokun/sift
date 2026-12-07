@@ -102,7 +102,10 @@ export function fullUrlOf(
   // Exposure is developed from the RAW; a photo without one only previews it.
   const rawEv = raw && opts.rawEv && Math.abs(opts.rawEv) >= 0.05 ? Math.round(opts.rawEv * 10) / 10 : 0;
   if ((opts.nikon && raw && isNefPath(raw) && opts.look) || rawEv || opts.curve) {
-    return imageUrl("look", source.path, item.mtime, source.edge, opts.look ?? undefined, false, rawEv, opts.curve);
+    // Exposure and a curve alone are developed at screen size until the photo is zoomed: a full-size
+    // picture is several times the work, and decoding it holds the webview up for a moment.
+    const edge = source.edge || (opts.look || opts.zoomed ? 0 : TONE_SCREEN_EDGE);
+    return imageUrl("look", source.path, item.mtime, edge, opts.look ?? undefined, false, rawEv, opts.curve);
   }
   if (opts.look === NO_LOOK && raw) return imageUrl("orig", raw, item.mtime);
   if (opts.look && opts.look !== NO_LOOK) return imageUrl("look", source.path, item.mtime, source.edge, opts.look);
@@ -126,6 +129,8 @@ const wholeUrl = (item: Item, hdr: boolean) => imageUrl("full", item.id, item.mt
 export const screenUrlOf = (item: Item, hdr: boolean) => (shownWhole(item) ? wholeUrl(item, hdr) : imageUrl("screen", item.id, item.mtime, SCREEN_EDGE, undefined, !hdr));
 const MOBILE_FULL_EDGE = 4096;
 const NIKON_SCREEN_EDGE = 2560;
+/** Long edge of a photo developed again for its exposure or tone curve while it fits the pane. */
+const TONE_SCREEN_EDGE = 3072;
 const MAX_SCALE = 8;
 /** A picture can always be zoomed to this many times the size that fills the pane, however small it is. */
 const MAX_FILL_ZOOM = 4;
