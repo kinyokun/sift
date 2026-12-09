@@ -5,7 +5,8 @@
 //! labels (and for ratings are only ever patched with same-length bytes); when
 //! in-place patching is impossible, metadata goes to a `.xmp` sidecar. JPEG
 //! metadata segments may be resized, which rewrites the file through a temp
-//! file and an atomic rename.
+//! file and an atomic rename. A locked photo ([`crate::lock`]) is not written
+//! at all: what it is given goes to its sidecar, which is then read first.
 
 use crate::container::{self, Format, Parsed};
 use crate::io::Src;
@@ -134,7 +135,8 @@ fn read_xmp_with_embedded(src: &Src, at: &Places, embedded: Option<&[u8]>, sidec
         let v = crate::io::u32_at(&src.read(pos, 4)?, 0, le)?;
         (1..=5).contains(&v).then_some(v as u8)
     };
-    let (primary, secondary) = if at.jpeg {
+    // A locked JPEG has had what it was given written beside it.
+    let (primary, secondary) = if at.jpeg && !(side.is_some() && src.locked()) {
         (embedded, side.as_deref())
     } else {
         (side.as_deref(), embedded)
@@ -265,6 +267,29 @@ fn write_sidecar_op(path: &Path, op: XmpOp<'_>, create: bool, seed: Option<&[u8]
     Ok(true)
 }
 
+/// The sidecar of a locked JPEG, whose own XMP (`seed`) is read after the
+/// sidecar's. It is kept when it says nothing: clearing what the photo says
+/// takes a sidecar that says otherwise.
+fn write_locked_sidecar_op(path: &Path, op: XmpOp<'_>, seed: Option<&[u8]>) -> Result<()> {
+    let side = sidecar_path(path);
+    let next = match fs::read(&side) {
+        Ok(old) => match op.patch(&old) {
+            Some(Patch::Same(v) | Patch::Resized(v)) => v,
+            None => op.fresh_packet(seed),
+        },
+        Err(_) => {
+            let next = op.fresh_packet(seed);
+            // Nothing to say that the photo does not say already.
+            if seed.map_or(op.is_clearing(), |s| s == next.as_slice()) {
+                return Ok(());
+            }
+            next
+        }
+    };
+    replace_file(&side, &[&next])?;
+    Ok(())
+}
+
 /// `xmp` is the file's XMP packet, where it is and what it says, read before the file was closed.
 /// Returns `Ok(true)` when written embedded, `Ok(false)` when the JPEG APP1 limit would be exceeded.
 fn write_jpeg_op(path: &Path, info: &jpeg::JpegInfo, xmp: Option<(u64, usize, Vec<u8>)>, op: XmpOp<'_>) -> Result<bool> {
@@ -375,6 +400,32 @@ pub fn write_curve(path: &Path, curve: Option<&crate::curve::Curve>) -> Result<S
     run_with_mtime(path, || write_op_inner(path, XmpOp::Curve(curve)))
 }
 
+/// What a photo with a sidecar says about itself: as it is read, or (`alone`) without the sidecar.
+fn beside_of(path: &Path, alone: bool) -> Option<XmpMeta> {
+    let side = existing_sidecar(path)?;
+    let src = Src::open(path).ok()?;
+    let p = container::parse(&src);
+    Some(read_xmp_beside(&src, &p, (!alone).then_some(side.as_path())))
+}
+
+/// Unlocks a photo ([`crate::lock::unlock`]). What a locked JPEG was given went
+/// to its sidecar; it now goes into the photo, where it would have gone.
+pub fn unlock(path: &Path) -> Result<()> {
+    let given = if formats::is_jpeg(path) { beside_of(path, false) } else { None };
+    crate::lock::unlock(path)?;
+    let (Some(given), Some(now)) = (given, beside_of(path, true)) else { return Ok(()) };
+    if now.rating != given.rating {
+        write(path, given.rating)?;
+    }
+    if now.flag != given.flag {
+        write_flag(path, given.flag.unwrap_or(0))?;
+    }
+    if now.subjects != given.subjects {
+        write_subjects(path, &given.subjects)?;
+    }
+    Ok(())
+}
+
 fn write_op_inner(path: &Path, op: XmpOp<'_>) -> Result<Stored> {
     let src = Src::open(path)?;
     let p = container::parse(&src);
@@ -389,6 +440,10 @@ fn write_op_inner(path: &Path, op: XmpOp<'_>) -> Result<Stored> {
         // shares), our own handle would keep the file from being replaced.
         drop(p);
         drop(src);
+        if crate::lock::locked(path) {
+            write_locked_sidecar_op(path, op, seed.as_deref())?;
+            return Ok(Stored::Sidecar);
+        }
         let embedded = write_jpeg_op(path, &info, xmp, op)?;
         if embedded {
             // Keep an existing sidecar in step so the two never disagree.
@@ -403,7 +458,7 @@ fn write_op_inner(path: &Path, op: XmpOp<'_>) -> Result<Stored> {
     let raw_embedded_xmp = p.xmp.filter(|r| r.len <= 1 << 20).and_then(|r| src.read(r.pos, r.len).map(|v| (r.pos, v)));
 
     // Tags and color labels never rewrite RAW files; only ratings may patch RAW in place.
-    let allow_in_place = !is_raw || matches!(op, XmpOp::Rating(_));
+    let allow_in_place = (!is_raw || matches!(op, XmpOp::Rating(_))) && !crate::lock::locked(path);
     let mut embedded = false;
     if allow_in_place {
         if let Some((pos, ref old)) = raw_embedded_xmp {
@@ -457,6 +512,72 @@ mod tests {
         assert_eq!(write(&path, 3).unwrap(), Stored::Embedded);
         drop(reader);
         assert_eq!(rating_of(&path), 3);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    fn lock(path: &Path) {
+        let mut p = fs::metadata(path).unwrap().permissions();
+        p.set_readonly(true);
+        fs::set_permissions(path, p).unwrap();
+    }
+
+    #[test]
+    fn a_locked_jpeg_is_never_written_and_its_sidecar_wins_until_unlocked() {
+        let path = jpeg_in("locked-jpeg");
+        assert_eq!(write(&path, 3).unwrap(), Stored::Embedded);
+        lock(&path);
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(write(&path, 5).unwrap(), Stored::Sidecar);
+        assert_eq!(write_flag(&path, 1).unwrap(), Stored::Sidecar);
+        assert_eq!(write_subjects(&path, &["精选".to_string()]).unwrap(), Stored::Sidecar);
+        assert_eq!(fs::read(&path).unwrap(), bytes, "a locked photo stays as it was");
+        let got = xmp_of(&path);
+        assert_eq!((got.rating, got.flag, got.subjects.as_slice()), (5, Some(1), &["精选".to_string()][..]));
+        assert_eq!(rating_of(&path), 5);
+
+        unlock(&path).unwrap();
+        assert!(!crate::lock::locked(&path));
+        assert_ne!(fs::read(&path).unwrap(), bytes, "what it was given went into it");
+        fs::remove_file(sidecar_path(&path)).unwrap();
+        let got = xmp_of(&path);
+        assert_eq!((got.rating, got.flag, got.subjects.as_slice()), (5, Some(1), &["精选".to_string()][..]));
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn clearing_a_locked_jpeg_outweighs_what_it_says() {
+        let path = jpeg_in("locked-clear");
+        assert_eq!(write(&path, 3).unwrap(), Stored::Embedded);
+        lock(&path);
+        assert_eq!(write(&path, 0).unwrap(), Stored::Sidecar);
+        assert_eq!(rating_of(&path), 0);
+        unlock(&path).unwrap();
+        assert!(!sidecar_path(&path).exists(), "a sidecar that only said what the photo now says goes");
+        assert_eq!(rating_of(&path), 0, "the photo itself was cleared on unlocking");
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_locked_raw_takes_its_rating_in_the_sidecar_only() {
+        let dir = jpeg_in("locked-raw").parent().unwrap().to_path_buf();
+        let raw = dir.join("DSC_0001.NEF");
+        fs::write(&raw, b"not really a NEF").unwrap();
+        lock(&raw);
+        assert_eq!(write(&raw, 4).unwrap(), Stored::Sidecar);
+        assert_eq!(fs::read(&raw).unwrap(), b"not really a NEF");
+        assert_eq!(xmp::read_rating(&fs::read(sidecar_path(&raw)).unwrap()), Some(4));
+        unlock(&raw).unwrap();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_unlocked_jpeg_without_a_sidecar_is_only_unlocked() {
+        let path = jpeg_in("locked-plain");
+        lock(&path);
+        let bytes = fs::read(&path).unwrap();
+        unlock(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(!sidecar_path(&path).exists());
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 

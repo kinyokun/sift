@@ -32,7 +32,7 @@ export type FlagFilter = "all" | "picked" | "unflagged" | "rejected";
 /** Focal length bands (in mm) for EXIF sidebar filtering. */
 export type FocalBand = "wide" | "standard" | "midtele" | "tele";
 /** File type filter in the library sidebar. */
-export type TypeFilter = "all" | "raw" | "jpg" | "live";
+export type TypeFilter = "all" | "raw" | "jpg" | "live" | "locked";
 /** Legacy sentinel kept for reading older saved sessions that stored `minStars = -1`. */
 export const UNRATED = -1;
 
@@ -58,7 +58,7 @@ export function focalBandOf(mm: number | undefined): FocalBand | null {
 }
 /** "custom": the order the photos were dragged into in the grid (`State.order`). */
 export type SortBy = "name" | "time" | "rating" | "size" | "custom";
-export type SheetName = "export" | "rename" | "findraw" | "transfer" | "settings" | "help" | "keys" | "update" | "changelog" | "delete" | "photos" | "looks";
+export type SheetName = "export" | "rename" | "findraw" | "transfer" | "settings" | "help" | "keys" | "update" | "changelog" | "delete" | "unlock" | "photos" | "looks";
 /** What the user keeps about a look of the library. `source` is where it came from when that was not a file:
  * a photo's own Picture Control, or one of the camera's presets. `used`: when it was last put on a photo (ms). */
 export type LookMeta = { group?: string; note?: string; pinned?: boolean; starred?: boolean; used?: number; source?: "photo" | "preset" };
@@ -135,7 +135,8 @@ export function normalizeInspectorLayout(raw?: Partial<InspectorLayout> | null):
 
 /** What the delete sheet asks about: photos by id. `forGood`: they would not go into a trash. `why`: the
  * trash did not take them, and this is what the system said. `busy` while they are being deleted. */
-export type DeleteRequest = { ids: string[]; forGood: boolean; why?: string; busy?: boolean };
+/** `kept`: locked photos that were asked about too, and stay. */
+export type DeleteRequest = { ids: string[]; forGood: boolean; why?: string; busy?: boolean; kept?: number };
 
 /** Where the updater stands. `offer` is kept for as long as a newer release is known;
  * "failed" without one means the check failed, with one the download or installation.
@@ -449,6 +450,8 @@ type State = {
   settingsTab: SettingsTab;
   /** The photos the delete sheet is asking about. */
   doomed: DeleteRequest | null;
+  /** The locked photos the unlock sheet is asking about. */
+  unlocking: { ids: string[]; busy?: boolean } | null;
   toast: Toast | null;
   hud: HudEvent | null;
   paletteOpen: boolean;
@@ -511,6 +514,11 @@ type State = {
   /** Deletes what the delete sheet asked about. */
   confirmDelete: () => Promise<void>;
   cancelDelete: () => void;
+  /** Asks about unlocking the locked ones of these photos, by id. */
+  unlockPhotos: (ids: string[]) => void;
+  /** Unlocks what the unlock sheet asked about. */
+  confirmUnlock: () => Promise<void>;
+  cancelUnlock: () => void;
   /** Makes a tag, or finds the one of that name; resolves to its id, `null` for a name with nothing in it. */
   addTag: (name: string) => string | null;
   /** False when the name is empty or another tag has it. */
@@ -714,6 +722,7 @@ export function visibleEntries(s: Shown): Entry[] {
     if (s.typeFilter === "raw" && !it.raw) return false;
     if (s.typeFilter === "jpg" && it.raw) return false;
     if (s.typeFilter === "live" && !it.live) return false;
+    if (s.typeFilter === "locked" && !it.locked) return false;
     if (s.cameraFilter && s.cameras?.[it.id] !== s.cameraFilter) return false;
     if (s.lensFilter && s.lenses?.[it.id] !== s.lensFilter) return false;
     if (s.focalFilter && focalBandOf(s.focals?.[it.id]) !== s.focalFilter) return false;
@@ -1221,7 +1230,10 @@ export const useStore = create<State>((set, get) => {
     // Saved again by another program, or its RAW or movie came or went.
     const changed = items.filter((it) => {
       const was = before.get(it.id);
-      return was && (was.mtime !== it.mtime || was.size !== it.size || was.paths.length !== it.paths.length || (was.live ?? null) !== (it.live ?? null));
+      return (
+        was &&
+        (was.mtime !== it.mtime || was.size !== it.size || was.paths.length !== it.paths.length || (was.live ?? null) !== (it.live ?? null) || !!was.locked !== !!it.locked)
+      );
     });
     if (!added.length && !removed.length && !changed.length) return { added, removed, changed, lost: false };
     const stale = new Set([...removed, ...changed].map((it) => it.id));
@@ -1303,18 +1315,23 @@ export const useStore = create<State>((set, get) => {
     if (manual) void readBriefs(folder, items.filter((it) => !known.has(it.id)), true);
   };
 
-  /** Deletes photos and takes them out of what is shown. What the trash does not take is asked about again. */
-  const erase = async (ids: string[], forGood: boolean) => {
+  /** Deletes photos and takes them out of what is shown. What the trash does not take is asked about again.
+   * `kept` locked photos were left out already, and are told about with the rest. */
+  const erase = async (ids: string[], forGood: boolean, kept = 0) => {
     const { folder, items } = get();
     const wanted = new Set(ids);
     const shots = items.filter((it) => wanted.has(it.id));
     if (!folder || !shots.length) return;
     // A Live Photo's movie goes with its still.
     const files = shots.map((it) => (it.live ? [...it.paths, it.live] : it.paths));
-    const done = await api.deletePhotos(files, forGood).catch((e) => ({ failed: shots.map((_, i) => i), reason: String(e) }));
+    const done = await api.deletePhotos(files, forGood).catch((e) => ({ failed: shots.map((_, i) => i), reason: String(e), locked: [] as number[] }));
     if (get().folder !== folder) return;
     const stuck = new Set(done.failed.map((i) => shots[i]?.id));
-    const gone = new Set(shots.filter((it) => !stuck.has(it.id)).map((it) => it.id));
+    // Locked since the folder was listed.
+    const locked = new Set((done.locked ?? []).map((i) => shots[i]?.id));
+    kept += locked.size;
+    if (locked.size) set({ items: get().items.map((it) => (locked.has(it.id) ? { ...it, locked: true } : it)) });
+    const gone = new Set(shots.filter((it) => !stuck.has(it.id) && !locked.has(it.id)).map((it) => it.id));
     if (gone.size) {
       // In turn with the refreshes: one that listed the folder before the photos went would bring them back.
       const run = refreshing.then(() => void (get().folder === folder && adopt(get().items.filter((it) => !gone.has(it.id)))));
@@ -1323,7 +1340,7 @@ export const useStore = create<State>((set, get) => {
       if (get().folder !== folder) return;
       void group(folder, get().items);
     }
-    if (!stuck.size) get().notify(`deleted:${gone.size},${forGood ? 1 : 0}`);
+    if (!stuck.size) get().notify(gone.size ? `deleted:${gone.size},${forGood ? 1 : 0},${kept}` : `lockedKept:${kept}`);
     else if (forGood) get().notify(`deleteFailed:${stuck.size},${done.reason ?? ""}`);
     else {
       // A network share has no trash, for one. Finder asks the same question then.
@@ -1455,6 +1472,7 @@ export const useStore = create<State>((set, get) => {
     sheet: null,
     settingsTab: "general",
     doomed: null,
+    unlocking: null,
     toast: null,
     hud: null,
     paletteOpen: false,
@@ -1934,7 +1952,7 @@ export const useStore = create<State>((set, get) => {
       });
       metadataWrites = write.catch(() => {});
       try {
-        if ((await write) && stars > 0) get().notify("sidecar");
+        if ((await write) && stars > 0) get().notify(ids.some((id) => itemById.get(id)?.locked) ? "sidecarLocked" : "sidecar");
       } catch (e) {
         // Stars given since then stay.
         const now = { ...get().ratings };
@@ -1969,9 +1987,13 @@ export const useStore = create<State>((set, get) => {
       if (doomed?.busy) return;
       ids = ids.filter((id) => itemById.has(id));
       if (!ids.length) return get().notify("selectFirst");
+      // Like the camera's protect, a lock keeps a photo from being deleted.
+      const kept = ids.filter((id) => itemById.get(id)?.locked).length;
+      ids = ids.filter((id) => !itemById.get(id)?.locked);
+      if (!ids.length) return get().notify(`lockedKept:${kept}`);
       const forGood = !info?.trash;
-      if (!forGood && !(ask ?? ids.length > 1)) return void erase(ids, false);
-      set({ doomed: { ids, forGood } });
+      if (!forGood && !(ask ?? ids.length + kept > 1)) return void erase(ids, false, kept);
+      set({ doomed: { ids, forGood, kept } });
       get().setSheet("delete");
     },
 
@@ -1979,7 +2001,7 @@ export const useStore = create<State>((set, get) => {
       const asked = get().doomed;
       if (!asked || asked.busy) return;
       set({ doomed: { ...asked, busy: true } });
-      await erase(asked.ids, asked.forGood);
+      await erase(asked.ids, asked.forGood, asked.kept);
       // Unless it has asked the next question by now.
       if (get().doomed?.busy) {
         set({ doomed: null });
@@ -1991,6 +2013,42 @@ export const useStore = create<State>((set, get) => {
       if (get().doomed?.busy) return;
       set({ doomed: null });
       if (get().sheet === "delete") get().setSheet(null);
+    },
+
+    unlockPhotos: (ids) => {
+      const { itemById, unlocking } = get();
+      if (unlocking?.busy) return;
+      ids = ids.filter((id) => itemById.get(id)?.locked);
+      if (!ids.length) return;
+      set({ unlocking: { ids } });
+      get().setSheet("unlock");
+    },
+
+    confirmUnlock: async () => {
+      const asked = get().unlocking;
+      const folder = get().folder;
+      if (!asked || asked.busy || !folder) return;
+      set({ unlocking: { ...asked, busy: true } });
+      const shots = asked.ids.map((id) => get().itemById.get(id)).filter((it): it is Item => !!it);
+      // On the queue of the other writes: what a locked JPEG was given goes into it now.
+      const run = metadataWrites.then(() => api.unlockPhotos(shots.map((it) => it.paths)));
+      metadataWrites = run.catch(() => {});
+      const done = await run.catch((e) => ({ failed: shots.map((_, i) => i), reason: String(e) }));
+      set({ unlocking: null });
+      if (get().sheet === "unlock") get().setSheet(null);
+      if (get().folder !== folder) return;
+      const stuck = new Set(done.failed.map((i) => shots[i]?.id));
+      const freed = new Set(shots.filter((it) => !stuck.has(it.id)).map((it) => it.id));
+      if (freed.size) set({ items: get().items.map((it) => (freed.has(it.id) ? { ...it, locked: false } : it)) });
+      get().notify(stuck.size ? `unlockFailed:${stuck.size},${done.reason ?? ""}` : `unlocked:${freed.size}`);
+      // Their files may have changed; the listing tells.
+      if (freed.size) void get().refresh();
+    },
+
+    cancelUnlock: () => {
+      if (get().unlocking?.busy) return;
+      set({ unlocking: null });
+      if (get().sheet === "unlock") get().setSheet(null);
     },
 
     addTag: (name) => {

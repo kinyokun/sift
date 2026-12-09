@@ -68,6 +68,8 @@ const Cell = memo(function Cell(props: {
   stackIndex: number;
   stackTotal: number;
   stackLabel: string;
+  /** What the lock badge says, for a locked photo. */
+  lockedLabel: string;
   rating: number;
   flag: number;
   /** Name of the look chosen for this photo, if any. */
@@ -189,6 +191,11 @@ const Cell = memo(function Cell(props: {
           )}
           {item.raw && <span className="cell-raw">{item.paired ? "RAW+J" : "RAW"}</span>}
           {props.hdr && <span className="cell-hdr">HDR</span>}
+          {item.locked && (
+            <span className="cell-lock" {...tipProps(props.lockedLabel)} aria-label={props.lockedLabel}>
+              <Icon name="lock" size={11} />
+            </span>
+          )}
           {item.live && (
             <span className="cell-live">
               <Icon name="live" size={10} />
@@ -1073,7 +1080,7 @@ export function Library() {
 
   const hdrCount = useMemo(() => s.items.filter((it) => (s.subfolder == null || it.dir === s.subfolder) && s.hdr[it.id]).length, [s.items, s.hdr, s.subfolder]);
   const exifFacets = useMemo(() => {
-    const typeCounts = { all: 0, raw: 0, jpg: 0, live: 0 };
+    const typeCounts = { all: 0, raw: 0, jpg: 0, live: 0, locked: 0 };
     const focalCounts: Record<FocalBand, number> = { wide: 0, standard: 0, midtele: 0, tele: 0 };
     const camMap = new Map<string, number>();
     const lensMap = new Map<string, number>();
@@ -1083,6 +1090,7 @@ export function Library() {
       if (it.raw) typeCounts.raw++;
       else typeCounts.jpg++;
       if (it.live) typeCounts.live++;
+      if (it.locked) typeCounts.locked++;
       const cam = s.cameras[it.id];
       if (cam) camMap.set(cam, (camMap.get(cam) ?? 0) + 1);
       const lens = s.lenses[it.id];
@@ -1100,7 +1108,8 @@ export function Library() {
     };
   }, [s.items, s.subfolder, s.cameras, s.lenses, s.focals]);
   const exifFiltering = s.typeFilter !== "all" || s.cameraFilter !== null || s.lensFilter !== null || s.focalFilter !== null;
-  const showExifTypes = (exifFacets.typeCounts.raw > 0 && exifFacets.typeCounts.jpg > 0) || exifFacets.typeCounts.live > 0 || s.typeFilter !== "all";
+  const showExifTypes =
+    (exifFacets.typeCounts.raw > 0 && exifFacets.typeCounts.jpg > 0) || exifFacets.typeCounts.live > 0 || exifFacets.typeCounts.locked > 0 || s.typeFilter !== "all";
   const showExifSection = showExifTypes || exifFacets.hasFocal || exifFacets.cameras.length > 0 || exifFacets.lenses.length > 0 || exifFiltering;
   const starItems: MenuItem[] = [
     {
@@ -1196,6 +1205,7 @@ export function Library() {
   };
 
   const targetIds = () => frames(s.selection.length ? s.selection : s.cursor ? [s.cursor] : []).map((m) => m.id);
+  const lockedTargets = frames(s.selection.length ? s.selection : s.cursor ? [s.cursor] : []).filter((m) => m.locked).length;
   const moreItems: MenuItem[] = [
     { label: mobile ? t.importPhotos : t.openFolder, icon: mobile ? "plus" : "folder", onSelect: switchFolder },
     ...(mobile ? [] : [{ label: t.openFile, icon: "photo", onSelect: () => void openFile(t.photoFiles) } as MenuItem]),
@@ -1209,6 +1219,7 @@ export function Library() {
     ...(mobile ? [] : [{ label: `${t.renameTitle}…`, icon: "rename", onSelect: () => act.setSheet("rename") } as MenuItem]),
     ...(s.renamed ? [{ label: t.undoRename(s.renamed.count), icon: "undo", onSelect: () => void act.undoRename() } as MenuItem] : []),
     "divider",
+    ...(lockedTargets ? [{ label: t.unlockN(lockedTargets), icon: "unlock", onSelect: () => act.unlockPhotos(targetIds()) } as MenuItem] : []),
     { label: t.deleteSelected, icon: "trash", danger: true, onSelect: () => act.deletePhotos(targetIds()) },
     ...(counts.rejected ? [{ label: t.deleteRejected(counts.rejected), icon: "trash", danger: true, onSelect: deleteRejected } as MenuItem] : []),
     "divider",
@@ -1249,6 +1260,7 @@ export function Library() {
     const allRejected = members.every((m) => flagOf(s.flags, m) === -1);
     const anyFlagged = members.some((m) => flagOf(s.flags, m) !== 0);
     const commonRating = members.every((m) => (s.ratings[m.id] || 0) === (s.ratings[first.id] || 0)) ? s.ratings[first.id] || 0 : 0;
+    const lockedCount = members.filter((m) => m.locked).length;
     const tagItems: MenuItem[] = s.tags.length
       ? [
           "divider",
@@ -1302,6 +1314,7 @@ export function Library() {
       { label: t.actions.editor, icon: "openIn", onSelect: () => void editIn(members) },
       { label: ids.length > 1 ? t.exportSelected : t.export, icon: "export", onSelect: () => act.setSheet("export") },
       "divider",
+      ...(lockedCount ? [{ label: t.unlockN(lockedCount), icon: "unlock", onSelect: () => act.unlockPhotos(ids) } as MenuItem] : []),
       { label: t.delete, icon: "trash", danger: true, onSelect: () => act.deletePhotos(ids) },
     ];
   }, [ctxMenu, s.selection, s.flags, s.ratings, s.tags, s.tagged, s.turns, s.info?.platform, frames, t]);
@@ -1338,7 +1351,7 @@ export function Library() {
     }
     if (s.hdrOnly) chips.push({ key: "hdr", label: "HDR", clear: () => act.setHdrOnly(false) });
     if (s.typeFilter !== "all") {
-      const lbl = s.typeFilter === "raw" ? t.typeRaw : s.typeFilter === "jpg" ? t.typeJpg : t.typeLive;
+      const lbl = s.typeFilter === "raw" ? t.typeRaw : s.typeFilter === "jpg" ? t.typeJpg : s.typeFilter === "locked" ? t.locked : t.typeLive;
       chips.push({ key: "type", label: lbl, clear: () => act.setTypeFilter("all") });
     }
     if (s.focalFilter) {
@@ -1547,6 +1560,7 @@ export function Library() {
                             ...(exifFacets.typeCounts.raw > 0 || s.typeFilter === "raw" ? [["raw", t.typeRaw, exifFacets.typeCounts.raw]] : []),
                             ...(exifFacets.typeCounts.jpg > 0 || s.typeFilter === "jpg" ? [["jpg", t.typeJpg, exifFacets.typeCounts.jpg]] : []),
                             ...(exifFacets.typeCounts.live > 0 || s.typeFilter === "live" ? [["live", t.typeLive, exifFacets.typeCounts.live]] : []),
+                            ...(exifFacets.typeCounts.locked > 0 || s.typeFilter === "locked" ? [["locked", t.locked, exifFacets.typeCounts.locked]] : []),
                           ] as [TypeFilter, string, number][]
                         ).map(([kind, label, count]) => (
                           <button
@@ -1904,6 +1918,7 @@ export function Library() {
                   stackIndex={stack?.index ?? 0}
                   stackTotal={stack?.total ?? 0}
                   stackLabel={!stack ? "" : `${stack.kind === "pixelshift" ? t.pixelShift : stack.kind === "bracket" ? t.bracket : t.burst} · ${stack.open ? t.stackFold : t.stackOpen(stack.total)}`}
+                  lockedLabel={item.locked ? t.lockedTip(s.info?.platform === "macos") : ""}
                   rating={s.ratings[item.id] || 0}
                   flag={flagOf(s.flags, item)}
                   look={lookLabel(lookOf(s.looks, item))}

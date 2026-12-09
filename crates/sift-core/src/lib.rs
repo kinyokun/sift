@@ -26,6 +26,7 @@ pub mod jpeg;
 pub mod jxl;
 pub mod level;
 pub mod live;
+pub mod lock;
 pub mod look;
 pub mod mark;
 pub mod nikon;

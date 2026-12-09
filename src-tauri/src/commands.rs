@@ -45,6 +45,8 @@ pub struct Item {
     pub size: u64,
     /// Modification time in milliseconds, used to version image URLs.
     pub mtime: u64,
+    /// The displayed file is locked ([`sift_core::lock`]): protected in the camera, or in Finder.
+    pub locked: bool,
 }
 
 /// Orders names the way a person would: `IMG_9.jpg` before `IMG_10.jpg`.
@@ -247,7 +249,8 @@ pub fn scan_with_state(state: Option<&AppState>, dir: &Path, pair: bool, prefer_
     // opening every JPEG/HEIC over SMB during folder scan.
     let stats = crate::briefs::each(&groups, crate::briefs::READERS, |g| {
         let primary = &g[0];
-        let stamp = stat_full(primary);
+        let meta = fs::metadata(primary).ok();
+        let stamp = meta.as_ref().map_or(crate::state::FileStamp { len: 0, mtime_ns: 0, mtime_ms: 0 }, crate::state::FileStamp::from_meta);
         if let Some(st) = state {
             if stamp.len > 0 || stamp.mtime_ns > 0 {
                 st.remember_stat(primary, stamp);
@@ -257,12 +260,12 @@ pub fn scan_with_state(state: Option<&AppState>, dir: &Path, pair: bool, prefer_
             .get(&shot_key(primary))
             .and_then(|m| sift_core::live::movie_of(primary, m))
             .map(|m| m.to_string_lossy().into_owned());
-        (stamp.len, stamp.mtime_ms, live)
+        (stamp.len, stamp.mtime_ms, live, meta.is_some_and(|m| sift_core::lock::is_locked(&m)))
     });
     Ok(groups
         .into_iter()
         .zip(stats)
-        .map(|(g, (size, mtime, live))| {
+        .map(|(g, (size, mtime, live, locked))| {
             let primary = &g[0];
             Item {
                 id: primary.to_string_lossy().into_owned(),
@@ -274,6 +277,7 @@ pub fn scan_with_state(state: Option<&AppState>, dir: &Path, pair: bool, prefer_
                 paths: g.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
                 size,
                 mtime,
+                locked,
             }
         })
         .collect())
@@ -616,6 +620,40 @@ pub fn delete_shots(state: &AppState, shots: &[Vec<String>], for_good: bool) -> 
 #[tauri::command]
 pub async fn delete_photos(app: AppHandle, shots: Vec<Vec<String>>, for_good: bool) -> CmdResult<remove::Outcome> {
     blocking(move || delete_shots(&app.state::<AppState>(), &shots, for_good)).await
+}
+
+#[derive(Serialize)]
+pub struct Unlocked {
+    /// The shots, by their place in the list, that are still locked, whole or in part.
+    pub failed: Vec<usize>,
+    /// Why the first of them could not be unlocked.
+    pub reason: Option<String>,
+}
+
+/// Unlocks shots, each given as its files: what the camera's protect, or
+/// Finder's Locked, kept from being changed or deleted.
+pub fn unlock_shots(state: &AppState, shots: &[Vec<String>]) -> CmdResult<Unlocked> {
+    let shots = checked_shots(state, shots)?;
+    let mut done = Unlocked { failed: Vec::new(), reason: None };
+    for (i, shot) in shots.iter().enumerate() {
+        let mut ok = true;
+        for file in shot.iter().filter(|f| sift_core::lock::locked(f)) {
+            if let Err(e) = rating::unlock(file) {
+                ok = false;
+                done.reason.get_or_insert_with(|| e.to_string());
+            }
+            state.invalidate_stat(file);
+        }
+        if !ok {
+            done.failed.push(i);
+        }
+    }
+    Ok(done)
+}
+
+#[tauri::command]
+pub async fn unlock_photos(app: AppHandle, shots: Vec<Vec<String>>) -> CmdResult<Unlocked> {
+    blocking(move || unlock_shots(&app.state::<AppState>(), &shots)).await
 }
 
 #[derive(Serialize, Deserialize, Clone)]

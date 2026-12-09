@@ -643,8 +643,14 @@ export function PhotoInspector(props: PhotoInspectorProps) {
             <span>{fileLabel}</span>
             <Icon name={copiedId === "filename" ? "check" : "copy"} size={12} className="info-inline-copy" />
           </button>
-          {(formatBadge || pairedRawFormatBadge || d?.crop_mode || meta?.hdr || item.live || biasText) && (
+          {(formatBadge || pairedRawFormatBadge || d?.crop_mode || meta?.hdr || item.live || item.locked || biasText) && (
             <div className="info-badges">
+              {item.locked && (
+                <button className="info-badge-btn lock" {...tipProps(`${t.lockedTip(platform === "macos")} · ${t.unlockN(1)}`)} onClick={() => useStore.getState().unlockPhotos([item.id])}>
+                  <Icon name="lock" size={11} />
+                  {t.locked}
+                </button>
+              )}
               {formatBadge && (
                 <button className={`info-badge-btn ${copiedId === "badge-fmt" ? "copied" : ""}`} {...tipProps(t.copyValue)} onClick={() => copyText("badge-fmt", formatBadge)}>
                   {formatBadge}

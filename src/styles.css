@@ -3112,6 +3112,12 @@ button.crumb:hover {
   letter-spacing: 0.04em;
 }
 
+.cell-badges .cell-lock {
+  padding: 0 4px;
+  color: #ffb340;
+  pointer-events: auto;
+}
+
 .cell-tags {
   position: absolute;
   left: 5px;
@@ -3496,6 +3502,11 @@ button.crumb:hover {
 .lib-inspector .info-badge-btn.ev {
   background: color-mix(in srgb, var(--tint) 14%, transparent);
   color: var(--tint);
+}
+
+.lib-inspector .info-badge-btn.lock {
+  background: color-mix(in srgb, #ff9500 16%, transparent);
+  color: #c46a00;
 }
 
 .lib-inspector .recipe-chip {
@@ -4307,6 +4318,12 @@ button.crumb:hover {
 .info-badge-btn.crop {
   background: color-mix(in srgb, #bf5af2 22%, transparent);
   color: #d696ff;
+}
+
+.info-badge-btn.lock {
+  gap: 3px;
+  background: color-mix(in srgb, #ff9f0a 22%, transparent);
+  color: #ffb340;
 }
 
 .info-badge-btn.copied {
