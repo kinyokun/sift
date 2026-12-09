@@ -56,8 +56,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: 0.14.0
-        CFBundleVersion: "0.14.0"
+        CFBundleShortVersionString: 0.15.0
+        CFBundleVersion: "0.15.0"
     entitlements:
       path: sift_iOS/sift_iOS.entitlements
     scheme:
