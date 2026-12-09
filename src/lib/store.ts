@@ -24,6 +24,7 @@ import {
   type UpdateProgress,
 } from "./api";
 import { encodeCurve, isLinear, parseCurve } from "./curve";
+import { nearestFolder } from "./folders";
 import { DEFAULT_KEYS, OLD_DEFAULT_KEYS, resolveKeys, type Action } from "./shortcuts";
 import { quarter, turnRect } from "./turn";
 
@@ -153,6 +154,8 @@ export type UpdateState = {
 export type WheelMode = "zoom" | "turn" | "pan";
 export type ThemeMode = "auto" | "light" | "dark";
 export type GridAspect = "fit" | "square";
+/** "tree": the folders inside the opened one are browsed one at a time; "flat": their photos are shown together. */
+export type FolderView = "tree" | "flat";
 
 /** Applies explicit theme override on the root element (`auto` follows system color scheme). */
 export function applyTheme(theme: ThemeMode) {
@@ -175,8 +178,8 @@ export type Settings = {
   pair: boolean;
   /** For RAW+JPEG pairs, show the RAW's embedded preview instead of the JPEG. */
   preferRaw: boolean;
-  /** Also list the photos in the folders inside the one that is opened. */
-  subfolders: boolean;
+  /** How the folders inside the opened one are shown (desktop; phones open albums one at a time). */
+  folderView: FolderView;
   /** Show a burst or a pixel-shift series as one cell in the grid. */
   stacks: boolean;
   /** Write the still of a Live Photo as HEIC instead of JPEG. */
@@ -287,7 +290,7 @@ const defaults: Settings = {
   libInspector: false,
   pair: true,
   preferRaw: false,
-  subfolders: false,
+  folderView: "tree",
   stacks: true,
   liveHeif: false,
   liveRaw: false,
@@ -341,8 +344,9 @@ function loadSettings(): Settings {
       const kept = Object.entries(saved.keys || {}).filter(([a, k]) => old[a as Action] !== k);
       keys = resolveKeys(Object.fromEntries(kept));
     }
-    // Up to 0.4.2 the wheel either zoomed or did not.
-    const { wheelZoom, ...rest } = saved;
+    // Up to 0.4.2 the wheel either zoomed or did not. Up to 0.13.1 the photos of subfolders were listed
+    // with the folder's own or not at all (`subfolders`); every folder now opens as a tree.
+    const { wheelZoom, subfolders: _subfolders, ...rest } = saved;
     const wheel = typeof wheelZoom === "boolean" ? (wheelZoom ? "zoom" : "pan") : null;
     const sidebarWidth = typeof rest.sidebarWidth === "number" ? Math.max(180, Math.min(360, Math.round(rest.sidebarWidth))) : defaults.sidebarWidth;
     const inspector = normalizeInspectorLayout(rest.inspector);
@@ -363,8 +367,10 @@ type State = {
   info: AppInfo | null;
   settings: Settings;
   folder: string | null;
-  /** The photos of the folders inside `folder` are listed too: the setting, or a folder with none of its own. */
+  /** The photos of the folders inside `folder` are listed too (everywhere but on phones). */
   deep: boolean;
+  /** The folder is browsed as a tree: `subfolder` is then never `null` but the folder shown. */
+  tree: boolean;
   /** Only the photos of this folder inside `folder` are shown ("" is `folder` itself); `null` shows all. */
   subfolder: string | null;
   items: Item[];
@@ -462,6 +468,8 @@ type State = {
    * viewer, and everything else on screen stays as it is. `manual` says what was found even when nothing changed. */
   refresh: (manual?: boolean) => Promise<void>;
   setSubfolder: (subfolder: string | null) => void;
+  /** Switches between the folder tree and every photo of the subfolders together. */
+  setFolderView: (view: FolderView) => void;
   setFilter: (filter: FlagFilter) => void;
   setStarFilter: (stars: number[]) => void;
   toggleStarFilter: (star: number) => void;
@@ -906,28 +914,30 @@ export const useStore = create<State>((set, get) => {
     });
   };
 
-  /** Lists `folder` the way the settings say. A folder with no photos of its own shows the ones in the folders inside it. */
-  const scanFolder = async (folder: string): Promise<{ items: Item[]; deep: boolean; found: boolean }> => {
-    const { pair, preferRaw, subfolders } = get().settings;
+  /** Lists `folder` the way the settings say, with the folders inside it. */
+  const scanFolder = async (folder: string): Promise<{ items: Item[]; deep: boolean }> => {
+    const { pair, preferRaw } = get().settings;
     // On phones the folders inside the library are the albums, each opened on its own.
-    const tries = get().info?.mobile ? [false] : subfolders ? [true] : [false, true];
-    let items: Item[] = [];
-    for (const deep of tries) {
-      items = await api.scanFolder(folder, pair, preferRaw, deep);
-      // Record the folder's baseline stamp asynchronously so opening a NAS folder never waits
-      // for a second full directory listing before showing the grid.
-      seen = { folder, deep, stamp: "", unsettled: unsettled(items) };
-      void api.folderChanges(folder, deep).then(
-        (c) => {
-          if (seen && seen.folder === folder && seen.deep === deep) seen.stamp = c.stamp;
-        },
-        () => {},
-      );
-      if (items.length) return { items, deep, found: deep && !subfolders };
-    }
-    // An empty folder is watched all the way down, wherever its first photos turn up.
-    return { items, deep: tries[tries.length - 1], found: false };
+    const deep = !get().info?.mobile;
+    const items = await api.scanFolder(folder, pair, preferRaw, deep);
+    // Record the folder's baseline stamp asynchronously so opening a NAS folder never waits
+    // for a second full directory listing before showing the grid.
+    seen = { folder, deep, stamp: "", unsettled: unsettled(items) };
+    void api.folderChanges(folder, deep).then(
+      (c) => {
+        if (seen && seen.folder === folder && seen.deep === deep) seen.stamp = c.stamp;
+      },
+      () => {},
+    );
+    return { items, deep };
   };
+
+  /** Whether a folder listed with `deep` is browsed as a tree. */
+  const treeFor = (deep: boolean) => deep && get().settings.folderView === "tree";
+  /** The folder to show of `items` when `wanted` was: in a tree the nearest one still there, else
+   * `wanted` while some photo is in it. */
+  const folderFor = (items: Item[], wanted: string | null | undefined, tree: boolean): string | null =>
+    tree ? nearestFolder(items, wanted ?? "") : wanted != null && items.some((it) => it.dir === wanted) ? wanted : null;
 
   /** Looks whether photos came or went, and picks the changes up. */
   const watch = async () => {
@@ -1232,8 +1242,7 @@ export const useStore = create<State>((set, get) => {
       const compare = viewer.compare?.filter((id) => now.has(id));
       shown = current ? { ids, index: ids.indexOf(current), ...(compare && compare.length > 1 ? { compare } : {}) } : null;
     }
-    const subfolder = get().subfolder;
-    const narrowed = subfolder != null && items.some((it) => it.dir === subfolder) ? subfolder : null;
+    const narrowed = folderFor(items, get().subfolder, get().tree);
     const nextRawCameras = fresh(rawCameras);
     const nextSerials = fresh(serials);
     set({
@@ -1379,8 +1388,9 @@ export const useStore = create<State>((set, get) => {
     // A RAW opened from outside is shown as the pair it belongs to; Windows and macOS do not mind the case of a name.
     const item = items.find((it) => it.paths.includes(file)) ?? items.find((it) => it.paths.some((p) => p.toLowerCase() === lower));
     if (!item) return false;
+    if (get().tree) set({ subfolder: item.dir });
     if (!visibleItems(get()).some((it) => it.id === item.id))
-      set({ filter: "all", starFilter: [], hdrOnly: false, cameraFilter: null, lensFilter: null, focalFilter: null, typeFilter: "all", tagFilter: [], subfolder: null, query: "" });
+      set({ filter: "all", starFilter: [], hdrOnly: false, cameraFilter: null, lensFilter: null, focalFilter: null, typeFilter: "all", tagFilter: [], subfolder: get().tree ? item.dir : null, query: "" });
     const cell = cellOf(item.id);
     set({ selection: [], cursor: cell });
     get().openViewer(item.id);
@@ -1401,6 +1411,7 @@ export const useStore = create<State>((set, get) => {
     settings: loadSettings(),
     folder: null,
     deep: false,
+    tree: false,
     subfolder: null,
     items: [],
     itemById: new Map(),
@@ -1515,6 +1526,7 @@ export const useStore = create<State>((set, get) => {
         reading: null,
         folder: path,
         deep: false,
+        tree: false,
         subfolder: null,
         query: "",
         items: [],
@@ -1552,7 +1564,7 @@ export const useStore = create<State>((set, get) => {
         viewer: null,
       });
       try {
-        const [{ items, deep, found }, stored] = await Promise.all([scanFolder(path), api.loadSession(path)]);
+        const [{ items, deep }, stored] = await Promise.all([scanFolder(path), api.loadSession(path)]);
         if (get().folder !== path) return;
         let saved = stored;
         // Sync `.sift.json` from another computer without blocking slow NAS opens for seconds.
@@ -1585,7 +1597,8 @@ export const useStore = create<State>((set, get) => {
           };
         }
         const at = items.find((it) => it.paths.some((p) => shotKey(it.dir, p) === saved?.cursor));
-        const subfolder = saved?.subfolder != null && items.some((it) => it.dir === saved.subfolder) ? saved.subfolder : null;
+        const tree = treeFor(deep);
+        const subfolder = folderFor(items, saved?.subfolder, tree);
         const tags = saved?.tags ?? [];
         /** Shows the folder, with what it is sorted and stacked by when that has been read. */
         const show = (layout?: (seed?: XmpSeed) => Partial<State>) => {
@@ -1597,6 +1610,7 @@ export const useStore = create<State>((set, get) => {
             items,
             itemById: indexOf(items),
             deep,
+            tree,
             subfolder,
             flags: baseFlags,
             looks: saved?.looks ?? {},
@@ -1626,7 +1640,6 @@ export const useStore = create<State>((set, get) => {
           const recents = [path, ...get().settings.recents.filter((r) => r !== path)].slice(0, MAX_RECENTS);
           get().setSettings({ recents });
           save();
-          if (found) get().notify(`subfoldersShown:${items.length}`);
         };
         set({ reading: { done: 0, total: items.length } });
         // A photo opened on its own is shown at once; the folder around it is sorted and stacked once it has been read.
@@ -1667,6 +1680,7 @@ export const useStore = create<State>((set, get) => {
         loading: false,
         reading: null,
         deep: false,
+        tree: false,
         subfolder: null,
         items: [],
         itemById: new Map(),
@@ -1699,13 +1713,15 @@ export const useStore = create<State>((set, get) => {
       const { items, deep } = await scanFolder(folder);
       if (get().folder !== folder) return;
       const keep = items.find((it) => it.paths.some((p) => shotKey(it.dir, p) === at));
-      const subfolder = deep ? get().subfolder : null;
+      const tree = treeFor(deep);
+      const subfolder = deep ? folderFor(items, get().subfolder, tree) : null;
       // The photos shown until then stay, so the grid changes once.
       await present(folder, items, (layout) => {
         set({
           items,
           itemById: indexOf(items),
           deep,
+          tree,
           subfolder,
           metas: {},
           rawClip: {},
@@ -1733,8 +1749,21 @@ export const useStore = create<State>((set, get) => {
       return run;
     },
 
-    setSubfolder: (subfolder) => {
+    setSubfolder: (wanted) => {
+      const subfolder = get().tree ? wanted ?? "" : wanted;
       set({ subfolder, selection: [], cursor: null });
+      const first = visibleEntries(get())[0];
+      if (first) set({ cursor: first.id });
+      save();
+    },
+
+    setFolderView: (folderView) => {
+      get().setSettings({ folderView });
+      const { folder, deep, items, subfolder } = get();
+      if (!folder || !deep) return;
+      const tree = treeFor(deep);
+      // Into the tree a folder narrowed to stays the one shown; out of it every photo is.
+      set({ tree, subfolder: tree ? nearestFolder(items, subfolder ?? "") : null, selection: [], cursor: null });
       const first = visibleEntries(get())[0];
       if (first) set({ cursor: first.id });
       save();
@@ -1782,7 +1811,8 @@ export const useStore = create<State>((set, get) => {
         lensFilter: null,
         focalFilter: null,
         typeFilter: "all",
-        subfolder: null,
+        // In a tree the folder shown is where the user is, not a filter.
+        subfolder: get().tree ? get().subfolder : null,
         tagFilter: [],
         query: "",
         selection: [],

@@ -148,6 +148,7 @@ export function KeysOverlay({ onClose }: { onClose: () => void }) {
     [["Space"], t.fixedKeys.space],
     [["Home", "End"], t.fixedKeys.ends],
     [[...keyCaps("Mod"), "0"], t.fixedKeys.fit],
+    [[...keyCaps("Mod"), "↑"], t.fixedKeys.parentFolder],
   ];
   const mouse: [string, string][] = [
     [t.mouseRight, t.fixedKeys.rightHold],

@@ -1153,7 +1153,7 @@ await session("browse", desktop, async (page, shot) => {
   const t0 = Date.now();
   await page.locator(".welcome button.primary").click();
   await page.locator(".cell img").first().waitFor();
-  const count = await page.locator(".toolbar-title span").textContent();
+  const count = await page.locator(".toolbar-title > span").textContent();
   await page.waitForFunction(() => [...document.querySelectorAll(".cell img")].every((i) => i.complete && i.naturalWidth > 0), null, { timeout: 60000 });
   console.log(`[browse] ${count}; first screen of thumbnails after ${Date.now() - t0} ms`);
   await shot("library");
@@ -1522,6 +1522,7 @@ for (const [name, query, view] of [
 // go while it is open. The session builds its own folder from the first JPEGs
 // of the one given:
 //   <tmp>/day 1/{a,b,c}   <tmp>/day 2/{d,e, a again}   <tmp>/day 2/more/{f}
+// First as a folder tree, then flat.
 if (!only || only.includes("folders")) {
   const jpegs = readdirSync(folder).filter((f) => /\.jpe?g$/i.test(f)).sort();
   if (jpegs.length < 10) console.log("[folders] skipped: needs a folder with 10 JPEGs");
@@ -1530,72 +1531,102 @@ if (!only || only.includes("folders")) {
     rmSync(root, { recursive: true, force: true });
     const put = (n, to) => (mkdirSync(dirname(join(root, to)), { recursive: true }), copyFileSync(join(folder, jpegs[n]), join(root, to)));
     [[0, "day 1/a.jpg"], [1, "day 1/b.jpg"], [2, "day 1/c.jpg"], [3, "day 2/d.jpg"], [4, "day 2/e.jpg"], [6, "day 2/a.jpg"], [5, "day 2/more/f.jpg"]].forEach(([n, to]) => put(n, to));
+    // Photos, not cells: frames shot in one burst fold into one cell.
+    const photos = async (page) => Number((await page.locator(".toolbar-title > span").textContent()).match(/(\d+) 张/)?.[1] ?? -1);
+    const until = async (page, want) => {
+      const t0 = Date.now();
+      while ((await photos(page)) !== want && Date.now() - t0 < 9000) await page.waitForTimeout(200);
+      return `${await photos(page)} after ${((Date.now() - t0) / 1000).toFixed(1)} s`;
+    };
+    const toast = async (page) => ((await page.locator(".toast").count()) ? await page.locator(".toast").textContent() : "(none)");
+    // The samples may carry flags of their own, so the flags given are read from the folders' files.
+    const flagged = () =>
+      JSON.stringify(
+        Object.fromEntries(
+          ["", "day 1", "day 2"].flatMap((dir) => {
+            try {
+              return [[dir || ".", JSON.parse(readFileSync(join(root, dir, ".sift.json"), "utf8")).flags ?? {}]];
+            } catch {
+              return [];
+            }
+          }),
+        ),
+      );
+    const crumbs = async (page) => (await page.locator(".toolbar-title .crumbs").innerText()).replace(/\s*\n\s*/g, " › ");
+    const cards = (page) => page.locator(".folder-card").evaluateAll((els) => els.map((e) => e.innerText.replace(/\s*\n\s*/g, " ")));
+    const tree = (page) => page.locator(".sb-tree-row").evaluateAll((rows) => rows.map((r) => `${"  ".repeat(Number(r.style.getPropertyValue("--depth")))}${r.innerText.replace(/\s+/g, " ")}${r.querySelector(".sb-item.on") ? " *" : ""}`));
     await session("folders", { ...desktop, pick: root }, async (page, shot) => {
-      // Photos, not cells: frames shot in one burst fold into one cell.
-      const cells = async () => Number((await page.locator(".toolbar-title span").textContent()).match(/(\d+) 张/)?.[1] ?? -1);
-      const until = async (want) => {
-        const t0 = Date.now();
-        while ((await cells()) !== want && Date.now() - t0 < 9000) await page.waitForTimeout(200);
-        return `${await cells()} after ${((Date.now() - t0) / 1000).toFixed(1)} s`;
-      };
-      const toast = async () => ((await page.locator(".toast").count()) ? await page.locator(".toast").textContent() : "(none)");
-      const subtitle = () => page.locator(".toolbar-title span").textContent();
-      await openLibrary(page);
-      console.log(`[folders] a folder with no photos of its own: ${await cells()} photos (want 7), "${await toast()}"`);
+      await page.locator(".welcome button.primary").click();
+      await page.locator(".folder-card").first().waitFor();
+      console.log(`[folders] a folder with no photos of its own: ${await photos(page)} photos (want 0), folders ${JSON.stringify(await cards(page))} (want day 1 and day 2), toast "${await toast(page)}"`);
+      console.log(`[folders] sidebar: ${JSON.stringify(await tree(page))}`);
+      await shot("top");
+      await page.locator(".folder-card", { hasText: "day 1" }).click();
+      console.log(`[folders] day 1: ${await until(page, 3)} (want 3), "${await crumbs(page)}"`);
       await page.locator(".cell").nth(0).click();
-      await page.keyboard.press("F");
-      console.log(`[folders] picking day 1/a.jpg leaves day 2/a.jpg alone: ${await page.locator(".cell-flag.pick").count()} picked (want 1)`);
-      await shot("all");
-      await page.locator('[aria-label="只看其中一个文件夹"]').click();
-      console.log(`[folders] folders offered: ${JSON.stringify(await page.getByRole("menuitem").allTextContents())}`);
-      await page.getByRole("menuitem", { name: "day 2 · 3" }).click();
-      console.log(`[folders] day 2 alone: ${await cells()} photos (want 3), "${await subtitle()}"`);
-      await shot("one");
-      await page.locator('[aria-label="只看其中一个文件夹"]').click();
-      await page.getByRole("menuitem", { name: /^全部文件夹/ }).click();
+      await page.keyboard.press("X");
+      await page.waitForTimeout(800);
+      await page.locator(".sb-tree-row .sb-item", { hasText: "day 2" }).click();
+      console.log(`[folders] day 2: ${await until(page, 3)} (want 3), folders ${JSON.stringify(await cards(page))} (want more), rejecting day 1/a.jpg left day 2/a.jpg alone: ${flagged()} (want -1 on day 1/a.jpg only)`);
+      await shot("day-2");
+      await page.keyboard.press("Meta+ArrowUp");
+      await page.waitForTimeout(300);
+      console.log(`[folders] ⌘↑: "${await crumbs(page)}" (want the folder itself), flags ${flagged()}`);
 
       put(7, "day 1/new.jpg");
-      console.log(`[folders] a photo copied in: ${await until(8)} (want 8, on its own), toast "${await toast()}"`);
-      rmSync(join(root, "day 2/d.jpg"));
-      console.log(`[folders] a photo deleted: ${await until(7)} (want 7), toast "${await toast()}"`);
-
-      // The photo on screen goes away.
-      await page.locator(".cell").last().dblclick();
-      await page.locator(".tier.full.ready").waitFor({ timeout: 20000 });
-      const title = () => page.locator(".viewer-title strong").textContent();
-      const first = `${await title()} ${await page.locator(".viewer-title span").textContent()}`;
-      rmSync(join(root, "day 2/more/f.jpg"));
       const t0 = Date.now();
-      while ((await title()) === "f.jpg" && Date.now() - t0 < 9000) await page.waitForTimeout(200);
-      console.log(`[folders] viewer on "${first}", file deleted: now "${await title()}" "${await page.locator(".viewer-title span").textContent()}", toast "${await toast()}"`);
-      await shot("viewer-moved-on");
-      await page.keyboard.press("Escape");
-      console.log(`[folders] back in the grid: ${await cells()} photos (want 6), ${await page.locator(".cell.selected").count()} selected (want 1)`);
+      while (!(await cards(page)).some((c) => c.includes("day 1 4 张")) && Date.now() - t0 < 9000) await page.waitForTimeout(200);
+      console.log(`[folders] a photo copied into day 1: ${JSON.stringify(await cards(page))} (want day 1 with 4), toast "${await toast(page)}"`);
+
+      // The folder on screen goes away with its only photo: the viewer moves on, the grid shows the folder above.
+      await page.locator(".sb-tree-row .sb-item", { hasText: "more" }).click();
+      await page.locator(".cell").first().dblclick();
+      await page.locator(".tier.full.ready").waitFor({ timeout: 20000 });
+      rmSync(join(root, "day 2/more/f.jpg"));
+      const t1 = Date.now();
+      while ((await page.locator(".viewer").count()) && (await page.locator(".viewer-title strong").textContent()) === "f.jpg" && Date.now() - t1 < 9000) await page.waitForTimeout(200);
+      await page.waitForTimeout(500);
+      console.log(`[folders] viewer on day 2/more/f.jpg, file deleted: viewer ${(await page.locator(".viewer").count()) ? `on "${await page.locator(".viewer-title strong").textContent()}"` : "closed"}, toast "${await toast(page)}"`);
+      await shot("folder-gone");
+      if (await page.locator(".viewer").count()) await page.keyboard.press("Escape");
+      console.log(`[folders] grid: "${await crumbs(page)}" (want day 2), ${await photos(page)} photos (want 3), sidebar ${JSON.stringify(await tree(page))}`);
 
       await page.keyboard.press("Meta+R");
       await page.locator(".toast", { hasText: "已刷新" }).waitFor({ timeout: 5000 }).catch(() => {});
-      console.log(`[folders] refresh with nothing new: "${await toast()}"`);
+      console.log(`[folders] refresh with nothing new: "${await toast(page)}", flags ${flagged()}`);
       await page.waitForTimeout(300);
       put(8, "day 2/late.jpg");
-      rmSync(join(root, "day 1/b.jpg"));
+      rmSync(join(root, "day 2/d.jpg"));
       await page.keyboard.press("Meta+R");
       await page.locator(".toast", { hasText: "新增" }).waitFor({ timeout: 5000 }).catch(() => {});
-      console.log(`[folders] refresh after one came and one went: "${await toast()}", ${await cells()} photos (want 6)`);
+      console.log(`[folders] refresh after one came and one went: "${await toast(page)}", ${await photos(page)} photos (want 3)`);
 
-      // A photo in the folder itself: next time only that one shows, until subfolders are asked for.
-      put(9, "top.jpg");
-      console.log(`[folders] a photo in the folder itself: ${await until(7)} (want 7)`);
+      // The folder shown is kept with the folder's progress.
       await page.waitForTimeout(600);
       await page.reload();
       await page.locator(".cell img").first().waitFor();
-      console.log(`[folders] reopened: ${await cells()} photos (want 1), folder button: ${await page.locator('[aria-label="只看其中一个文件夹"]').count()} (want 0)`);
-      await page.locator('.toolbar [aria-label="排序"]').click();
-      await page.getByRole("menuitem", { name: "包含子文件夹里的照片" }).click();
-      console.log(`[folders] subfolders switched on: ${await until(7)} (want 7), picked kept: ${await page.locator(".cell-flag.pick").count()} (want 1)`);
+      console.log(`[folders] reopened: "${await crumbs(page)}" (want day 2), ${await photos(page)} photos (want 3), flags ${flagged()}`);
+      await page.locator(".crumb", { hasText: "sift-folders" }).click();
+      put(9, "top.jpg");
+      console.log(`[folders] a photo in the folder itself: ${await until(page, 1)} (want 1), folders ${JSON.stringify(await cards(page))}`);
+      await shot("top-with-photo");
+      await page.setViewportSize({ width: 760, height: 760 });
+      await page.locator('.toolbar [aria-label="文件夹"]').click();
+      console.log(`[folders] narrow window, folder menu: ${JSON.stringify(await page.getByRole("menuitem").allInnerTexts())}`);
+      await shot("narrow-menu");
+      console.log(`[folders] at the end: flags ${flagged()}`);
+    });
+    await session("folders", { ...desktop, pick: root, settings: { folderView: "flat", sidebar: false } }, async (page, shot) => {
+      await openLibrary(page);
+      console.log(`[folders] flat: ${await until(page, 8)} (want 8), flags kept: ${flagged()} (want -1 on day 1/a.jpg)`);
       await page.locator('[aria-label="只看其中一个文件夹"]').click();
-      console.log(`[folders] folders offered: ${JSON.stringify(await page.getByRole("menuitem").allTextContents())}`);
-      await shot("with-subfolders");
-      await page.keyboard.press("Escape");
+      console.log(`[folders] flat, folders offered: ${JSON.stringify(await page.getByRole("menuitem").allTextContents())}`);
+      await shot("flat-menu");
+      await page.getByRole("menuitem", { name: "day 2 · 3" }).click();
+      console.log(`[folders] flat, day 2 alone: ${await until(page, 3)} (want 3), "${await page.locator(".toolbar-title > span").textContent()}"`);
+      await page.locator('.toolbar [aria-label="排序"]').click();
+      await page.getByRole("menuitem", { name: "文件夹树" }).click();
+      console.log(`[folders] back to the tree: "${await crumbs(page)}" (want day 2), ${await photos(page)} photos (want 3)`);
       await page.locator('[aria-label="更多"]').click();
       await page.getByRole("menuitem", { name: "设置" }).click();
       await shot("settings");
@@ -1854,7 +1885,7 @@ for (const [name, view, query] of [
   writeFileSync(join(root, "i.xmp"), "<x:xmpmeta xmlns:x='adobe:ns:meta/'/>");
   const left = () => readdirSync(root).sort().join(" ");
   await session(name, { ...view, pick: root, query }, async (page, shot) => {
-    const photos = async () => Number((await page.locator(".toolbar-title span").textContent()).match(/(\d+) 张/)?.[1] ?? -1);
+    const photos = async () => Number((await page.locator(".toolbar-title > span").textContent()).match(/(\d+) 张/)?.[1] ?? -1);
     const toast = async () => ((await page.locator(".toast").count()) ? await page.locator(".toast").textContent() : "(none)");
     const until = async (want) => {
       const t0 = Date.now();
@@ -2160,7 +2191,7 @@ if (!only || only.includes("folder-results")) {
         return "(none)";
       }
     };
-    const options = { ...desktop, pick: root, settings: { subfolders: true } };
+    const options = { ...desktop, pick: root, settings: { folderView: "flat" } };
     const cell = (page, i) => page.locator(".cell").nth(i);
     const counts = (page) => page.locator(".toolbar-filter i").allTextContents();
     await session("folder-results", options, async (page, shot) => {
@@ -2216,7 +2247,7 @@ if (!only || only.includes("folder-results")) {
       console.log(`[folder-results] 未打星: ${await page.locator(".cell").count()} photos (want ${unstarred}), button "${(await page.getByRole("button", { name: "星级" }).textContent()).trim()}"`);
       await shot("unrated");
     });
-    await session("folder-results-off", { ...options, settings: { subfolders: true, folderResults: false } }, async (page, shot) => {
+    await session("folder-results-off", { ...options, settings: { folderView: "flat", folderResults: false } }, async (page, shot) => {
       rmSync(join(root, ".sift.json"), { force: true });
       await openLibrary(page);
       await cell(page, 1).click();

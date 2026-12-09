@@ -2160,6 +2160,44 @@ kbd {
   opacity: 0.45;
 }
 
+/* The folder tree: each row is a disclosure triangle and the folder, indented by its depth. */
+.sb-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sb-branch {
+  display: contents;
+}
+
+.sb-tree-row {
+  display: flex;
+  align-items: center;
+  padding-left: calc(var(--depth, 0) * 12px);
+}
+
+.sb-twist {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 29px;
+  border-radius: var(--r-xs);
+  color: var(--text-2);
+}
+
+button.sb-twist:hover {
+  color: var(--text);
+  background: var(--fill);
+}
+
+.sb-tree-row .sb-item {
+  flex: 1;
+  min-width: 0;
+  padding-left: 5px;
+}
 .sb-item > span.sb-badge,
 .sb-badge {
   flex: none;
@@ -2390,13 +2428,66 @@ kbd {
   white-space: nowrap;
 }
 
-.toolbar-title span {
+.toolbar-title > span {
   font-size: 11px;
   color: var(--text-2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+/* In a folder tree the title is the way from the opened folder down, each step a way back. */
+.toolbar-title .crumbs {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+/* The folders above the one shown give way first, down to a hint of their names. */
+.crumb-step {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1000 auto;
+  min-width: 2.6em;
+  color: var(--text-2);
+}
+
+.crumb-step svg {
+  flex: none;
+  opacity: 0.6;
+}
+
+.crumb {
+  min-width: 0;
+  max-width: 160px;
+  padding: 1px 4px;
+  border-radius: var(--r-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: inherit;
+  font-weight: 550;
+  color: var(--text-2);
+  transition: background 0.12s, color 0.12s;
+}
+
+button.crumb:hover {
+  background: var(--fill);
+  color: var(--text);
+}
+
+.crumbs > .crumb:first-child,
+.crumbs > .crumb-step:first-child .crumb {
+  margin-left: -4px;
+}
+
+.crumb.here {
+  flex: 0 1 auto;
+  min-width: 3em;
+  max-width: none;
+  font-weight: 650;
+  color: var(--text);
 }
 
 .toolbar-reset {
@@ -2655,6 +2746,121 @@ kbd {
   padding: 0 var(--safe-right) var(--safe-bottom) var(--safe-left);
 }
 
+/* In a folder tree the folders inside the one shown come before its photos. */
+.folder-lead {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.folder-lead h5 {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 4px 2px 0;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: var(--text-2);
+}
+
+.folder-lead h5 i {
+  font-style: normal;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.folder-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(208px, 1fr));
+  gap: 8px;
+}
+
+.folder-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 64px;
+  padding: 8px 12px 8px 8px;
+  border-radius: var(--r-lg);
+  background: var(--fill);
+  border: 0.5px solid var(--hairline);
+  color: var(--text);
+  text-align: left;
+  transition: background 0.12s, transform 0.1s;
+}
+
+.folder-card:hover {
+  background: var(--fill-2);
+}
+
+.folder-card:active {
+  transform: scale(0.98);
+}
+
+.folder-card-cover {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: var(--r-md);
+  overflow: hidden;
+  background: var(--fill-2);
+  color: var(--text-2);
+}
+
+.folder-card-cover img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.folder-card-cover img + svg {
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  color: #fff;
+  filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.6));
+}
+
+.folder-card-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.folder-card-text strong {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-card-text span {
+  font-size: 11px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-lead-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 2px 0;
+  font-size: 13px;
+  color: var(--text-2);
+}
 .grid {
   position: relative;
 }

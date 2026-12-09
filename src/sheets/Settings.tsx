@@ -471,6 +471,18 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
               <Toggle checked={settings.autoDevelop} onChange={(autoDevelop) => setSettings({ autoDevelop })} />
             </Row>
             {!mobile && (
+              <Row label={t.folderView} hint={t.folderViewHint}>
+                <Segmented
+                  value={settings.folderView}
+                  options={[
+                    { value: "tree", label: t.folderViewTree },
+                    { value: "flat", label: t.folderViewFlat },
+                  ]}
+                  onChange={(view) => useStore.getState().setFolderView(view)}
+                />
+              </Row>
+            )}
+            {!mobile && (
               <Row label={t.folderResults} hint={t.folderResultsHint}>
                 <Toggle checked={settings.folderResults} onChange={(folderResults) => setSettings({ folderResults })} />
               </Row>

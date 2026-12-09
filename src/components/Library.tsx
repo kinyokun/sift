@@ -13,6 +13,8 @@ import { Icon } from "../ui/Icon";
 import { ThumbImg } from "../ui/ThumbImg";
 import { useWheelSize } from "../lib/wheelSize";
 import { chooseFolder, importPhotos, openFile } from "./Welcome";
+import { FolderCards, FolderCrumbs, FolderTree, findFolders, folderMenu } from "./Folders";
+import { folderTree, parentDir } from "../lib/folders";
 import { MAX_PANES } from "./Compare";
 import { BatchInspector, PhotoInspector } from "./Inspector";
 import { lookSource } from "./Pane";
@@ -349,7 +351,8 @@ export function Library() {
       viewing: !!st.viewer,
       deep: st.deep,
       subfolder: st.subfolder,
-      subfolders: st.settings.subfolders,
+      tree: st.tree,
+      folderView: st.settings.folderView,
       renamed: st.renamed,
     })),
   );
@@ -395,6 +398,20 @@ export function Library() {
   const header = useRef<HTMLElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const [box, setBox] = useState({ width: 0, height: 0, head: 0 });
+  /** Height of the folders shown above the photos in a folder tree: the grid starts below them. */
+  const [lead, setLead] = useState(0);
+  const leadWatch = useRef<ResizeObserver | null>(null);
+  const leadRef = useCallback((el: HTMLDivElement | null) => {
+    leadWatch.current?.disconnect();
+    leadWatch.current = null;
+    if (!el) return setLead(0);
+    const ro = new ResizeObserver(() => setLead(el.offsetHeight));
+    ro.observe(el);
+    leadWatch.current = ro;
+    setLead(el.offsetHeight);
+  }, []);
+  /** Where the grid's first row starts in the scroller. */
+  const origin = box.head + lead;
   const [narrowWin, setNarrowWin] = useState(() => window.innerWidth <= 860);
   useEffect(() => {
     const onResize = () => setNarrowWin(window.innerWidth <= 860);
@@ -503,7 +520,7 @@ export function Library() {
     };
   }, [order, edge, s.loading]);
 
-  const rowAt = useCallback((top: number) => Math.max(0, Math.floor((top - pad) / pitch)), [pad, pitch]);
+  const rowAt = useCallback((top: number) => Math.max(0, Math.floor((top - lead - pad) / pitch)), [pad, pitch, lead]);
   useLayoutEffect(() => setRow(rowAt(scroller.current?.scrollTop ?? 0)), [rowAt, items]);
   /** The photo at the top of the view and how far down it the view starts, so the grid
    * still shows it when the window changes size (null: the grid is at its very top). */
@@ -515,8 +532,8 @@ export function Library() {
     setRow(rowAt(top));
     if (placed.current !== null && Math.abs(top - placed.current) < 1) return;
     placed.current = null;
-    const at = (top - pad) / pitch;
-    topOf.current = top <= 0 ? null : { index: Math.max(0, Math.floor(at)) * cols, part: Math.max(0, at - Math.floor(at)) };
+    const at = (top - lead - pad) / pitch;
+    topOf.current = top <= lead ? null : { index: Math.max(0, Math.floor(at)) * cols, part: Math.max(0, at - Math.floor(at)) };
   };
 
   const selected = useMemo(() => new Set(s.selection), [s.selection]);
@@ -533,7 +550,7 @@ export function Library() {
     if (!el) return null;
     const r = el.getBoundingClientRect();
     const col = Math.floor((at.clientX - r.left - pad) / pitch);
-    const y = at.clientY - r.top + el.scrollTop - box.head - pad;
+    const y = at.clientY - r.top + el.scrollTop - origin - pad;
     const index = Math.floor(y / pitch) * cols + col;
     if (col < 0 || col >= cols || y < 0 || index >= items.length) return null;
     return { index, part: (y % pitch) / pitch, y: at.clientY - r.top };
@@ -564,7 +581,7 @@ export function Library() {
     const at = wheel ?? (topOf.current && { ...topOf.current, y: box.head });
     held.current = null;
     if (!el || !at) return;
-    el.scrollTop = box.head + pad + (Math.floor(at.index / cols) + at.part) * pitch - at.y;
+    el.scrollTop = origin + pad + (Math.floor(at.index / cols) + at.part) * pitch - at.y;
     placed.current = wheel ? null : el.scrollTop;
     setRow(rowAt(el.scrollTop));
   }, [cols, pitch]);
@@ -840,7 +857,7 @@ export function Library() {
     // photo also lays the grid out anew, and must leave it where it was scrolled to.
     if (!back && followed.current === s.cursor) return;
     followed.current = s.cursor;
-    const top = box.head + Math.floor(i / cols) * pitch;
+    const top = origin + Math.floor(i / cols) * pitch;
     const view = el.clientHeight - box.head;
     const above = el.scrollTop + box.head - top;
     const below = top + pitch + pad * 2 - (el.scrollTop + el.clientHeight);
@@ -848,6 +865,10 @@ export function Library() {
     if (!back && Math.max(above, below) <= pitch) el.scrollTop = above > 0 ? top - box.head : top + pitch + pad * 2 - el.clientHeight;
     else el.scrollTop = top + pad + size / 2 - box.head - view / 2;
   }, [s.cursor, s.viewing, indexOf]);
+  // A folder of the tree opens at its top, where the folders inside it are.
+  useEffect(() => {
+    if (s.tree && scroller.current) scroller.current.scrollTop = 0;
+  }, [s.tree, s.subfolder]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -881,6 +902,10 @@ export function Library() {
       if (mod && keyOf(e) === "A") {
         e.preventDefault();
         return selectAll();
+      }
+      if (mod && !e.shiftKey && !e.altKey && e.key === "ArrowUp" && st.tree && st.subfolder) {
+        e.preventDefault();
+        return st.setSubfolder(parentDir(st.subfolder));
       }
       if (e.key === "Escape" && (st.selection.length > 0 || selecting)) {
         e.preventDefault();
@@ -1025,6 +1050,13 @@ export function Library() {
   const toggleTagFilter = (id: string) => act.setTagFilter(s.tagFilter.includes(id) ? s.tagFilter.filter((x) => x !== id) : [...s.tagFilter, id]);
   const tagLine = (item: Item) => (s.tags.length ? tagsOn(s.tags, s.tagged, item).map((tag) => `${tag.color}\t${tag.name}`).join("\n") : "");
   const here = s.folder ? folderName(s.folder) : "";
+  const folderNodes = useMemo(() => (s.tree ? folderTree(s.items, here) : null), [s.tree, s.items, here]);
+  /** The folder of the tree on screen, and the folders inside it; none when there are no folders inside the opened one,
+   * which then looks as it always did. */
+  const shownFolder = folderNodes?.root.children.length ? folderNodes.byDir.get(s.subfolder ?? "") ?? folderNodes.root : null;
+  const innerFolders = shownFolder?.children ?? [];
+  const hasLead = !!shownFolder && innerFolders.length > 0 && !s.loading;
+  const openFolder = (dir: string) => act.setSubfolder(dir);
   const readingNote = s.reading ? t.readingPhotos(s.reading.done, s.reading.total) : t.readingFolder;
   const folderItems: MenuItem[] = [
     { label: `${t.allFolders} · ${s.items.length}`, checked: s.subfolder == null, onSelect: () => act.setSubfolder(null) },
@@ -1118,7 +1150,7 @@ export function Library() {
         ? ["divider" as const, { label: t.orderReset, onSelect: act.clearOrder }]
         : []),
     "divider",
-    ...(mobile ? [] : [{ label: t.subfolders, checked: s.subfolders, onSelect: () => (act.setSettings({ subfolders: !s.subfolders }), void act.reload()) } as MenuItem]),
+    ...(mobile ? [] : [{ label: t.folderTreeMenu, checked: s.folderView === "tree", onSelect: () => act.setFolderView(s.folderView === "tree" ? "flat" : "tree") } as MenuItem]),
     ...(s.stacks.length ? [{ label: t.stackPhotos, checked: s.stacking, onSelect: () => act.setSettings({ stacks: !s.stacking }) } as MenuItem] : []),
     { label: t.fileNames, checked: s.fileNames, onSelect: () => act.setSettings({ fileNames: !s.fileNames }) },
   ];
@@ -1201,7 +1233,7 @@ export function Library() {
     s.starFilter.length > 0 ||
     s.hdrOnly ||
     exifFiltering ||
-    s.subfolder != null ||
+    (!s.tree && s.subfolder != null) ||
     s.tagFilter.length > 0 ||
     s.query.trim().length > 0;
   const customSort = s.sortBy !== "name" || s.sortDesc;
@@ -1315,14 +1347,14 @@ export function Library() {
     }
     if (s.cameraFilter) chips.push({ key: "cam", label: s.cameraFilter, clear: () => act.setCameraFilter(null) });
     if (s.lensFilter) chips.push({ key: "lens", label: s.lensFilter, clear: () => act.setLensFilter(null) });
-    if (s.subfolder != null) chips.push({ key: "sub", label: s.subfolder || here, clear: () => act.setSubfolder(null) });
+    if (!s.tree && s.subfolder != null) chips.push({ key: "sub", label: s.subfolder || here, clear: () => act.setSubfolder(null) });
     for (const tid of s.tagFilter) {
       const tag = s.tags.find((x) => x.id === tid);
       if (tag) chips.push({ key: `tag-${tid}`, label: tag.name, dot: tag.color, clear: () => toggleTagFilter(tid) });
     }
     if (s.query.trim()) chips.push({ key: "q", label: `“${s.query.trim()}”`, clear: () => act.setQuery("") });
     return chips;
-  }, [s.filter, s.starFilter, s.hdrOnly, s.typeFilter, s.focalFilter, s.cameraFilter, s.lensFilter, s.subfolder, s.tagFilter, s.tags, s.query, here, t]);
+  }, [s.filter, s.starFilter, s.hdrOnly, s.typeFilter, s.focalFilter, s.cameraFilter, s.lensFilter, s.subfolder, s.tree, s.tagFilter, s.tags, s.query, here, t]);
 
   return (
     <div className={`library ${showSidebar ? "with-sidebar" : ""} ${showInspector ? "with-inspector" : ""}`}>
@@ -1332,7 +1364,7 @@ export function Library() {
             <IconButton icon="back" size={17} label={t.back} onClick={act.closeFolder} />
             <div className="sb-folder-title" data-tauri-drag-region>
               <strong data-tauri-drag-region {...(s.folder ? tipProps(s.folder) : {})}>{here}</strong>
-              <span data-tauri-drag-region>{s.loading ? readingNote : t.photos(counts.total)}</span>
+              <span data-tauri-drag-region>{s.loading ? readingNote : t.photos(s.tree ? s.items.length : counts.total)}</span>
             </div>
             <IconButton icon="folder" size={16} label={t.openFolder} onClick={switchFolder} />
           </div>
@@ -1410,7 +1442,19 @@ export function Library() {
               )}
             </section>
 
-            {s.deep && folders.length > 1 && (
+            {folderNodes && folderNodes.root.children.length > 0 && (
+              <section className={`sb-section ${folded.folders ? "folded" : ""}`}>
+                <header>
+                  <button className="sb-fold" onClick={() => toggleSection("folders")} aria-expanded={!folded.folders}>
+                    <Icon name={folded.folders ? "chevronRight" : "chevronDown"} size={11} />
+                    <span>{t.sidebarFolders}</span>
+                  </button>
+                </header>
+                {!folded.folders && <FolderTree key={s.folder ?? ""} root={folderNodes.root} current={s.subfolder ?? ""} onOpen={openFolder} />}
+              </section>
+            )}
+
+            {!s.tree && s.deep && folders.length > 1 && (
               <section className={`sb-section ${folded.folders ? "folded" : ""}`}>
                 <header>
                   <button className="sb-fold" onClick={() => toggleSection("folders")} aria-expanded={!folded.folders}>
@@ -1634,7 +1678,9 @@ export function Library() {
               {!showSidebar && <IconButton icon="back" label={t.back} onClick={act.closeFolder} />}
               <div className="toolbar-title" data-tauri-drag-region>
                 <strong data-tauri-drag-region>
-                  {showSidebar
+                  {shownFolder ? (
+                    <FolderCrumbs current={shownFolder.dir} rootName={here} onOpen={openFolder} />
+                  ) : showSidebar
                     ? s.subfolder
                       ? s.subfolder
                       : s.filter === "picked"
@@ -1649,12 +1695,11 @@ export function Library() {
                 <span data-tauri-drag-region>
                   {s.loading
                     ? readingNote
-                    : `${!showSidebar && s.subfolder ? `${s.subfolder} · ` : ""}${t.photos(photoCount)}${anyFilter && photoCount !== s.items.length ? ` / ${s.items.length}` : ""}`}
+                    : shownFolder
+                      ? `${t.photos(photoCount)}${anyFilter && photoCount !== shownFolder.own ? ` / ${shownFolder.own}` : ""}${innerFolders.length ? ` · ${t.folderCount(innerFolders.length)}` : ""}`
+                      : `${!showSidebar && s.subfolder ? `${s.subfolder} · ` : ""}${t.photos(photoCount)}${anyFilter && photoCount !== s.items.length ? ` / ${s.items.length}` : ""}`}
                 </span>
               </div>
-              {!showSidebar && s.deep && folders.length > 1 && (
-                <Menu label={t.subfolderPick} align="left" items={folderItems} button={<Icon name="tree" />} className={s.subfolder != null ? "on" : ""} />
-              )}
             </div>
 
             {!showSidebar ? (
@@ -1704,6 +1749,19 @@ export function Library() {
             )}
 
             <div className="toolbar-side end" data-tauri-drag-region>
+              {!showSidebar && folderNodes && folderNodes.root.children.length > 0 && (
+                <Menu
+                  label={t.sidebarFolders}
+                  align="left"
+                  items={folderMenu(folderNodes.root, s.subfolder ?? "", openFolder, t.folderThis)}
+                  search={{ placeholder: t.folderFind, find: (q) => findFolders(folderNodes.byDir, q, s.subfolder ?? "", openFolder) }}
+                  button={<Icon name="tree" />}
+                  className={s.subfolder ? "on" : ""}
+                />
+              )}
+              {!s.tree && !showSidebar && s.deep && folders.length > 1 && (
+                <Menu label={t.subfolderPick} align="left" items={folderItems} button={<Icon name="tree" />} className={s.subfolder != null ? "on" : ""} />
+              )}
               {!mobile && (
                 <input
                   className="slider size-slider"
@@ -1802,10 +1860,35 @@ export function Library() {
         </header>
 
         <div className="grid-scroller" ref={scroller} onScroll={(e) => onScroll(e.currentTarget.scrollTop)} onPointerDown={mobile ? undefined : onPointerDown}>
+          {hasLead && (
+            <div className="folder-lead" ref={leadRef} style={{ marginTop: box.head, padding: `${pad}px ${pad}px 0` }}>
+              <h5>
+                {t.sidebarFolders}
+                <i>{innerFolders.length}</i>
+              </h5>
+              <FolderCards folders={innerFolders} onOpen={openFolder} />
+              {shownFolder.own > 0 && (
+                <h5>
+                  {t.folderPhotos}
+                  <i>{anyFilter && photoCount !== shownFolder.own ? `${photoCount} / ${shownFolder.own}` : shownFolder.own}</i>
+                </h5>
+              )}
+              {shownFolder.own > 0 && items.length === 0 && (
+                <p className="folder-lead-note">
+                  {t.emptyFilter}
+                  {anyFilter && (
+                    <button className="button" onClick={act.clearFilters}>
+                      {t.resetFilters}
+                    </button>
+                  )}
+                </p>
+              )}
+            </div>
+          )}
           <div
             className={`grid ${bar ? "selecting" : ""} ${s.gridAspect === "square" ? "mode-square" : "mode-fit"}`}
             ref={gridRef}
-            style={{ height: rows * pitch - GAP + pad * 2 + (!bar ? 0 : box.width <= NARROW ? BAR_ROOM_NARROW : BAR_ROOM), marginTop: box.head }}
+            style={{ height: rows * pitch - GAP + pad * 2 + (!bar ? 0 : box.width <= NARROW ? BAR_ROOM_NARROW : BAR_ROOM), marginTop: hasLead ? 0 : box.head }}
           >
             {shown.map((entry, k) => {
               const i = first * cols + k;
@@ -1858,7 +1941,7 @@ export function Library() {
               <p>{readingNote}</p>
             </div>
           )}
-          {!s.loading && items.length === 0 && (
+          {!s.loading && items.length === 0 && !innerFolders.length && (
             <div className="empty">
               <Icon name="folder" size={44} />
               <p>{s.items.length ? t.emptyFilter : t.emptyFolder}</p>

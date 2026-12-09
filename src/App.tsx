@@ -60,7 +60,6 @@ function Toast() {
     photoGone: t.photoGone,
     deleted: (([n, forGood]) => (forGood === "1" ? t.deletedForGood(Number(n) || 0) : t.deleted(Number(n) || 0, bin)))((detail ?? "").split(",")),
     deleteFailed: (([n, why]) => `${t.deleteFailed(Number(n) || 0)}${why ? ` · ${why}` : ""}`)((detail ?? "").split(/,(.*)/s)),
-    subfoldersShown: t.subfoldersShown(Number(detail) || 0),
     notImage: t.notImage(detail ?? ""),
     notFound: t.notFound(detail ?? ""),
     photosLibrary: t.photosLibraryNotice,
