@@ -26,7 +26,7 @@ pub const READERS: usize = 32;
 pub const BG_READERS: usize = 6;
 
 /// Bump when what is kept changes, so what was kept earlier is read again.
-const KIND: &str = "briefs4";
+const KIND: &str = "briefs5";
 const MAGIC: &[u8; 8] = b"SFTB\x04\x00\x00\x00";
 
 /// Size and modification time (nanoseconds) of a file.
@@ -219,6 +219,7 @@ fn encode_record(name: &str, e: &Entry, out: &mut Vec<u8>) {
         Some(false) => 1,
         Some(true) => 2,
     });
+    put_opt_u32(&mut rec, e.series.number);
     // rating::Places
     let (jpeg, xmp, sony) = e.places.raw();
     rec.push(u8::from(jpeg));
@@ -350,7 +351,8 @@ fn decode_record(buf: &[u8]) -> Option<(String, Entry)> {
         2 => Some(true),
         _ => return None,
     };
-    let series = stack::Hint { camera: series_camera, time_ms, series: series_id, seq, pixel_shift, bracket, merged, continuous };
+    let number = r.opt_u32()?;
+    let series = stack::Hint { camera: series_camera, time_ms, series: series_id, seq, pixel_shift, bracket, merged, continuous, number };
     let jpeg = r.u8()? != 0;
     let xmp = match r.u8()? {
         0 => None,
