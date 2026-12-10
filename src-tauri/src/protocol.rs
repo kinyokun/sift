@@ -133,7 +133,7 @@ fn original_v(state: &AppState, path: &Path, url_v: Option<u64>) -> sift_core::R
 }
 
 /// Part of the cache key of rendered looks; bump when look rendering changes.
-const LOOK_RENDER_VERSION: u32 = 14;
+const LOOK_RENDER_VERSION: u32 = 15;
 
 /// Develops a NEF with Nikon's own renderer: As Shot when `look` is `None`,
 /// Standard for "no look" and `.cube` looks, or the Picture Control itself for
@@ -141,7 +141,9 @@ const LOOK_RENDER_VERSION: u32 = 14;
 /// curve of `tone`. A custom tone curve (the NP3's, the tone's) is developed
 /// by the SDK too, from a copy of the file with the look recorded in it; only
 /// where the file cannot take it is the curve applied afterwards by us.
-fn nikon_pixels(state: &AppState, engine: &sift_core::nikon::Engine, path: &Path, look: Option<&str>, tone: &Tone, edge: u32) -> Result<image::RgbImage, String> {
+/// `None` when the photo's camera did not have the look's Picture Control
+/// (Flexible Color on an older body): the look is then approximated.
+fn nikon_pixels(state: &AppState, engine: &sift_core::nikon::Engine, path: &Path, look: Option<&str>, tone: &Tone, edge: u32) -> Result<Option<image::RgbImage>, String> {
     use sift_core::nikon::{Base, Recipe};
     let look_id = look.filter(|l| !l.is_empty());
     let look_obj = match look_id {
@@ -172,7 +174,10 @@ fn nikon_pixels(state: &AppState, engine: &sift_core::nikon::Engine, path: &Path
             None => recipe.curve = Some(curve.clone()),
         }
     }
-    let sift_core::nikon::Rendered { image: mut img, recorded } = engine.render(path, &recipe, edge).map_err(|e| e.to_string())?;
+    let sift_core::nikon::Rendered { image: mut img, recorded } = match engine.render(path, &recipe, edge) {
+        Err(sift_core::Error::Unsupported(_)) => return Ok(None),
+        rendered => rendered.map_err(|e| e.to_string())?,
+    };
     match look_obj.as_deref() {
         Some(sift_core::look::Look { np3: Some(_), .. }) if recorded => {}
         Some(sift_core::look::Look { np3: Some(np3), .. }) => np3.apply_curve(&mut img),
@@ -184,7 +189,7 @@ fn nikon_pixels(state: &AppState, engine: &sift_core::nikon::Engine, path: &Path
             curve.apply(&mut img);
         }
     }
-    Ok(img)
+    Ok(Some(img))
 }
 
 /// Marks a photo that should be shown without any look.
@@ -198,7 +203,9 @@ pub const NO_LOOK: &str = "original";
 pub fn look_pixels_ev(state: &AppState, path: &Path, look: Option<&str>, tone: &Tone, edge: u32) -> Result<image::RgbImage, String> {
     let look_id = look.filter(|l| !l.is_empty());
     if let Some(engine) = state.nikon_for(path) {
-        return nikon_pixels(state, &engine, path, look_id, tone, edge);
+        if let Some(img) = nikon_pixels(state, &engine, path, look_id, tone, edge)? {
+            return Ok(img);
+        }
     }
     if look_id.is_none() && !tone.is_plain() && formats::is_raw(path) {
         // Formats the bundled decoder cannot read get the tone on their preview instead.
@@ -239,7 +246,9 @@ pub fn shown_pixels_ev(state: &AppState, path: &Path, look: Option<&str>, tone: 
 /// without the in-camera look, so looks are not stacked on top of each other.
 pub fn look_pixels(state: &AppState, path: &Path, look: &str, edge: u32) -> Result<image::RgbImage, String> {
     if let Some(engine) = state.nikon_for(path) {
-        return nikon_pixels(state, &engine, path, Some(look), &Tone::default(), edge);
+        if let Some(img) = nikon_pixels(state, &engine, path, Some(look), &Tone::default(), edge)? {
+            return Ok(img);
+        }
     }
     let base = if let Some(hit) = state.look_base_get(path, edge) {
         hit
