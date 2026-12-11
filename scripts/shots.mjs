@@ -1027,6 +1027,82 @@ for (const [name, size] of [["level", desktop], ["level-phone", phone]]) {
   });
 }
 
+// Dragging a crop on a straightened photo: a corner dragged out grows the crop up to the
+// picture's edge and keeps it there however far the pointer goes, the crop slides along a
+// slanted edge, and every drag keeps up with the pointer. Results printed.
+await session("crop-drag", desktop, async (page, shot) => {
+  await openLibrary(page);
+  await page.locator(".cell").first().dblclick();
+  await page.locator(".tier.full.ready, .tier.whole").first().waitFor({ timeout: 20000 });
+  const frame = async () => {
+    const svg = await page.locator(".overlay").first().boundingBox();
+    const f = page.locator(".overlay .crop-frame");
+    const [x, y, w, h] = await Promise.all(["x", "y", "width", "height"].map(async (a) => Number(await f.getAttribute(a))));
+    return { x: svg.x + x, y: svg.y + y, w, h };
+  };
+  const fmt = (f) => `${f.x.toFixed(1)},${f.y.toFixed(1)} ${f.w.toFixed(1)}x${f.h.toFixed(1)}`;
+  // Drags from one point to another in steps, noting the frame after each and how long the moves took.
+  const drag = async (x0, y0, x1, y1, steps = 40) => {
+    await page.mouse.move(x0, y0);
+    await page.mouse.down();
+    const seen = [];
+    const t0 = Date.now();
+    for (let i = 1; i <= steps; i++) {
+      await page.mouse.move(x0 + ((x1 - x0) * i) / steps, y0 + ((y1 - y0) * i) / steps);
+      seen.push(await frame());
+    }
+    const ms = Date.now() - t0;
+    await page.mouse.up();
+    // Where it was left: drawn frames trail the pointer by up to a frame while the drag lasts.
+    seen.push(await frame());
+    return { seen, ms };
+  };
+  const start = async (ratio, angle) => {
+    if (await page.locator(".crop-bar").count()) await page.keyboard.press("Escape");
+    await page.locator('.dock [aria-label="裁剪预览"]').click();
+    await page.getByRole("menuitem", { name: ratio }).click();
+    const field = page.locator(".crop-bar .num-field input");
+    await field.click();
+    await field.fill(String(angle));
+    await field.press("Enter");
+    await page.waitForTimeout(200);
+  };
+  for (const [ratio, angle] of [["自由", 8], ["原始比例", 8], ["1:1", -12]]) {
+    await start(ratio, angle);
+    const first = await frame();
+    // Shrink from the bottom right corner, then drag it back out far past the picture.
+    const se = await drag(first.x + first.w, first.y + first.h, first.x + first.w - first.w * 0.4, first.y + first.h - first.h * 0.4, 10);
+    const small = se.seen.at(-1);
+    const grow = await drag(small.x + small.w, small.y + small.h, small.x + small.w + 600, small.y + small.h + 500);
+    const widths = grow.seen.map((f) => f.w);
+    const peak = Math.max(...widths);
+    const end = widths.at(-1);
+    const shrankBack = widths.some((w, i) => i > 0 && w < widths[i - 1] - 0.5);
+    console.log(`[crop-drag] ${ratio} ${angle}°: start ${fmt(first)}, shrunk ${fmt(small)}, grown to ${fmt(grow.seen.at(-1))} (peak width ${peak.toFixed(1)}, end ${end.toFixed(1)}, ever shrank while dragging out: ${shrankBack})`);
+    // Shrink, push the crop up against the edge, then pull its top right corner out sideways (and a
+    // little up). The top, as the crop bar covers the bottom of the photo.
+    const third = await frame();
+    await drag(third.x + third.w, third.y + third.h, third.x + third.w * 0.6, third.y + third.h * 0.6, 10);
+    const high = await frame();
+    await drag(high.x + high.w / 2, high.y + high.h / 2, high.x + high.w / 2, high.y + high.h / 2 - 800, 20);
+    const resting = await frame();
+    const sideways = await drag(resting.x + resting.w, resting.y, resting.x + resting.w + 300, resting.y - 40, 30);
+    const after = sideways.seen.at(-1);
+    console.log(`[crop-drag] ${ratio} against the top edge ${fmt(resting)}, corner pulled right: ${fmt(after)} (grew ${(after.w - resting.w).toFixed(1)} px, bottom left corner kept: ${Math.abs(after.x - resting.x) < 0.5 && Math.abs(after.y + after.h - resting.y - resting.h) < 0.5})`);
+    // Shrink again, then move the crop each way and toward a corner far past the picture.
+    const again = await frame();
+    await drag(again.x + again.w, again.y + again.h, again.x + again.w * 0.6, again.y + again.h * 0.6, 10);
+    for (const [label, dx, dy] of [["left", -150, 0], ["right", 300, 0], ["up", 0, -150], ["down", 0, 300], ["far top-left", -900, -700], ["far bottom-right", 1400, 1000]]) {
+      const before = await frame();
+      const cx = before.x + before.w / 2;
+      const cy = before.y + before.h / 2;
+      const moved = await drag(cx, cy, cx + dx, cy + dy, 30);
+      const after = moved.seen.at(-1);
+      console.log(`[crop-drag] ${ratio} move ${label}: ${(after.x - before.x).toFixed(1)},${(after.y - before.y).toFixed(1)} (size kept: ${Math.abs(after.w - before.w) < 0.5 && Math.abs(after.h - before.h) < 0.5}), ${(moved.ms / 30).toFixed(1)} ms a move`);
+    }
+    await shot(`${ratio === "自由" ? "free" : ratio === "原始比例" ? "original" : "square"}`);
+  }
+});
 // Settings saved with the old defaults move to the new ones, and what the user chose stays: here
 // pick on K, and the look wall on G, which the guides get by default now (so they are left without a key).
 // The digit 0 clears a rating and nothing else; the letter O (version 2's "original") is unassigned.

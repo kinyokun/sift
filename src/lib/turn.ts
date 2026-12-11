@@ -97,15 +97,126 @@ export function fitCrop<T extends Rect>(c: T, angle: number, size: Size): T {
   return own >= middle * 0.6 ? around(cx, cy, own) : around(0.5, 0.5, middle);
 }
 
-/** As far from `from` towards `to` as a crop still fits: a drag stops at the picture's edge. */
-export function towards<T extends Rect>(from: T, to: T, angle: number, size: Size): T {
-  if (cropFits(to, angle, size)) return to;
-  const at = (k: number): T => ({ ...to, x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k, w: from.w + (to.w - from.w) * k, h: from.h + (to.h - from.h) * k });
-  let [lo, hi] = [0, 1];
-  for (let i = 0; i < 20; i++) {
-    const mid = (lo + hi) / 2;
-    if (cropFits(at(mid), angle, size)) lo = mid;
-    else hi = mid;
+/** A half-plane `ax * x + ay * y <= b` on a normalised point. */
+type Edge = { ax: number; ay: number; b: number };
+
+/** Where a normalised point may lie on a picture of `size` straightened by `angle`: inside
+ * the frame and inside the turned picture, as half-planes (`spin` back is affine in the point). */
+function bounds(angle: number, size: Size): Edge[] {
+  const edges: Edge[] = [
+    { ax: -1, ay: 0, b: 0 },
+    { ax: 1, ay: 0, b: 1 },
+    { ax: 0, ay: -1, b: 0 },
+    { ax: 0, ay: 1, b: 1 },
+  ];
+  if (!angle) return edges;
+  const a = (-angle * Math.PI) / 180;
+  const [cos, sin, k] = [Math.cos(a), Math.sin(a), size.h / size.w];
+  // u = ux * x + uy * y + u0 and v likewise, each to stay within 0..1.
+  const uv: [number, number, number][] = [
+    [cos, -k * sin, 0.5 - 0.5 * cos + 0.5 * k * sin],
+    [sin / k, cos, 0.5 - (0.5 * sin) / k - 0.5 * cos],
+  ];
+  for (const [ux, uy, u0] of uv) edges.push({ ax: ux, ay: uy, b: 1 - u0 }, { ax: -ux, ay: -uy, b: u0 });
+  return edges;
+}
+
+/** The edges for a corner of the crop at `(mx * x + cx, my * y + cy)` of a point `(x, y)` being solved for;
+ * null when the corner cannot be on the picture whatever the point. */
+function cornerEdges(edges: Edge[], mx: number, my: number, cx: number, cy: number): Edge[] | null {
+  const out: Edge[] = [];
+  for (const e of edges) {
+    const [ax, ay, b] = [e.ax * mx, e.ay * my, e.b - e.ax * cx - e.ay * cy];
+    if (Math.abs(ax) < 1e-12 && Math.abs(ay) < 1e-12) {
+      if (b < -1e-9) return null;
+    } else out.push({ ax, ay, b });
   }
-  return at(lo);
+  return out;
+}
+
+/** The point inside every edge nearest to `(x, y)` on screen (normalised points are scaled by
+ * `size`), or null when there is none. The region is convex, so the answer is the point itself,
+ * its foot on one edge, or where two edges meet. */
+function nearest(x: number, y: number, edges: Edge[], size: Size): [number, number] | null {
+  // In screen pixels, each edge scaled to unit length so a distance from it is in pixels.
+  const lines = edges.map((e) => {
+    const [ax, ay] = [e.ax / size.w, e.ay / size.h];
+    const n = Math.hypot(ax, ay);
+    return { ax: ax / n, ay: ay / n, b: e.b / n };
+  });
+  const inside = (px: number, py: number) => lines.every((l) => l.ax * px + l.ay * py <= l.b + 1e-7);
+  const [tx, ty] = [x * size.w, y * size.h];
+  if (inside(tx, ty)) return [x, y];
+  let best: [number, number] | null = null;
+  let bestD = Infinity;
+  const consider = (px: number, py: number) => {
+    const d = (px - tx) ** 2 + (py - ty) ** 2;
+    if (d < bestD && inside(px, py)) [best, bestD] = [[px / size.w, py / size.h], d];
+  };
+  for (const l of lines) {
+    const over = l.ax * tx + l.ay * ty - l.b;
+    if (over > 0) consider(tx - over * l.ax, ty - over * l.ay);
+  }
+  for (let i = 0; i < lines.length; i++)
+    for (let j = i + 1; j < lines.length; j++) {
+      const [p, q] = [lines[i], lines[j]];
+      const det = p.ax * q.ay - p.ay * q.ax;
+      if (Math.abs(det) < 1e-9) continue;
+      consider((p.b * q.ay - p.ay * q.b) / det, (p.ax * q.b - p.b * q.ax) / det);
+    }
+  return best;
+}
+
+/** The crop `c` with its top left corner as near to `(x, y)` as it can be while it fits a picture
+ * straightened by `angle`: it slides along an edge it runs into, slanted or not. */
+export function moveCrop<T extends Rect>(c: T, x: number, y: number, angle: number, size: Size): T {
+  const all = bounds(angle, size);
+  const edges: Edge[] = [];
+  for (const [ox, oy] of [[0, 0], [c.w, 0], [0, c.h], [c.w, c.h]]) edges.push(...(cornerEdges(all, 1, 1, ox, oy) ?? []));
+  const p = nearest(x, y, edges, size);
+  return p ? { ...c, x: p[0], y: p[1] } : c;
+}
+
+/** The crop drawn from the corner `anchor`, which stays put, towards `to` in the direction
+ * `dir` (each -1 or 1), as near to `to` as it can reach while it fits a picture straightened by
+ * `angle`. With `ratio` (width over height in normalised units) it keeps that shape. Sides stay
+ * at least `min`. Null when not even the smallest crop fits there. */
+export function resizeCrop<T extends Rect>(c: T, anchor: [number, number], to: [number, number], dir: [number, number], ratio: number | null, min: number, angle: number, size: Size): T | null {
+  const all = bounds(angle, size);
+  const [ax, ay] = anchor;
+  const [dx, dy] = dir;
+  const rect = (qx: number, qy: number): T => ({ ...c, x: Math.min(ax, qx), y: Math.min(ay, qy), w: Math.abs(qx - ax), h: Math.abs(qy - ay) });
+  if (ratio) {
+    // The far corner runs along the diagonal: anchor + s * (dx * ratio, dy).
+    const [ex, ey] = [dx * ratio, dy];
+    let [lo, hi] = [Math.max(min, min / ratio), Infinity];
+    const floor = lo;
+    for (const [mx, my] of [[1, 1], [0, 1], [1, 0]]) {
+      for (const e of all) {
+        const coef = e.ax * ex * mx + e.ay * ey * my;
+        const rhs = e.b - e.ax * ax - e.ay * ay;
+        if (coef > 1e-12) hi = Math.min(hi, rhs / coef);
+        else if (coef < -1e-12) lo = Math.max(lo, rhs / coef);
+        else if (rhs < -1e-9) return null;
+      }
+    }
+    if (hi < lo || hi < floor) return null;
+    // The pointer's foot on the diagonal, on screen.
+    const [wx, wy] = [ex * size.w, ey * size.h];
+    const want = ((to[0] - ax) * size.w * wx + (to[1] - ay) * size.h * wy) / (wx * wx + wy * wy);
+    const s = Math.min(hi, Math.max(lo, want));
+    return rect(ax + s * ex, ay + s * ey);
+  }
+  const edges: Edge[] = [
+    // The far corner stays at least `min` from the anchor on its own side.
+    { ax: -dx, ay: 0, b: -dx * ax - min },
+    { ax: 0, ay: -dy, b: -dy * ay - min },
+  ];
+  for (const [mx, my, cx, cy] of [[1, 1, 0, 0], [0, 1, ax, 0], [1, 0, 0, ay], [0, 0, ax, ay]]) {
+    const more = cornerEdges(all, mx, my, cx, cy);
+    if (!more) return null;
+    edges.push(...more);
+  }
+  const q = nearest(to[0], to[1], edges, size);
+  return q && rect(q[0], q[1]);
 }
