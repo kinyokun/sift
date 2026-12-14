@@ -382,8 +382,65 @@ pub(crate) mod tests {
         assert_eq!(crate::pentax::look(&p), Some("Vivid"));
     }
 
+    fn om_camera_settings(entries: &[Entry]) -> Vec<u8> {
+        file("OM Digital Solutions", &[], |_| {
+            let header = b"OM SYSTEM\0\0\0II\x04\0";
+            let main_at = header.len() as u32;
+            let settings_at = main_at + 2 + 12 + 4;
+            let main = ifd(&[long(0x2020, settings_at)], main_at);
+            [header.as_slice(), &main, &ifd(entries, settings_at)].concat()
+        })
+    }
+
     #[test]
-    fn olympus_af_areas_and_point_selected_are_decoded() {
+    fn om_focus_area_takes_precedence_over_the_fixed_central_box() {
+        // Both OM-1 files in #17 carry the same AFAreas, even with very different targets.
+        for (mode, area) in [(10, [369, 227, 10, 10]), (2, [136, 31, 380, 352])] {
+            let [x, y, w, h] = area;
+            let data = om_camera_settings(&[
+                shorts(0x0301, &[mode]),
+                long(0x0304, 0x7976_7F7F),
+                shorts(0x030A, &[640, 480, x, y, w, h, 312, 231, 16, 18]),
+            ]);
+            let af = af_model(data, "OM Digital Solutions", "OM-1").unwrap();
+            assert_eq!(af.boxes.len(), 1);
+            let b = af.boxes[0];
+            assert!(close(b.x, x as f32 / 640.0) && close(b.y, y as f32 / 480.0), "{b:?}");
+            assert!(close(b.w, w as f32 / 640.0) && close(b.h, h as f32 / 480.0), "{b:?}");
+            assert_eq!(b.focused, mode != 10);
+        }
+    }
+
+    #[test]
+    fn om_focus_area_uses_its_own_frame_before_rotation() {
+        let src = Src::mem(om_camera_settings(&[shorts(0x030A, &[800, 600, 600, 60, 200, 120, 0, 0, 0, 0])]));
+        let af = read(&container::parse(&src), "OM Digital Solutions", "OM-1", 6).unwrap();
+        let b = af.boxes[0];
+        assert!(close(b.x, 0.7) && close(b.y, 0.75) && close(b.w, 0.2) && close(b.h, 0.25), "{b:?}");
+    }
+
+    #[test]
+    fn om_invalid_focus_area_keeps_the_legacy_fallbacks() {
+        for target in [
+            shorts(0x030A, &[640, 480, 0, 0, 0, 0, 312, 231, 16, 18]),
+            shorts(0x030A, &[0, 480, 0, 0, 10, 10, 0, 0, 0, 0]),
+            shorts(0x030A, &[640, 480, 631, 0, 10, 10, 0, 0, 0, 0]),
+            shorts(0x030A, &[640, 480, 1, 2, 3]),
+        ] {
+            let data = om_camera_settings(&[target.clone(), long(0x0304, 0x7979_8585)]);
+            let b = af_of(data, "OM Digital Solutions").unwrap().boxes[0];
+            assert!(close(b.x, 121.0 / 255.0) && close(b.w, 12.0 / 255.0), "{b:?}");
+            assert!(af_of(om_camera_settings(&[target]), "OM Digital Solutions").is_none());
+        }
+        let mut point = rationals(0x0305, &[(0, 0), (1, 4), (3, 4), (1, 4), (3, 4)]);
+        point.1 = 10; // SRATIONAL
+        let data = om_camera_settings(&[shorts(0x030A, &[0; 10]), point]);
+        let b = af_of(data, "OM Digital Solutions").unwrap().boxes[0];
+        assert_eq!(centre(&b), (0.25, 0.75));
+    }
+
+    #[test]
+    fn olympus_af_areas_are_decoded() {
         // Olympus CameraSettings IFD at offset 32 inside OLYMPUS\0II MakerNote.
         let cs = ifd(
             &[
