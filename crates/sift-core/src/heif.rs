@@ -23,7 +23,9 @@ pub fn decode(path: &Path, edge: u32) -> Result<RgbImage> {
     #[cfg(target_vendor = "apple")]
     let system = crate::apple::pixels(path, edge);
     #[cfg(not(target_vendor = "apple"))]
-    let system: Result<RgbImage> = Err(Error::Unsupported("HEIF pictures cannot be decoded in this build"));
+    let system: Result<RgbImage> = Err(Error::Unsupported(
+        "HEIF pictures cannot be decoded in this build",
+    ));
     #[cfg(feature = "heif")]
     if system.is_err() {
         return bundled(path, edge);
@@ -38,7 +40,9 @@ pub fn hdr(path: &Path, edge: u32) -> Result<Option<Picture>> {
     #[cfg(target_vendor = "apple")]
     let system = crate::hdr::rendered(path, edge);
     #[cfg(not(target_vendor = "apple"))]
-    let system: Result<Option<Picture>> = Err(Error::Unsupported("HEIF pictures cannot be decoded in this build"));
+    let system: Result<Option<Picture>> = Err(Error::Unsupported(
+        "HEIF pictures cannot be decoded in this build",
+    ));
     #[cfg(feature = "heif")]
     if system.is_err() {
         return bundled_hdr(path, edge);
@@ -49,7 +53,14 @@ pub fn hdr(path: &Path, edge: u32) -> Result<Option<Picture>> {
 /// Wraps a raw HEVC still frame (`hvcC` configuration + length-prefixed NAL
 /// sample bytes, e.g. from a Canon CR3 HDR PQ track) in a minimal valid HEIF
 /// container so it can be decoded like any `.heic` / `.hif` file.
-pub fn wrap_hevc_as_heif(hvcc: &[u8], sample: &[u8], width: u32, height: u32, colr: Option<&[u8]>, orientation: u8) -> Vec<u8> {
+pub fn wrap_hevc_as_heif(
+    hvcc: &[u8],
+    sample: &[u8],
+    width: u32,
+    height: u32,
+    colr: Option<&[u8]>,
+    orientation: u8,
+) -> Vec<u8> {
     fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
         let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
         out.extend_from_slice(kind);
@@ -164,7 +175,9 @@ pub fn decode_hevc_preview(
     #[cfg(target_vendor = "apple")]
     let system = crate::apple::pixels_bytes(&wrapped, edge);
     #[cfg(not(target_vendor = "apple"))]
-    let system: Result<RgbImage> = Err(Error::Unsupported("HEVC previews cannot be decoded in this build"));
+    let system: Result<RgbImage> = Err(Error::Unsupported(
+        "HEVC previews cannot be decoded in this build",
+    ));
     #[cfg(feature = "heif")]
     if system.is_err() {
         return bundled_bytes(&wrapped, edge);
@@ -188,11 +201,14 @@ pub fn hdr_hevc_preview(
     let wrapped = wrap_hevc_as_heif(hvcc, sample, width, height, colr, orientation);
     #[cfg(target_vendor = "apple")]
     let system: Result<Option<Picture>> = (|| {
-        let (base, light, lw, lh) = crate::apple::pixels_and_light_bytes(&wrapped, edge, Picture::gain_size)?;
+        let (base, light, lw, lh) =
+            crate::apple::pixels_and_light_bytes(&wrapped, edge, Picture::gain_size)?;
         Ok(Some(Picture::from_renditions(base, &light, lw, lh)))
     })();
     #[cfg(not(target_vendor = "apple"))]
-    let system: Result<Option<Picture>> = Err(Error::Unsupported("HEVC previews cannot be decoded in this build"));
+    let system: Result<Option<Picture>> = Err(Error::Unsupported(
+        "HEVC previews cannot be decoded in this build",
+    ));
     #[cfg(feature = "heif")]
     if system.is_err() {
         return bundled_hdr_bytes(&wrapped, edge);
@@ -207,29 +223,80 @@ pub fn hdr_hevc_preview(
 #[cfg(feature = "heif")]
 enum Bundled {
     Sdr(RgbImage, u32),
-    Hdr(crate::color::Space, image::ImageBuffer<image::Rgb<u16>, Vec<u16>>),
+    Hdr(
+        crate::color::Space,
+        image::ImageBuffer<image::Rgb<u16>, Vec<u16>>,
+    ),
+}
+
+#[cfg(feature = "heif")]
+fn heif_nclx(bytes: &[u8]) -> (u16, u16) {
+    use crate::container::{be, boxes_in, heif_properties};
+    fn box_body<'a>(data: &'a [u8], target: &[u8; 4]) -> Option<&'a [u8]> {
+        boxes_in(data)
+            .into_iter()
+            .find(|(k, _)| k == target)
+            .map(|(_, r)| &data[r])
+    }
+    let Some(meta) = box_body(bytes, b"meta").and_then(|b| b.get(4..)) else {
+        return (2, 2);
+    };
+    let Some(iprp) = box_body(meta, b"iprp") else {
+        return (2, 2);
+    };
+    let primary_id = box_body(meta, b"pitm")
+        .and_then(|b| {
+            let sz = if *b.first()? == 0 { 2 } else { 4 };
+            be(b, 4, sz).map(|v| v as u32)
+        })
+        .unwrap_or(1);
+    for (kind, body) in heif_properties(iprp, primary_id) {
+        if &kind == b"colr" && body.get(..4) == Some(b"nclx") && body.len() >= 8 {
+            return (
+                u16::from_be_bytes([body[4], body[5]]),
+                u16::from_be_bytes([body[6], body[7]]),
+            );
+        }
+    }
+    for (kind, r) in boxes_in(iprp) {
+        if &kind == b"ipco" {
+            let ipco = &iprp[r];
+            for (pk, pr) in boxes_in(ipco) {
+                if &pk == b"colr" {
+                    let body = &ipco[pr];
+                    if body.get(..4) == Some(b"nclx") && body.len() >= 8 {
+                        return (
+                            u16::from_be_bytes([body[4], body[5]]),
+                            u16::from_be_bytes([body[6], body[7]]),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    (2, 2)
 }
 
 #[cfg(feature = "heif")]
 fn bundled_decode_bytes(bytes: &[u8], edge: u32) -> Result<Bundled> {
     use crate::preview::{self, ResizeFilter};
-    use heic_decoder::{ColorInfo, RgbOptions};
-    let failed = |e: heic_decoder::HeifError| Error::Decode(e.to_string());
-    let picture = heic_decoder::decode(bytes).map_err(failed)?;
-    // A file that does not name its YCbCr matrix is read as BT.601, as the
-    // system's decoder on Apple platforms reads it (iPhones named none up to iOS 11).
-    let coded = picture.color_info.map(|c| if c.matrix_coefficients == 2 { ColorInfo { matrix_coefficients: 6, ..c } } else { c });
-    let options = RgbOptions { color: coded, ..RgbOptions::default() };
-    let (primaries, transfer) = coded.map_or((2, 2), |c| (c.color_primaries, c.transfer_characteristics));
-    let space = crate::color::Space::of(primaries, transfer, picture.metadata.icc_profile.as_deref());
-    let (w, h) = (picture.width as u32, picture.height as u32);
-    let long = w.max(h).max(1) as u64;
-    let scaled = |side: u32| if long > edge as u64 { ((side as u64 * edge as u64 + long / 2) / long).max(1) as u32 } else { side };
-    let (fw, fh) = (scaled(w), scaled(h));
+    let failed = |e: heifer::Error| Error::Decode(e.to_string());
+    let metadata = heifer::read_metadata(bytes).map_err(failed)?;
+    let (primaries, transfer) = heif_nclx(bytes);
+    let space = crate::color::Space::of(primaries, transfer, metadata.icc_profile.as_deref());
+    let scaled = |side: u32, long: u64| {
+        if long > edge as u64 {
+            ((side as u64 * edge as u64 + long / 2) / long).max(1) as u32
+        } else {
+            side
+        }
+    };
     if !space.is_hdr() {
-        let rgb = picture.to_rgb8_with_options(&options).map_err(failed)?;
-        drop(picture);
-        let mut img = RgbImage::from_raw(w, h, rgb.data).ok_or(Error::Malformed)?;
+        let picture = heifer::decode_rgba8(bytes, &heifer::Options::default()).map_err(failed)?;
+        let (w, h) = (picture.width, picture.height);
+        let long = w.max(h).max(1) as u64;
+        let (fw, fh) = (scaled(w, long), scaled(h, long));
+        let mut img = RgbImage::from_raw(w, h, picture.into_rgb8()).ok_or(Error::Malformed)?;
         if (fw, fh) != (w, h) {
             img = preview::resize_rgb(&img, fw, fh, ResizeFilter::Box);
         }
@@ -237,9 +304,25 @@ fn bundled_decode_bytes(bytes: &[u8], edge: u32) -> Result<Bundled> {
         return Ok(Bundled::Sdr(img, w));
     }
     // HDR keeps its depth until it is brought into the range of a screen.
-    let rgb = picture.to_rgb16_with_options(&options).map_err(failed)?;
+    let picture = heifer::decode(bytes).map_err(failed)?;
+    let (w, h, depth) = (picture.width, picture.height, picture.bit_depth);
+    let long = w.max(h).max(1) as u64;
+    let (fw, fh) = (scaled(w, long), scaled(h, long));
+    let max = (1u32 << depth.clamp(1, 16)) - 1;
+    let mut rgb = Vec::with_capacity(picture.data.len() / 4 * 3);
+    for p in picture.data.as_chunks::<4>().0 {
+        for &v in &p[..3] {
+            let s = if depth == 16 {
+                v
+            } else {
+                ((u32::from(v.min(max as u16)) * 65535 + max / 2) / max) as u16
+            };
+            rgb.push(s);
+        }
+    }
     drop(picture);
-    let mut deep = image::ImageBuffer::<image::Rgb<u16>, Vec<u16>>::from_raw(w, h, rgb.data).ok_or(Error::Malformed)?;
+    let mut deep = image::ImageBuffer::<image::Rgb<u16>, Vec<u16>>::from_raw(w, h, rgb)
+        .ok_or(Error::Malformed)?;
     if (fw, fh) != (w, h) {
         deep = preview::resize_rgb16(&deep, fw, fh, ResizeFilter::Box);
     }
@@ -250,7 +333,10 @@ fn bundled_decode_bytes(bytes: &[u8], edge: u32) -> Result<Bundled> {
 pub fn bundled_bytes(bytes: &[u8], edge: u32) -> Result<RgbImage> {
     match bundled_decode_bytes(bytes, edge)? {
         Bundled::Sdr(img, _) => Ok(img),
-        Bundled::Hdr(space, deep) => RgbImage::from_raw(deep.width(), deep.height(), space.tone_map(deep.as_raw())).ok_or(Error::Malformed),
+        Bundled::Hdr(space, deep) => {
+            RgbImage::from_raw(deep.width(), deep.height(), space.tone_map(deep.as_raw()))
+                .ok_or(Error::Malformed)
+        }
     }
 }
 
@@ -264,18 +350,26 @@ pub fn bundled(path: &Path, edge: u32) -> Result<RgbImage> {
 #[cfg(feature = "heif")]
 fn heif_refs(iref: &[u8]) -> Vec<([u8; 4], u32, Vec<u32>)> {
     use crate::container::{be, boxes_in};
-    let Some(&version) = iref.first() else { return Vec::new() };
+    let Some(&version) = iref.first() else {
+        return Vec::new();
+    };
     let id_size = if version == 0 { 2 } else { 4 };
     let body = iref.get(4..).unwrap_or_default();
     let mut out = Vec::new();
     for (kind, r) in boxes_in(body) {
         let d = &body[r];
-        let Some(from) = be(d, 0, id_size).map(|v| v as u32) else { continue };
-        let Some(count) = be(d, id_size, 2).map(|v| v as usize) else { continue };
+        let Some(from) = be(d, 0, id_size).map(|v| v as u32) else {
+            continue;
+        };
+        let Some(count) = be(d, id_size, 2).map(|v| v as usize) else {
+            continue;
+        };
         let mut to = Vec::with_capacity(count.min(64));
         let mut at = id_size + 2;
         for _ in 0..count.min(64) {
-            let Some(id) = be(d, at, id_size).map(|v| v as u32) else { break };
+            let Some(id) = be(d, at, id_size).map(|v| v as u32) else {
+                break;
+            };
             to.push(id);
             at += id_size;
         }
@@ -298,7 +392,10 @@ fn apple_xmp_headroom(xmp: &str) -> Option<f32> {
             }
         }
     }
-    for (open, close) in [("<HDRGainMapHeadroom>", "</HDRGainMapHeadroom>"), ("<apdi:HDRGainMapHeadroom>", "</apdi:HDRGainMapHeadroom>")] {
+    for (open, close) in [
+        ("<HDRGainMapHeadroom>", "</HDRGainMapHeadroom>"),
+        ("<apdi:HDRGainMapHeadroom>", "</apdi:HDRGainMapHeadroom>"),
+    ] {
         if let Some(pos) = xmp.find(open) {
             let rest = &xmp[pos + open.len()..];
             if let Some(end) = rest.find(close) {
@@ -326,7 +423,11 @@ fn apple_makernote_headroom(bytes: &[u8]) -> Option<f32> {
     let stops = match (v33, v48) {
         (Some(h33), Some(h48)) => {
             if h33 < 1.0 {
-                if h48 <= 0.01 { -20.0 * h48 + 1.8 } else { -0.101 * h48 + 1.601 }
+                if h48 <= 0.01 {
+                    -20.0 * h48 + 1.8
+                } else {
+                    -0.101 * h48 + 1.601
+                }
             } else if h48 <= 0.01 {
                 -70.0 * h48 + 3.0
             } else {
@@ -357,32 +458,50 @@ fn gain_from_headroom(headroom_linear: f32) -> crate::hdr::Gain {
 
 /// Decodes a HEIC gain map item (ISO 21496-1 `tmap` or Apple `aux:hdrgainmap`)
 /// by pointing `pitm` to the gain map item in a cloned buffer and invoking the
-/// bundled `heic-decoder`. Works on every platform without Apple ImageIO.
+/// bundled `heifer` decoder. Works on every platform without Apple ImageIO.
 #[cfg(feature = "heif")]
 fn bundled_gain_map(bytes: &[u8], base: RgbImage, full_base_width: u32) -> Result<Option<Picture>> {
-    use crate::container::{be, boxes_in, heif_items, heif_orientation, heif_places, heif_properties};
+    use crate::container::{
+        be, boxes_in, heif_items, heif_orientation, heif_places, heif_properties,
+    };
     use crate::hdr::Gain;
     use crate::preview::{self, ResizeFilter};
 
     let top = boxes_in(bytes);
-    let Some((_, meta_r)) = top.iter().find(|(k, _)| k == b"meta") else { return Ok(None) };
+    let Some((_, meta_r)) = top.iter().find(|(k, _)| k == b"meta") else {
+        return Ok(None);
+    };
     let meta_payload_start = meta_r.start + 4;
     if meta_payload_start > meta_r.end {
         return Ok(None);
     }
     let index = &bytes[meta_payload_start..meta_r.end];
     let parts = boxes_in(index);
-    let part = |kind: &[u8; 4]| parts.iter().find(|(k, _)| k == kind).map(|(_, r)| &index[r.clone()]);
-    let Some((_, pitm_r)) = parts.iter().find(|(k, _)| k == b"pitm") else { return Ok(None) };
+    let part = |kind: &[u8; 4]| {
+        parts
+            .iter()
+            .find(|(k, _)| k == kind)
+            .map(|(_, r)| &index[r.clone()])
+    };
+    let Some((_, pitm_r)) = parts.iter().find(|(k, _)| k == b"pitm") else {
+        return Ok(None);
+    };
     let pitm = &index[pitm_r.clone()];
     let pitm_version = *pitm.first().unwrap_or(&0);
     let pitm_id_size = if pitm_version == 0 { 2 } else { 4 };
-    let Some(primary_id) = be(pitm, 4, pitm_id_size).map(|id| id as u32) else { return Ok(None) };
+    let Some(primary_id) = be(pitm, 4, pitm_id_size).map(|id| id as u32) else {
+        return Ok(None);
+    };
     let items = part(b"iinf").map(heif_items).unwrap_or_default();
     let places = part(b"iloc").and_then(heif_places).unwrap_or_default();
-    let Some(iprp) = part(b"iprp") else { return Ok(None) };
+    let Some(iprp) = part(b"iprp") else {
+        return Ok(None);
+    };
     let refs = part(b"iref").map(heif_refs).unwrap_or_default();
-    let idat_offset = parts.iter().find(|(k, _)| k == b"idat").map(|(_, r)| (meta_payload_start + r.start) as u64);
+    let idat_offset = parts
+        .iter()
+        .find(|(k, _)| k == b"idat")
+        .map(|(_, r)| (meta_payload_start + r.start) as u64);
 
     let item_bytes = |id: u32| -> Option<&[u8]> {
         let (_, method, off, len) = *places.iter().find(|(i, ..)| *i == id)?;
@@ -391,7 +510,11 @@ fn bundled_gain_map(bytes: &[u8], base: RgbImage, full_base_width: u32) -> Resul
             1 => (idat_offset? + off) as usize,
             _ => return None,
         };
-        let end = if len == 0 && method == 0 { bytes.len() } else { pos.checked_add(len as usize)? };
+        let end = if len == 0 && method == 0 {
+            bytes.len()
+        } else {
+            pos.checked_add(len as usize)?
+        };
         bytes.get(pos..end)
     };
 
@@ -401,8 +524,13 @@ fn bundled_gain_map(bytes: &[u8], base: RgbImage, full_base_width: u32) -> Resul
         if kind != b"tmap" {
             continue;
         }
-        let Some(gain_meta) = item_bytes(*tmap_id).and_then(Gain::from_iso) else { continue };
-        if let Some((_, _, to)) = refs.iter().find(|(k, from, to)| k == b"dimg" && *from == *tmap_id && to.len() >= 2) {
+        let Some(gain_meta) = item_bytes(*tmap_id).and_then(Gain::from_iso) else {
+            continue;
+        };
+        if let Some((_, _, to)) = refs
+            .iter()
+            .find(|(k, from, to)| k == b"dimg" && *from == *tmap_id && to.len() >= 2)
+        {
             found = Some((to[1], gain_meta));
             break;
         }
@@ -412,7 +540,9 @@ fn bundled_gain_map(bytes: &[u8], base: RgbImage, full_base_width: u32) -> Resul
     if found.is_none() {
         for (id, _, _) in &items {
             let props = heif_properties(iprp, *id);
-            let is_gain = props.iter().any(|(k, body)| k == b"auxC" && body.windows(14).any(|w| w == b"aux:hdrgainmap"));
+            let is_gain = props
+                .iter()
+                .any(|(k, body)| k == b"auxC" && body.windows(14).any(|w| w == b"aux:hdrgainmap"));
             if !is_gain {
                 continue;
             }
@@ -422,13 +552,16 @@ fn bundled_gain_map(bytes: &[u8], base: RgbImage, full_base_width: u32) -> Resul
                 if kind != b"mime" || content != b"application/rdf+xml" {
                     continue;
                 }
-                let describes_gain = refs.iter().any(|(k, from, to)| k == b"cdsc" && *from == *xmp_id && to.contains(id));
+                let describes_gain = refs
+                    .iter()
+                    .any(|(k, from, to)| k == b"cdsc" && *from == *xmp_id && to.contains(id));
                 if !describes_gain {
                     continue;
                 }
                 if let Some(xmp_raw) = item_bytes(*xmp_id) {
                     let text = String::from_utf8_lossy(xmp_raw);
-                    meaning = Gain::from_xmp(&text).or_else(|| apple_xmp_headroom(&text).map(gain_from_headroom));
+                    meaning = Gain::from_xmp(&text)
+                        .or_else(|| apple_xmp_headroom(&text).map(gain_from_headroom));
                     if meaning.is_some() {
                         break;
                     }
@@ -442,7 +575,9 @@ fn bundled_gain_map(bytes: &[u8], base: RgbImage, full_base_width: u32) -> Resul
         }
     }
 
-    let Some((gain_id, meaning)) = found else { return Ok(None) };
+    let Some((gain_id, meaning)) = found else {
+        return Ok(None);
+    };
 
     // Patch `pitm` in a copy of the file to point at the gain map item and decode it.
     let pitm_val_abs = meta_payload_start + pitm_r.start + 4;
@@ -451,16 +586,21 @@ fn bundled_gain_map(bytes: &[u8], base: RgbImage, full_base_width: u32) -> Resul
     }
     let mut patched = bytes.to_vec();
     if pitm_id_size == 2 {
-        let Ok(id16) = u16::try_from(gain_id) else { return Ok(None) };
+        let Ok(id16) = u16::try_from(gain_id) else {
+            return Ok(None);
+        };
         patched[pitm_val_abs..pitm_val_abs + 2].copy_from_slice(&id16.to_be_bytes());
     } else {
         patched[pitm_val_abs..pitm_val_abs + 4].copy_from_slice(&gain_id.to_be_bytes());
     }
 
-    let Ok(decoded) = heic_decoder::decode(&patched) else { return Ok(None) };
-    let (gw, gh) = (decoded.width as u32, decoded.height as u32);
-    let Ok(rgb) = decoded.to_rgb8() else { return Ok(None) };
-    let Some(mut gain) = RgbImage::from_raw(gw, gh, rgb.data) else { return Ok(None) };
+    let Ok(decoded) = heifer::decode_rgba8(&patched, &heifer::Options::default()) else {
+        return Ok(None);
+    };
+    let (gw, gh) = (decoded.width, decoded.height);
+    let Some(mut gain) = RgbImage::from_raw(gw, gh, decoded.into_rgb8()) else {
+        return Ok(None);
+    };
 
     // If the gain map had no `irot`/`imir` of its own while the primary item was rotated, match the primary.
     let primary_orient = heif_orientation(&heif_properties(iprp, primary_id));
@@ -478,7 +618,11 @@ fn bundled_gain_map(bytes: &[u8], base: RgbImage, full_base_width: u32) -> Resul
             gain = preview::resize_rgb(&gain, tw, th, ResizeFilter::Bilinear);
         }
     }
-    Ok(Some(Picture { base, gain, meaning }))
+    Ok(Some(Picture {
+        base,
+        gain,
+        meaning,
+    }))
 }
 
 #[cfg(feature = "heif")]
@@ -486,10 +630,18 @@ pub fn bundled_hdr_bytes(bytes: &[u8], edge: u32) -> Result<Option<Picture>> {
     match bundled_decode_bytes(bytes, edge)? {
         Bundled::Sdr(base, full_w) => bundled_gain_map(bytes, base, full_w),
         Bundled::Hdr(space, deep) => {
-            let base = RgbImage::from_raw(deep.width(), deep.height(), space.tone_map(deep.as_raw())).ok_or(Error::Malformed)?;
+            let base =
+                RgbImage::from_raw(deep.width(), deep.height(), space.tone_map(deep.as_raw()))
+                    .ok_or(Error::Malformed)?;
             let (w, h) = Picture::gain_size(deep.width(), deep.height());
-            let small = crate::preview::resize_rgb16(&deep, w, h, crate::preview::ResizeFilter::Bilinear);
-            Ok(Some(Picture::from_renditions(base, &space.light(small.as_raw()), w, h)))
+            let small =
+                crate::preview::resize_rgb16(&deep, w, h, crate::preview::ResizeFilter::Bilinear);
+            Ok(Some(Picture::from_renditions(
+                base,
+                &space.light(small.as_raw()),
+                w,
+                h,
+            )))
         }
     }
 }
@@ -510,10 +662,21 @@ mod tests {
 
     fn quarters(img: &RgbImage) -> [[bool; 3]; 4] {
         let (w, h) = img.dimensions();
-        [(w / 4, h / 4), (3 * w / 4, h / 4), (w / 4, 3 * h / 4), (3 * w / 4, 3 * h / 4)].map(|(x, y)| img.get_pixel(x, y).0.map(|v| v > 128))
+        [
+            (w / 4, h / 4),
+            (3 * w / 4, h / 4),
+            (w / 4, 3 * h / 4),
+            (3 * w / 4, 3 * h / 4),
+        ]
+        .map(|(x, y)| img.get_pixel(x, y).0.map(|v| v > 128))
     }
 
-    const UPRIGHT: [[bool; 3]; 4] = [[false, true, false], [true, true, false], [true, false, false], [false, false, true]];
+    const UPRIGHT: [[bool; 3]; 4] = [
+        [false, true, false],
+        [true, true, false],
+        [true, false, false],
+        [false, false, true],
+    ];
 
     #[test]
     fn the_bundled_decoder_gives_upright_pixels() {
@@ -541,7 +704,13 @@ mod tests {
         let (_, meta_r) = top.iter().find(|(k, _)| k == b"meta").unwrap();
         let index = &bytes[meta_r.start + 4..meta_r.end];
         let parts = boxes_in(index);
-        let part = |kind: &[u8; 4]| parts.iter().find(|(k, _)| k == kind).map(|(_, r)| &index[r.clone()]).unwrap();
+        let part = |kind: &[u8; 4]| {
+            parts
+                .iter()
+                .find(|(k, _)| k == kind)
+                .map(|(_, r)| &index[r.clone()])
+                .unwrap()
+        };
         let pitm = part(b"pitm");
         let primary = be(pitm, 4, if pitm[0] == 0 { 2 } else { 4 }).unwrap() as u32;
         let places = heif_places(part(b"iloc")).unwrap();
@@ -636,7 +805,11 @@ mod tests {
 
         let make_meta = |s_off: u32, t_off: u32| {
             let mut iloc = vec![0, 0, 0, 0, 0x44, 0x00, 0, 3];
-            for (id, off, len) in [(1u16, s_off, sample.len()), (2, s_off, sample.len()), (3, t_off, tmap_data.len())] {
+            for (id, off, len) in [
+                (1u16, s_off, sample.len()),
+                (2, s_off, sample.len()),
+                (3, t_off, tmap_data.len()),
+            ] {
                 iloc.extend_from_slice(&id.to_be_bytes());
                 iloc.extend_from_slice(&[0, 0, 0, 1]);
                 iloc.extend_from_slice(&off.to_be_bytes());
@@ -659,9 +832,11 @@ mod tests {
         mdat_body.extend_from_slice(&tmap_data);
         heic.extend_from_slice(&boxed(b"mdat", &mdat_body));
 
-        let pic = bundled_hdr_bytes(&heic, u32::MAX).unwrap().expect("should decode tmap gain map");
-        assert_eq!(pic.base.dimensions(), (64, 64));
-        assert_eq!(pic.gain.dimensions(), (64, 64));
+        let pic = bundled_hdr_bytes(&heic, u32::MAX)
+            .unwrap()
+            .expect("should decode tmap gain map");
+        assert_eq!(pic.base.dimensions(), (40, 64));
+        assert_eq!(pic.gain.dimensions(), (40, 64));
         assert!((pic.meaning.max[0] - 2.5).abs() < 1e-4);
         assert!((pic.meaning.alternate_headroom - 2.5).abs() < 1e-4);
     }
