@@ -13,6 +13,7 @@ RAW 直接用相机写在文件里的预览图，所以按一下就是下一张�
 [![平台](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-macOS%20%C2%B7%20Windows%20%C2%B7%20iOS%20%C2%B7%20Android-3a3d4a)](#下载)
 [![CI](https://github.com/kinyokun/sift/actions/workflows/ci.yml/badge.svg)](https://github.com/kinyokun/sift/actions/workflows/ci.yml)
 [![许可](https://img.shields.io/github/license/kinyokun/sift?label=%E8%AE%B8%E5%8F%AF&color=3a3d4a)](LICENSE)
+[![在爱发电支持开发](https://img.shields.io/badge/%E7%88%B1%E5%8F%91%E7%94%B5-%E6%94%AF%E6%8C%81%E5%BC%80%E5%8F%91-946ce6?logo=afdian&logoColor=white)](https://afdian.com/a/kinyo)
 
 [**下载 macOS / Windows 版**](https://github.com/kinyokun/sift/releases/latest) · [工作台](#专业工作台命令面板与快速检查器) · [苹果照片](#原生接入苹果照片macos) · [功能](#翻页不等解码) · [性能](#性能) · [English](README.en.md)
 

@@ -13,6 +13,7 @@ For RAW files Sift shows the preview the camera wrote into the file, so the next
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20iOS%20%C2%B7%20Android-3a3d4a)](#download)
 [![CI](https://github.com/kinyokun/sift/actions/workflows/ci.yml/badge.svg)](https://github.com/kinyokun/sift/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/kinyokun/sift?color=3a3d4a)](LICENSE)
+[![Sponsor on Afdian](https://img.shields.io/badge/Afdian-Sponsor-946ce6?logo=afdian&logoColor=white)](https://afdian.com/a/kinyo)
 
 [**Download for macOS / Windows**](https://github.com/kinyokun/sift/releases/latest) · [Workspace](#workspace-command-palette-and-quick-inspector) · [Apple Photos](#native-apple-photos-macos) · [Features](#no-waiting-for-raw-decoding) · [Performance](#performance) · [中文](README.md)
 
