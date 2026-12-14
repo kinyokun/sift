@@ -1,6 +1,7 @@
 use super::{AfBox, AfInfo};
 use crate::container::{olympus_maker_ifd, MakerNote, Parsed};
 use crate::io::u32_at;
+use crate::tiff::{Ifd, Tiff};
 
 /// Fallback focus-frame edge as a fraction of frame width when the camera
 /// records only a point without width/height.
@@ -27,6 +28,24 @@ fn mode_name(vals: &[u32]) -> Option<&'static str> {
     })
 }
 
+/// OM System AFTargetInfo (CameraSettings 0x030A). The first rectangle
+/// is the focus area. The last is the selected target, which can be present
+/// even when the camera didn't record a focus area.
+fn focus_area(t: &Tiff, settings: &Ifd, focused: bool) -> Option<AfBox> {
+    let entry = settings.get(0x030A).filter(|e| e.typ == 3 && e.count == 10)?;
+    let [fw, fh, x, y, w, h, ..] = t.uints(entry)[..] else { return None };
+    if w == 0 || h == 0 || x + w > fw || y + h > fh {
+        return None;
+    }
+    Some(AfBox {
+        x: x as f32 / fw as f32,
+        y: y as f32 / fh as f32,
+        w: w as f32 / fw as f32,
+        h: h as f32 / fh as f32,
+        focused,
+    })
+}
+
 /// Olympus / OM System AF areas from CameraSettings IFD (`0x2020`):
 /// - `0x0304 AFAreas`: up to 64 u32 entries, each packing `(x0, y0, x1, y1)`
 ///   as four bytes in `0..=255` (MSB to LSB).
@@ -43,6 +62,11 @@ pub fn parse(mn: &MakerNote, p: &Parsed) -> Option<AfInfo> {
     let af_ready = settings.get(0x0303).and_then(|e| t.uint(e));
     let focused = !manual && af_used != Some(0) && af_ready != Some(0);
     let mode = mode_name(&focus_mode).map(str::to_string);
+
+    // On the OM-1 AFAreas can stay near the centre as the focus area moves.
+    if let Some(area) = focus_area(&t, &settings, focused) {
+        return Some(AfInfo { boxes: vec![area], source: "olympus", mode });
+    }
 
     let mut boxes = Vec::new();
 
