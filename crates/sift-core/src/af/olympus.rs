@@ -1,6 +1,6 @@
 use super::{AfBox, AfInfo};
 use crate::container::{olympus_maker_ifd, MakerNote, Parsed};
-use crate::io::u32_at;
+use crate::io::{u16_at, u32_at};
 use crate::tiff::{Ifd, Tiff};
 
 /// Fallback focus-frame edge as a fraction of frame width when the camera
@@ -28,12 +28,18 @@ fn mode_name(vals: &[u32]) -> Option<&'static str> {
     })
 }
 
-/// OM System AFTargetInfo (CameraSettings 0x030A). The first rectangle
-/// is the focus area. The last is the selected target, which can be present
-/// even when the camera didn't record a focus area.
-fn focus_area(t: &Tiff, settings: &Ifd, focused: bool) -> Option<AfBox> {
-    let entry = settings.get(0x030A).filter(|e| e.typ == 3 && e.count == 10)?;
-    let [fw, fh, x, y, w, h, ..] = t.uints(entry)[..] else { return None };
+/// OM System AFTargetInfo (0x030A): frame width/height followed by the
+/// recorded focus area's x, y, width and height, all in MakerNote byte order.
+/// The selected/detected area in the remaining words is a separate field.
+fn om_focus_area(t: &Tiff<'_>, settings: &Ifd, focused: bool) -> Option<AfBox> {
+    let entry = settings.get(0x030a)?;
+    if !matches!(entry.typ, 3 | 7) || t.byte_len(entry) != 20 {
+        return None;
+    }
+    let data = t.data(entry)?;
+    let word = |i| u16_at(&data, i, t.le).map(u32::from);
+    let (fw, fh) = (word(0)?, word(2)?);
+    let (x, y, w, h) = (word(4)?, word(6)?, word(8)?, word(10)?);
     if w == 0 || h == 0 || x + w > fw || y + h > fh {
         return None;
     }
@@ -63,11 +69,11 @@ pub fn parse(mn: &MakerNote, p: &Parsed) -> Option<AfInfo> {
     let focused = !manual && af_used != Some(0) && af_ready != Some(0);
     let mode = mode_name(&focus_mode).map(str::to_string);
 
-    // On the OM-1 AFAreas can stay near the centre as the focus area moves.
-    if let Some(area) = focus_area(&t, &settings, focused) {
+    // OM bodies can write a generic near-center AFAreas rectangle even
+    // when AFTargetInfo records focus elsewhere. Prefer the latter when valid.
+    if let Some(area) = om_focus_area(&t, &settings, focused) {
         return Some(AfInfo { boxes: vec![area], source: "olympus", mode });
     }
-
     let mut boxes = Vec::new();
 
     // 0x0304 AFAreas: packed big-endian bytes (x0, y0, x1, y1) in 0..255.
@@ -128,4 +134,56 @@ pub fn parse(mn: &MakerNote, p: &Parsed) -> Option<AfInfo> {
     }
 
     (!boxes.is_empty()).then_some(AfInfo { boxes, source: "olympus", mode })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        read,
+        tests::{file, ifd, long, shorts},
+    };
+    use crate::{container, io::Src};
+
+    fn focus_box(target: Option<&[u16]>) -> super::AfBox {
+        let bytes = file("OM Digital Solutions", &[], |_| {
+            let mut settings = vec![shorts(0x0301, &[2]), long(0x0304, 0x79767f7f)];
+            if let Some(target) = target {
+                let (_, _, _, data) = shorts(0x030a, target);
+                settings.push((0x030a, 7, data.len() as u32, data));
+            }
+            let mut note = b"OM SYSTEM\0\0\0II\0\0".to_vec();
+            note.extend(ifd(&[long(0x2020, 34)], 16));
+            note.extend(ifd(&settings, 34));
+            note
+        });
+        let src = Src::mem(bytes);
+        let parsed = container::parse(&src);
+        let af = read(&parsed, "OM Digital Solutions", "OM-1", 1).unwrap();
+        assert_eq!(af.boxes.len(), 1);
+        af.boxes[0]
+    }
+
+    #[test]
+    fn prefers_om_focus_area_over_near_center_legacy_box() {
+        let b = focus_box(Some(&[640, 480, 369, 227, 10, 10, 20, 30, 40, 50]));
+        assert!((b.x + b.w / 2.0 - 374.0 / 640.0).abs() < 1e-6);
+        assert!((b.y + b.h / 2.0 - 232.0 / 480.0).abs() < 1e-6);
+        assert!((b.w - 10.0 / 640.0).abs() < 1e-6);
+        assert!((b.h - 10.0 / 480.0).abs() < 1e-6);
+        assert!(b.focused);
+    }
+
+    #[test]
+    fn falls_back_to_legacy_box_when_om_focus_area_is_missing_or_invalid() {
+        let legacy = focus_box(None);
+        assert!((legacy.x - 121.0 / 255.0).abs() < 1e-6);
+        for invalid in [
+            &[640, 480, 369, 227][..],
+            &[0, 480, 0, 227, 10, 10, 0, 0, 0, 0],
+            &[640, 480, 639, 227, 10, 10, 0, 0, 0, 0],
+            &[640, 480, 369, 227, 0, 10, 0, 0, 0, 0],
+        ] {
+            assert_eq!(focus_box(Some(invalid)), legacy);
+        }
+    }
 }

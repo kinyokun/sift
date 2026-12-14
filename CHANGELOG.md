@@ -8,7 +8,7 @@
 
 ### 修复
 
-- 修复 OM-1 的 ORF 照片对焦框总是显示在画面中央附近的问题。现在按相机记录的实际对焦区域显示位置和大小，未记录有效区域时仍按原有方式读取对焦点（[#17](https://github.com/kinyokun/sift/issues/17)）
+- 修复 OM-1 的 ORF 照片对焦框总是显示在画面中央附近的问题。现在按相机记录的实际对焦区域显示位置和大小，未记录有效区域时仍按原有方式读取对焦点。感谢 [@sy264115809](https://github.com/sy264115809) 提供样片并提交修复（[#17](https://github.com/kinyokun/sift/issues/17)、[#21](https://github.com/kinyokun/sift/pull/21)）
 
 ## [0.15.2] - 2026-12-12
 
