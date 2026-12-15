@@ -22,7 +22,10 @@
 //! (the helper opens with `ready\t<megabytes of memory in the machine>[\tev]\n`)
 //! and for each `render` either `ok\t<width>\t<height>\t<0|1>\n` followed by
 //! width x height RGB bytes (the flag says the picture was developed from
-//! the bytes sent as `<key>`), or `err\t<why>\n`.
+//! the bytes sent as `<key>`), or `err\t<why>\n`. A `<why>` that starts with
+//! `unsupported: ` means the photo cannot be developed with that Picture
+//! Control at all (one its camera did not have); [`Engine::render`] then fails
+//! with [`Error::Unsupported`], and the look is approximated instead.
 //!
 //! macOS and 64-bit Windows are supported.
 
@@ -66,6 +69,10 @@ impl Base {
 }
 
 const FLEXIBLE_VALUES: usize = 41;
+
+/// How the helper starts the answer to a render the photo cannot take.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+const UNSUPPORTED: &str = "unsupported: ";
 
 /// How a NEF should be developed. `NaN` in a slider keeps the value recorded
 /// by the camera.
@@ -191,6 +198,7 @@ impl Engine {
                             return Err(Error::Decode(format!("Nikon SDK helper stopped: {e}")));
                         }
                     }
+                    Err(client::Failure::Refused(e)) if e.starts_with(UNSUPPORTED) => return Err(Error::Unsupported("the photo's camera has no such Picture Control")),
                     Err(client::Failure::Refused(e)) => return Err(Error::Decode(format!("Nikon SDK: {e}"))),
                     Ok(img) => return Ok(img),
                 }

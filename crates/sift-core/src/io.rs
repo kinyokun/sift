@@ -71,6 +71,14 @@ impl Src {
         self.len() == 0
     }
 
+    /// Whether the file read is locked ([`crate::lock`]).
+    pub fn locked(&self) -> bool {
+        match self {
+            Src::File { f, .. } => f.metadata().is_ok_and(|m| crate::lock::is_locked(&m)),
+            Src::Mem(_) => false,
+        }
+    }
+
     /// Reads up to `n` bytes at `off`; the result is shorter at end of file.
     pub fn read_upto(&self, off: u64, n: usize) -> Vec<u8> {
         let total = self.len();

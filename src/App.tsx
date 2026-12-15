@@ -13,6 +13,7 @@ import { resolveLang, stringsFor, useT } from "./lib/i18n";
 import { actionFor, isTyping } from "./lib/shortcuts";
 import { folderName, useStore } from "./lib/store";
 import { DeleteSheet } from "./sheets/Delete";
+import { UnlockSheet } from "./sheets/Unlock";
 import { ExportSheet, FindRawSheet, RenameSheet, TransferSheet } from "./sheets/Export";
 import { KeysOverlay } from "./sheets/Keys";
 import { ApplePhotosSheet } from "./sheets/Photos";
@@ -30,6 +31,7 @@ function Toast() {
   const [code, detail] = toast.text.split(/:(.*)/s);
   const known: Record<string, string> = {
     sidecar: t.sidecarNote,
+    sidecarLocked: t.sidecarLockedNote,
     ratingFailed: `${t.ratingFailed}${detail ? ` · ${detail}` : ""}`,
     noFace: t.noFace,
     noFaceNoAf: t.noFaceNoAf,
@@ -58,7 +60,11 @@ function Toast() {
     refreshed: (([added, removed]) => t.refreshed(Number(added) || 0, Number(removed) || 0))((detail ?? "").split(",")),
     refreshedSame: t.refreshedSame,
     photoGone: t.photoGone,
-    deleted: (([n, forGood]) => (forGood === "1" ? t.deletedForGood(Number(n) || 0) : t.deleted(Number(n) || 0, bin)))((detail ?? "").split(",")),
+    deleted: (([n, forGood, kept]) =>
+      `${forGood === "1" ? t.deletedForGood(Number(n) || 0) : t.deleted(Number(n) || 0, bin)}${Number(kept) ? ` · ${t.lockedKept(Number(kept))}` : ""}`)((detail ?? "").split(",")),
+    lockedKept: t.lockedKept(Number(detail) || 0),
+    unlocked: t.unlocked(Number(detail) || 0),
+    unlockFailed: (([n, why]) => `${t.unlockFailed(Number(n) || 0)}${why ? ` · ${why}` : ""}`)((detail ?? "").split(/,(.*)/s)),
     deleteFailed: (([n, why]) => `${t.deleteFailed(Number(n) || 0)}${why ? ` · ${why}` : ""}`)((detail ?? "").split(/,(.*)/s)),
     notImage: t.notImage(detail ?? ""),
     notFound: t.notFound(detail ?? ""),
@@ -193,6 +199,7 @@ export function App() {
       {sheet === "update" && <UpdateSheet onClose={close} />}
       {sheet === "changelog" && <ChangelogSheet onClose={() => setSheet("settings")} />}
       {sheet === "delete" && <DeleteSheet />}
+      {sheet === "unlock" && <UnlockSheet />}
       {sheet === "photos" && <ApplePhotosSheet onClose={close} />}
       {sheet === "looks" && <LooksSheet onClose={close} />}
       {draggingOver && (

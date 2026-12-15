@@ -68,6 +68,7 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
         "sync_xmp_tags" => json(&commands::write_xmp_tags(state, &arg::<Vec<String>>(args, "paths")?, &arg::<Vec<String>>(args, "tags")?)?),
         "sync_xmp_exposure" => json(&commands::write_xmp_exposure(state, &arg::<Vec<String>>(args, "paths")?, arg(args, "ev")?)?),
         "sync_xmp_curve" => json(&commands::write_xmp_curve(state, &arg::<Vec<String>>(args, "paths")?, arg::<Option<String>>(args, "curve")?.as_deref())?),
+        "unlock_photos" => json(&commands::unlock_shots(state, &arg::<Vec<Vec<String>>>(args, "shots")?)?),
         "delete_photos" => json(&commands::delete_shots(state, &arg::<Vec<Vec<String>>>(args, "shots")?, arg(args, "forGood")?)?),
         "locate_eyes" => json(&commands::eyes_of(state, arg(args, "path")?, &arg::<Vec<sift_core::af::AfBox>>(args, "af")?)?),
         "load_session" => ok(commands::session_of(state, &arg::<String>(args, "folder")?)),

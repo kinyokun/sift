@@ -27,6 +27,11 @@ const SERIES_GAP_MS: i64 = 60_000;
 const CONTINUOUS_GAP_MS: i64 = 1_200;
 /// The same when the drive mode is unknown: quicker than a finger presses twice.
 const UNKNOWN_GAP_MS: i64 = 500;
+/// How far apart the numbers of neighbouring frames of one burst may be
+/// (frames deleted in the camera leave gaps).
+const NUMBER_STEP: u32 = 100;
+/// Camera file numbers come round again after this.
+const NUMBER_WRAP: u32 = 10_000;
 /// Largest pause between frames of an AEB or focus-bracketing sequence
 /// (slow tripod HDR exposures can take several seconds per frame).
 const BRACKET_GAP_MS: i64 = 10_000;
@@ -44,7 +49,7 @@ pub enum Kind {
 /// What one file says about the series it was shot in.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Hint {
-    /// Make and model; only frames of one camera form a stack.
+    /// Make, model and the body's serial number where the file records it; only frames of one camera form a stack.
     pub camera: Option<String>,
     /// Capture time in milliseconds (an arbitrary but common origin).
     pub time_ms: Option<i64>,
@@ -60,6 +65,9 @@ pub struct Hint {
     pub merged: bool,
     /// Drive mode, where the file records it.
     pub continuous: Option<bool>,
+    /// The number in the file's name ([`file_number`]).
+    #[serde(default)]
+    pub number: Option<u32>,
 }
 
 /// A group of shots, as indices into the list of hints, in shooting order.
@@ -68,6 +76,43 @@ pub struct Hint {
 pub struct Stack {
     pub kind: Kind,
     pub members: Vec<usize>,
+}
+
+/// The number a camera gave the file, in its name: `DSC_1991.JPG`, `DSC_1991-1.JPG` and
+/// `P1011991.JPG` give 1991, 1991 and 1011991. The longest run of digits counts (the last
+/// of equally long ones), and only one of 3 to 7 digits: longer ones are dates and times.
+pub fn file_number(path: &Path) -> Option<u32> {
+    let stem = path.file_stem()?.to_str()?;
+    let mut best: Option<&str> = None;
+    for run in stem.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()) {
+        if best.is_none_or(|b| run.len() >= b.len()) {
+            best = Some(run);
+        }
+    }
+    best.filter(|b| (3..=7).contains(&b.len()))?.parse().ok()
+}
+
+/// One burst is a run of file numbers. Frames that interleave in time
+/// without being one run (a copy of a burst saved under other numbers, two
+/// bodies the files do not tell apart) are split into their runs, in time
+/// order; `run` is. Frames without a number are left as they are.
+fn lanes(run: Vec<usize>, hints: &[Hint]) -> Vec<Vec<usize>> {
+    if run.iter().any(|&i| hints[i].number.is_none()) {
+        return vec![run];
+    }
+    let mut lanes: Vec<Vec<usize>> = Vec::new();
+    for i in run {
+        let n = hints[i].number.unwrap_or(0);
+        let step = |lane: &Vec<usize>| {
+            let last = lane.last().and_then(|&j| hints[j].number).unwrap_or(0);
+            if n >= last { n - last } else { n + NUMBER_WRAP - last }
+        };
+        match lanes.iter_mut().filter(|lane| step(lane) <= NUMBER_STEP).min_by_key(|lane| step(lane)) {
+            Some(lane) => lane.push(i),
+            None => lanes.push(vec![i]),
+        }
+    }
+    lanes
 }
 
 /// Days since 1970-01-01 of a proleptic Gregorian date.
@@ -272,6 +317,7 @@ pub fn hint(p: &Parsed, path: &Path) -> Hint {
     let mut hint = Hint {
         time_ms: text(0x9003).or_else(|| text(0x0132)).and_then(|d| time_ms(&d, text(0x9291).or_else(|| text(0x9290)).as_deref())),
         merged: formats::ext_of(path) == "nefx",
+        number: file_number(path),
         ..Hint::default()
     };
     let mn = p.maker.as_ref();
@@ -314,9 +360,18 @@ pub fn hint(p: &Parsed, path: &Path) -> Hint {
     {
         hint.bracket = true;
     }
+    // Two bodies of one model shooting the same moments (two photographers, or one with a camera on
+    // each shoulder) are two cameras, or their bursts interleave into one.
+    let serial = text(0xA431)
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.chars().any(|c| c != '0' && c != '-' && c != ' '))
+        .or_else(|| crate::camera::fast_fallbacks(p, make.as_deref()).body_serial);
     hint.camera = match (make, model) {
         (None, None) => None,
-        (make, model) => Some(format!("{} {}", make.unwrap_or_default(), model.unwrap_or_default())),
+        (make, model) => Some(match serial {
+            Some(serial) => format!("{} {} #{serial}", make.unwrap_or_default(), model.unwrap_or_default()),
+            None => format!("{} {}", make.unwrap_or_default(), model.unwrap_or_default()),
+        }),
     };
     hint
 }
@@ -360,19 +415,17 @@ pub fn group(hints: &[Hint]) -> Vec<Stack> {
     let mut stacks = Vec::new();
     let mut run: Vec<usize> = Vec::new();
     let mut close = |run: &mut Vec<usize>| {
-        if run.len() > 1 {
-            let kind = if hints[run[0]].pixel_shift {
+        for mut members in lanes(std::mem::take(run), hints).into_iter().filter(|lane| lane.len() > 1) {
+            let kind = if hints[members[0]].pixel_shift {
                 Kind::PixelShift
-            } else if hints[run[0]].bracket {
+            } else if hints[members[0]].bracket {
                 Kind::Bracket
             } else {
                 Kind::Burst
             };
-            let mut members = std::mem::take(run);
             members.sort_by_key(|&i| (!hints[i].merged, hints[i].seq.unwrap_or(0), hints[i].time_ms, i));
             stacks.push(Stack { kind, members });
         }
-        run.clear();
     };
     for i in order {
         let joins = run.last().is_some_and(|&last| {
@@ -460,6 +513,52 @@ mod tests {
         let stacks = group(&[shot(0), other(50), shot(100), other(150), Hint::default()]);
         assert_eq!(stacks, vec![Stack { kind: Kind::Burst, members: vec![0, 2] }, Stack { kind: Kind::Burst, members: vec![1, 3] }]);
     }
+
+    #[test]
+    fn two_bodies_of_one_model_are_two_cameras() {
+        // Two Z 8s in continuous release at the same moments, the files of one numbered after the other's.
+        let body = |serial: &str, ms| hint_of(file("NIKON CORPORATION", &[text(0x0110, "NIKON Z 8"), text(0xA431, serial), text(0x9003, &format!("2026:12:01 10:00:{:02}", ms / 1000))], |_| Vec::new()));
+        let (a, b) = (body("3012345", 0), body("3054321", 0));
+        assert_ne!(a.camera, b.camera);
+        assert_eq!(a.camera, body("3012345", 1000).camera);
+        assert_eq!(body("0000000", 0).camera.as_deref(), Some("NIKON CORPORATION NIKON Z 8"));
+        let frame = |camera: &Hint, ms| Hint { time_ms: Some(ms), continuous: Some(true), ..camera.clone() };
+        let hints = [frame(&a, 0), frame(&a, 100), frame(&a, 200), frame(&b, 50), frame(&b, 150), frame(&b, 250)];
+        let members: Vec<Vec<usize>> = group(&hints).into_iter().map(|s| s.members).collect();
+        assert_eq!(members, vec![vec![0, 1, 2], vec![3, 4, 5]]);
+    }
+
+    #[test]
+    fn file_numbers_come_from_the_name() {
+        let n = |name: &str| file_number(Path::new(name));
+        assert_eq!(n("DSC_1991.JPG"), Some(1991));
+        assert_eq!(n("DSC_1991-1.JPG"), Some(1991));
+        assert_eq!(n("DSC_0265_merged.NEFX"), Some(265));
+        assert_eq!(n("P1011991.JPG"), Some(1_011_991));
+        assert_eq!(n("IMG_20261201_101500.jpg"), None);
+        assert_eq!(n("photo.jpg"), None);
+        assert_eq!(n("a12.jpg"), None);
+    }
+
+    #[test]
+    fn interleaved_runs_of_file_numbers_are_two_bursts() {
+        // Two runs of numbers shot at the same moments by bodies the files do not tell apart.
+        let frame = |ms, number| Hint { continuous: Some(true), number: Some(number), ..shot(ms) };
+        let mut hints = Vec::new();
+        for k in 0..30 {
+            hints.push(frame(k * 100, 1991 + k as u32));
+            hints.push(frame(k * 100 + 30, 2248 + k as u32));
+        }
+        let members: Vec<Vec<usize>> = group(&hints).into_iter().map(|s| s.members).collect();
+        assert_eq!(members, vec![(0..30).map(|k| 2 * k).collect::<Vec<_>>(), (0..30).map(|k| 2 * k + 1).collect()]);
+        // Numbers that come round again, frames culled from the middle, and copies under one number.
+        let hints = [frame(0, 9998), frame(100, 9999), frame(200, 1), frame(300, 40), frame(300, 40)];
+        assert_eq!(group(&hints), vec![Stack { kind: Kind::Burst, members: vec![0, 1, 2, 3, 4] }]);
+        // A frame without a number leaves the run as the clock made it.
+        let hints = [frame(0, 1991), frame(30, 2248), Hint { continuous: Some(true), ..shot(60) }];
+        assert_eq!(group(&hints).len(), 1);
+    }
+
     fn hint_of(file: Vec<u8>) -> Hint {
         let src = Src::mem(file);
         hint(&container::parse_metadata(&src), Path::new("frame"))

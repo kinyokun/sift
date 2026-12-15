@@ -59,6 +59,7 @@ export function DeleteSheet() {
             <p className="note">{t.deleteHint(bin)}</p>
           </>
         )}
+        {!why && !!asked.kept && <p className="note">{t.deleteKeepsLocked(asked.kept)}</p>}
       </div>
     </Sheet>
   );

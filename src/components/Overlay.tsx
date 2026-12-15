@@ -1,6 +1,6 @@
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AfBox } from "../lib/api";
-import { towards } from "../lib/turn";
+import { fitCrop, moveCrop, resizeCrop } from "../lib/turn";
 
 /** Crop rectangle in normalised image coordinates, and how far (degrees clockwise) the photo is straightened under it. */
 export type Crop = { x: number; y: number; w: number; h: number; angle?: number };
@@ -181,14 +181,31 @@ type Props = {
 };
 
 export function Overlay(props: Props) {
-  const { width: W, height: H, crop } = props;
-  const drag = useRef<{ kind: string; startX: number; startY: number; base: Crop } | null>(null);
+  const { width: W, height: H } = props;
+  const drag = useRef<{ kind: string; startX: number; startY: number; base: Crop; at: Crop; frame: number } | null>(null);
+  // While a drag lasts the crop lives here, drawn at most once a frame, and goes up to the viewer
+  // when it ends: the viewer and everything in it are not drawn again on every pointer move.
+  const [dragged, setDragged] = useState<Crop | null>(null);
+  const crop = dragged ?? props.crop;
+  useEffect(() => () => cancelAnimationFrame(drag.current?.frame ?? 0), []);
 
   const begin = (kind: string) => (e: React.PointerEvent) => {
     if (!crop || e.button !== 0) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { kind, startX: e.clientX, startY: e.clientY, base: crop };
+    // From a crop that fits, so the drag has somewhere to start from.
+    const base = fitCrop(crop, props.angle, { w: W, h: H });
+    drag.current = { kind, startX: e.clientX, startY: e.clientY, base, at: base, frame: 0 };
+  };
+  const show = (next: Crop) => {
+    const d = drag.current;
+    if (!d) return;
+    d.at = next;
+    if (!d.frame) d.frame = requestAnimationFrame(() => {
+      if (drag.current !== d) return;
+      d.frame = 0;
+      setDragged(d.at);
+    });
   };
   const move = (e: React.PointerEvent) => {
     const d = drag.current;
@@ -198,35 +215,30 @@ export function Overlay(props: Props) {
     const dy = (e.clientY - d.startY) / H;
     const b = d.base;
     const size = { w: W, h: H };
+    // Where the pointer asks for, worked out afresh from where the drag began, so going on past
+    // an edge holds the crop there and never pulls it back.
     if (d.kind === "move") {
-      // Each way on its own, so the crop slides along an edge it has run into.
-      const across = towards(b, { ...b, x: Math.min(1 - b.w, Math.max(0, b.x + dx)) }, props.angle, size);
-      props.onCrop(towards(across, { ...across, y: Math.min(1 - b.h, Math.max(0, b.y + dy)) }, props.angle, size));
+      show(moveCrop(b, b.x + dx, b.y + dy, props.angle, size));
       return;
     }
     // Resize from a corner; the opposite corner stays put.
     const left = d.kind.includes("w");
     const top = d.kind.includes("n");
-    const ax = left ? b.x + b.w : b.x;
-    const ay = top ? b.y + b.h : b.y;
-    const px = Math.min(1, Math.max(0, (left ? b.x : b.x + b.w) + dx));
-    const py = Math.min(1, Math.max(0, (top ? b.y : b.y + b.h) + dy));
-    let w = Math.max(MIN_CROP, Math.abs(px - ax));
-    let h = Math.max(MIN_CROP, Math.abs(py - ay));
+    const anchor: [number, number] = [left ? b.x + b.w : b.x, top ? b.y + b.h : b.y];
+    const to: [number, number] = [(left ? b.x : b.x + b.w) + dx, (top ? b.y : b.y + b.h) + dy];
     const ratio = props.cropRatio === 0 ? W / H : props.cropRatio;
-    if (ratio) {
-      // Normalised aspect: pixel ratio adjusted for the image's own shape.
-      const r = ratio / (W / H);
-      const maxW = left ? ax : 1 - ax;
-      const maxH = top ? ay : 1 - ay;
-      w = Math.min(Math.max(w, h * r), maxW, maxH * r);
-      h = w / r;
-    }
-    props.onCrop(towards(b, { ...b, x: left ? ax - w : ax, y: top ? ay - h : ay, w, h }, props.angle, size));
+    // Normalised aspect: pixel ratio adjusted for the image's own shape.
+    const next = resizeCrop(b, anchor, to, [left ? -1 : 1, top ? -1 : 1], ratio ? ratio / (W / H) : null, Math.min(MIN_CROP, b.w, b.h), props.angle, size);
+    if (next) show(next);
   };
   const end = (e: React.PointerEvent) => {
-    if (drag.current) e.stopPropagation();
+    const d = drag.current;
+    if (!d) return;
+    e.stopPropagation();
+    cancelAnimationFrame(d.frame);
     drag.current = null;
+    if (d.at !== d.base) props.onCrop(d.at);
+    setDragged(null);
   };
 
   const region = crop ? { x: crop.x * W, y: crop.y * H, w: crop.w * W, h: crop.h * H } : { x: 0, y: 0, w: W, h: H };

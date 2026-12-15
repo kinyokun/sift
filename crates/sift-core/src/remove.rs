@@ -5,7 +5,8 @@
 //! goes too once no photo of that name is left next to it, and a Live Photo
 //! bundle goes whole. The sidecars of Nikon's software (`nksc.rs`) stay where
 //! they are: they hold the adjustments made there, which a photo taken back
-//! out of the trash should still have.
+//! out of the trash should still have. A locked photo ([`crate::lock`]) stays,
+//! and the rest of its shot with it.
 
 use crate::{formats, live};
 use std::collections::{HashMap, HashSet};
@@ -21,6 +22,8 @@ pub struct Outcome {
     pub failed: Vec<usize>,
     /// Why the first of them could not be removed.
     pub reason: Option<String>,
+    /// The shots that were left alone because a file of theirs is locked.
+    pub locked: Vec<usize>,
 }
 
 /// A folder's files by name without the extension, in lower case.
@@ -132,13 +135,17 @@ fn trash(paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
 /// counts as removed. Nothing is deleted for good unless asked: what the
 /// trash does not take (a network share has none) stays and is reported.
 pub fn remove(shots: &[Vec<PathBuf>], for_good: bool) -> Outcome {
-    let plan = targets(shots);
+    let mut plan = targets(shots);
+    let locked: Vec<usize> = plan.iter().enumerate().filter(|(_, files)| files.iter().any(|p| crate::lock::locked(p))).map(|(i, _)| i).collect();
+    for &i in &locked {
+        plan[i].clear();
+    }
     let (kept, all): (Vec<PathBuf>, Vec<PathBuf>) = plan.iter().flatten().cloned().partition(|p| refused(p));
     let mut failures: Vec<(PathBuf, String)> = kept.into_iter().map(|p| (p, "not a photo".to_string())).collect();
     failures.extend(if for_good { erase(&all) } else { trash(&all) });
     let stuck: HashSet<&Path> = failures.iter().map(|(p, _)| p.as_path()).collect();
     let failed: Vec<usize> = plan.iter().enumerate().filter(|(_, files)| files.iter().any(|p| stuck.contains(p.as_path()))).map(|(i, _)| i).collect();
-    Outcome { failed, reason: failures.into_iter().next().map(|(_, why)| why) }
+    Outcome { failed, reason: failures.into_iter().next().map(|(_, why)| why), locked }
 }
 
 #[cfg(test)]
@@ -186,6 +193,22 @@ mod tests {
         assert!(done.reason.is_some());
         assert_eq!(left(&dir), ["day"]);
         assert!(dir.join("day/IMG_3.JPG").is_file());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_locked_photo_stays_with_its_shot() {
+        let dir = folder("locked", &["a.NEF", "a.JPG", "a.xmp", "b.JPG"]);
+        let lock = |p: &Path| {
+            let mut perm = fs::metadata(p).unwrap().permissions();
+            perm.set_readonly(true);
+            fs::set_permissions(p, perm).unwrap();
+        };
+        lock(&dir.join("a.NEF"));
+        let done = remove(&[vec![dir.join("a.JPG"), dir.join("a.NEF")], vec![dir.join("b.JPG")]], true);
+        assert_eq!((done.failed.as_slice(), done.locked.as_slice()), (&[][..], &[0][..]));
+        assert_eq!(left(&dir), ["a.JPG", "a.NEF", "a.xmp"]);
+        crate::lock::unlock(&dir.join("a.NEF")).unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 

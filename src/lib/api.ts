@@ -12,6 +12,8 @@ export type Item = {
   live?: string | null;
   size: number;
   mtime: number;
+  /** Protected in the camera, or locked in Finder (read-only on Windows): Sift neither changes nor deletes it. */
+  locked?: boolean;
 };
 
 /** Shots that belong together: a burst, a bracketing sequence, or a pixel-shift series. */
@@ -367,7 +369,8 @@ export const api = {
   syncXmpCurve: (paths: string[], curve: string | null) => invoke<"embedded" | "sidecar" | "none">("sync_xmp_curve", { paths, curve }),
   /** Deletes shots, each given as its files: into the trash, or with `forGood` at once. `failed` are the shots,
    * by their place in the list, that are still there, and `reason` is why the first of them is. */
-  deletePhotos: (shots: string[][], forGood: boolean) => invoke<{ failed: number[]; reason: string | null }>("delete_photos", { shots, forGood }),
+  deletePhotos: (shots: string[][], forGood: boolean) => invoke<{ failed: number[]; reason: string | null; locked?: number[] }>("delete_photos", { shots, forGood }),
+  unlockPhotos: (shots: string[][]) => invoke<{ failed: number[]; reason: string | null }>("unlock_photos", { shots }),
   locateEyes: (path: string, af: AfBox[]) => invoke<EyeTarget | null>("locate_eyes", { path, af }),
   developRaw: (path: string) => invoke<void>("develop_raw", { path }),
   cancelTask: () => invoke<void>("cancel_task"),
