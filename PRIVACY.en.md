@@ -1,0 +1,53 @@
+# Sift Privacy Notice
+
+[中文](PRIVACY.md)
+
+Updated December 15, 2026. This notice covers the Sift app.
+
+## Culling on your device
+
+Sift requires no account. Browsing, culling, developing photos and detecting faces, animals and eyes all run on your device. These features do not send photos, filenames, camera metadata or detection results to the developer. Sift does not include usage analytics. The Nikon helper in official desktop builds communicates with Sift over a loopback connection on your device.
+
+When you open a folder, Sift scans it and its subfolders for photos and reads filenames, previews and metadata. Files can contain camera serial numbers, capture times and GPS coordinates. Sift can remember and reopen the last folder at startup.
+
+## Where your edits go
+
+By default, the desktop app saves flags, tags, looks, crops, rotations, exposure, curves and custom order in a .sift.json file beside your photos. On a NAS, shared folder or synced drive, other people with access and sync services may also read these records. You can turn off “Keep results in the photo folder” in Settings → General.
+
+Setting a star rating can change the rating field inside a photo, including some unlocked RAW files. If Sift cannot store it there or the photo is locked, it uses a matching .xmp sidecar. Sift may also update ratings in existing Nikon .nksc, Capture One .cos and DxO .dop files.
+
+“Sync flags & tags with XMP” in Settings → General is on by default. When enabled, Sift reads and writes XMP flags and tags and writes RAW exposure and curve adjustments to XMP sidecars. Rating writes are independent of both settings. Turning these settings off leaves existing records in place.
+
+## System photo libraries
+
+On macOS, opening an album in Photos requests read and write access. Sift lists authorized albums and copies originals, paired RAW files and Live Photo videos in the selected range into its cache. The system may download them from iCloud. Culling changes the working copies and leaves the system library unchanged.
+
+On mobile, imports go into the app’s Documents folder. On iOS, saving to Photos requests permission to add items. You can change library permissions in system settings. Manage files already copied separately.
+
+## Local transfer
+
+Opening Local Transfer starts a temporary HTTP server. Anyone who can reach that address may see the folder name before pairing. After scanning the QR code or entering the pairing code, the receiving browser uses a session cookie for access. It can see shared filenames, sizes and thumbnails, download files with their original metadata and send files to Sift Inbox in that folder.
+
+Transfers are unencrypted. Use a trusted network and keep the QR code and pairing code private. Closing the panel stops new connections. Copies already sent or received remain on the respective devices.
+
+## Software updates
+
+Official macOS and Windows builds check for updates after launch and every six hours by default. They can download new versions in the background. Sift contacts GitHub Releases and the mirrors ghfast.top and gh-proxy.com for manifests, patches or full update packages. These services may see your IP address and requested paths, which can reveal your platform and version. Update requests contain no photos or culling records.
+
+You can turn off “Update automatically” in Settings → About. Manual checks and downloads still use the network.
+
+## Other apps and services
+
+Clicking the map button in photo information opens an Apple Maps link containing the photo’s coordinates and filename. Project, download and licence links open the corresponding sites in your browser.
+
+When you copy an image, drag files out or open a photo in an external editor, the system clipboard or receiving app gets the relevant content or paths. Exports may retain GPS and other metadata. Check the files and export options before sharing.
+
+## Storage and removal
+
+Preferences, recent folders, per-folder progress, imported looks and watermarks are stored on your device. There is no single automatic expiry period for these records. Clear on the welcome screen removes only the recent folders list.
+
+Sift prunes some old cache files based on space usage. Clearing the cache in Settings → About removes thumbnails, previews, indexes, eye locations and working files copied from Apple Photos. Save any working copies you need elsewhere first. Clearing the cache leaves settings, culling progress and originals, sidecars and exports outside the cache in place. Back up anything you want to keep before removing app data.
+
+## Contact and feedback
+
+GitHub user kinyokun maintains Sift. Use [GitHub Issues](https://github.com/kinyokun/sift/issues) for general questions. Posts are public by default. Remove personal paths, location data and identifying photos before posting. For sensitive questions or security vulnerabilities, ask the maintainer how to get in touch privately and leave the details out of the public post.

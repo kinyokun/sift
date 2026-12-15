@@ -58,7 +58,7 @@ export function focalBandOf(mm: number | undefined): FocalBand | null {
 }
 /** "custom": the order the photos were dragged into in the grid (`State.order`). */
 export type SortBy = "name" | "time" | "rating" | "size" | "custom";
-export type SheetName = "export" | "rename" | "findraw" | "transfer" | "settings" | "help" | "keys" | "update" | "changelog" | "delete" | "unlock" | "photos" | "looks";
+export type SheetName = "export" | "rename" | "findraw" | "transfer" | "settings" | "help" | "keys" | "update" | "changelog" | "privacy" | "delete" | "unlock" | "photos" | "looks";
 /** What the user keeps about a look of the library. `source` is where it came from when that was not a file:
  * a photo's own Picture Control, or one of the camera's presets. `used`: when it was last put on a photo (ms). */
 export type LookMeta = { group?: string; note?: string; pinned?: boolean; starred?: boolean; used?: number; source?: "photo" | "preset" };
@@ -1732,7 +1732,7 @@ export const useStore = create<State>((set, get) => {
     openPath: async (path) => {
       const { sheet } = get();
       // A photo opened from outside comes to the front of what is only being read.
-      if (sheet === "help" || sheet === "keys" || sheet === "settings" || sheet === "changelog") set({ sheet: null });
+      if (sheet === "help" || sheet === "keys" || sheet === "settings" || sheet === "changelog" || sheet === "privacy") set({ sheet: null });
       try {
         const { folder, file } = await api.openTarget(path);
         await get().openFolder(folder, file ?? undefined);

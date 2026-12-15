@@ -1,358 +1,216 @@
 <div align="center">
 
-<img src="design/icon.png" width="112" alt="Sift 图标">
+<img src="design/icon.png" width="88" alt="Sift">
 
 # Sift
 
-**快速选片，翻页不等解码。**
+**在本机挑照片。翻看 RAW 和 JPEG，放大检查焦点，把好片留在一起。**
 
-打开一个文件夹，翻看、标记、打星、套滤镜、导出。JPEG、HEIF 和各家 RAW 都行，<br>
-RAW 直接用相机写在文件里的预览图，所以按一下就是下一张。
+[![最新版](https://img.shields.io/github/v/release/kinyokun/sift?label=Sift&color=248044)](https://github.com/kinyokun/sift/releases/latest)
+[![构建与测试](https://github.com/kinyokun/sift/actions/workflows/ci.yml/badge.svg)](https://github.com/kinyokun/sift/actions/workflows/ci.yml)
+[![许可证](https://img.shields.io/github/license/kinyokun/sift?label=License)](LICENSE)
 
-[![最新版本](https://img.shields.io/github/v/release/kinyokun/sift?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=30d158)](https://github.com/kinyokun/sift/releases/latest)
-[![平台](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-macOS%20%C2%B7%20Windows%20%C2%B7%20iOS%20%C2%B7%20Android-3a3d4a)](#下载)
-[![CI](https://github.com/kinyokun/sift/actions/workflows/ci.yml/badge.svg)](https://github.com/kinyokun/sift/actions/workflows/ci.yml)
-[![许可](https://img.shields.io/github/license/kinyokun/sift?label=%E8%AE%B8%E5%8F%AF&color=3a3d4a)](LICENSE)
-[![在爱发电支持开发](https://img.shields.io/badge/%E7%88%B1%E5%8F%91%E7%94%B5-%E6%94%AF%E6%8C%81%E5%BC%80%E5%8F%91-946ce6?logo=afdian&logoColor=white)](https://afdian.com/a/kinyo)
+[**下载 macOS / Windows 版**](https://github.com/kinyokun/sift/releases/latest)　·　[性能实测](#性能)　·　[全部功能](#全部功能)　·　[隐私声明](PRIVACY.md)　·　[English](README.en.md)
 
-[**下载 macOS / Windows 版**](https://github.com/kinyokun/sift/releases/latest) · [工作台](#专业工作台命令面板与快速检查器) · [苹果照片](#原生接入苹果照片macos) · [功能](#翻页不等解码) · [性能](#性能) · [English](README.en.md)
+<img src="docs/readme/v016/compare-zh.webp" alt="Sift 0.16.0 在 macOS 上对比四张野外照片，底部胶片条标出每一格的照片" width="100%">
 
-<img src="docs/readme/hero-zh.webp" alt="Sift 的照片列表（桌面）和查看页（手机）" width="100%">
+选中 2–4 张照片，按 <kbd>C</kbd> 并排看。可以联动放大，也可以只换其中一张。
 
 </div>
 
-<table>
-<tr>
-<td width="25%" valign="top"><b>快</b><br>翻到下一张约 10 ms。不解码 RAW，直接用相机写好的预览图，近千张的文件夹 0.6 秒出第一屏。</td>
-<td width="25%" valign="top"><b>看得清焦点</b><br>一键放大到眼睛（人、猫、狗、鸟、马……），原厂对焦点直接画在照片上。</td>
-<td width="25%" valign="top"><b>不动原片</b><br>星级写进文件里的 XMP，写不进就写 <code>.xmp</code> 旁车文件；RAW 一个字节都不改。</td>
-<td width="25%" valign="top"><b>到处能用</b><br>macOS、Windows、iOS、Android 同一套界面，中文 / 英文，键盘、触控板、触屏都顺手。</td>
-</tr>
-</table>
+## 下载
 
-## 专业工作台、命令面板与快速检查器
+| 平台 | [v0.16.0 正式版](https://github.com/kinyokun/sift/releases/tag/v0.16.0) |
+| --- | --- |
+| macOS · Apple 芯片和 Intel 通用 | [下载 DMG](https://github.com/kinyokun/sift/releases/download/v0.16.0/Sift_0.16.0_universal.dmg) |
+| Windows 10 / 11 · x64 | [下载安装程序](https://github.com/kinyokun/sift/releases/download/v0.16.0/Sift_0.16.0_x64-setup.exe) |
 
-全新 Apple 原生 Liquid Glass 界面，支持**自动 / 浅色 / 深色**主题实时切换。桌面版左侧边栏可折叠、可调宽（180–360 px，双击边界还原，`⌘\` / `Ctrl+\` 开关），集中呈现选片进度百分比、标记计数、**精确多选星级筛选**（如同时勾选 `4★` 与 `5★`）、HDR、标签以及按文件类型 / 焦段 / 机身 / 镜头的 EXIF 快捷筛选；顶栏内置即时文件名搜索（`⌘F` / `Ctrl+F`）、**原比例 / 方格铺满**网格一键切换、可逐项关闭的活跃筛选标签条与悬停快捷选片浮层。
+macOS 安装包已签名并通过 Apple 公证。Windows 安装程序没有代码签名。可对照 [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.16.0/SHA256SUMS.txt) 校验下载的文件。iOS 和 Android 目前需要[从源码构建](AGENTS.md)。
 
-切换筛选条件或搜索时，Sift 默认保留选择。暂时隐藏的照片重新显示后会恢复选中，批量操作只处理当前结果里的选中照片。按 `Esc` 可取消全部选择，包括隐藏项。在「设置 → 通用 → 照片」中关闭「切换筛选时保留选择」，可恢复每次筛选时清空选择的行为。
+<details>
+<summary>Homebrew 安装、文件校验与自动更新</summary>
 
-任意页面按 `⌘K` / `Ctrl+K` 呼出 Spotlight 风格全局命令面板，模糊搜索即可直达全部操作、筛选条件、滤镜与文件名跳转。在图库按 `Tab` 可展开右侧快速检查器（多选时自动切换为扇形叠卡批处理面板）；看图模式下底部提供虚拟化胶片条，右侧共享统一专业检查器（带 25%/50%/75% 参考线且可点击开关画面警告的直方图、2×2 曝光参数格、自动像素数 MP 与迷你水平仪，全部字段单击复制），键盘打星、标记与工具切换时屏幕底部提供瞬态操作 HUD。按 `` ` `` 打开深空黑妙控键位图，悬停键帽实时显示全部组合键详情并直达“设置 → 快捷键”（`⌘,` / `Ctrl+,`）。
+```bash
+# macOS，任选一种安装
+brew install --cask kinyokun/tap/sift
+# 使用下载镜像
+brew install --cask kinyokun/tap/sift-cn
+```
 
-<table>
-<tr>
-<td width="50%"><img src="docs/readme/inspector-zh.webp" alt="图库工作台：方格铺满模式、精确多选星级筛选与右侧快速检查器"></td>
-<td width="50%"><img src="docs/readme/palette-zh.webp" alt="Spotlight 风格全局命令面板（⌘K）"></td>
-</tr>
-<tr>
-<td width="50%"><img src="docs/readme/viewer-zh.webp" alt="大图查看页：底部胶片条与右侧专业 EXIF 信息面板"></td>
-<td width="50%"><img src="docs/readme/keys-zh.webp" alt="快捷键总览：可视化键盘图与悬停详情条"></td>
-</tr>
-</table>
+校验安装包时，在 macOS 上运行 `shasum -a 256 文件名`，在 Windows 上运行 `certutil -hashfile 文件名 SHA256`。如果结果与对应版本的校验和不符，请重新下载。
 
-## 原生接入苹果照片（macOS）
+官方桌面版默认在启动后和每隔 6 小时检查更新，优先使用可用的增量补丁，也可在「设置 → 关于」关闭自动更新。[查看更新记录](CHANGELOG.md)
 
-macOS 版原生集成 PhotoKit，无需手动导出或触碰受系统保护的 `.photoslibrary` 文件包。点击欢迎页的 **“从苹果照片打开”**（或图库右上角 `…` 菜单），在系统原生授权后即可搜索并浏览“所有照片”、智能相簿（个人收藏、最近添加、RAW 等）以及自建相簿，支持按“最近 50 / 200 / 500 张 / 全部”分批拉取，同时保留原图、配对 RAW 与 Live Photo 视频，只读进入缓存工作目录，绝不修改系统照片图库。
+</details>
 
-<p align="center"><img src="docs/readme/apple-photos-zh.webp" alt="macOS 苹果照片相簿浏览器" width="88%"></p>
+## 选片时，切换筛选也能保留选择
 
-## 翻页不等解码
+打开文件夹，用方向键翻页，按 `F` 入选、`X` 排除、`1` 到 `5` 打星。拍完一场活动，可以先点 `0★` 找出没打星的照片，稍后再一起看四星和五星。
 
-大多数看图软件打开 RAW 时要先解码整张传感器数据，一张 0.5 到 2 秒。Sift 读的是相机自己写在 RAW 里的全尺寸 JPEG 预览，在文件里找到它不到 1 毫秒，所以按住 `→` 就能一路翻下去；停下 140 ms 后才换上全尺寸原图，放大到 100% 也是清楚的。
+**从 0.16.0 起**，筛出五星、选中三张，再切回全部照片，这三张仍然选中。筛选暂时隐藏的照片不会加入对当前选择的批量操作。按 `Esc` 可取消全部选择，也可在「设置 → 通用」关闭「切换筛选时保留选择」。
 
-<p align="center"><img src="docs/readme/flip-zh.webp" alt="在查看页里连续翻页，NEF、ARW、CR3 混在一起" width="88%"></p>
-
-<p align="center"><img src="docs/readme/performance-zh.webp" alt="性能对比：取内嵌预览 0.2 ms，生成缩略图 5 ms，翻页约 10 ms，完整解码 RAW 0.5–2 s" width="88%"></p>
+<p align="center"><img src="docs/readme/v016/selection-zh.webp" alt="清除五星筛选后，图库仍选中了翠鸟、狐狸和松鼠三张照片" width="88%"></p>
 
 ## 看清焦点
 
-按 `E` 放大到眼睛。先找人脸；没有人，或者对焦点不在任何一张脸上，就去找动物：猫、狗、鸟、马、羊、牛、熊等十类，再用姿态模型定位它们的眼睛。识别模型都在本机运行，照片不会离开你的电脑。
-
 <table>
-<tr>
-<td width="50%"><img src="docs/readme/eye-bird-zh.webp" alt="眼部特写：翠鸟"></td>
-<td width="50%"><img src="docs/readme/eye-fox-zh.webp" alt="眼部特写：狐狸"></td>
-</tr>
+<tr><td width="50%"><img src="docs/readme/v016/eyes-zh.webp" alt="放大狐狸的双眼，查看实际清晰度"></td><td width="50%"><img src="docs/readme/v016/focus-zh.webp" alt="尼康 Z fc 的 NEF，绿色对焦框落在花蕊上"></td></tr>
+<tr><td><kbd>E</kbd> 放大识别到的眼睛，检查人像或动物照片的细节。</td><td><kbd>Q</kbd> 显示相机记录的对焦区域。可用信息取决于机型和文件。</td></tr>
 </table>
 
-按 `Q` 显示对焦点：尼康、佳能、索尼、富士、松下、宾得、理光的原厂对焦点记录，按照片方向和裁切画在画面上。旁边的信息栏列出相机、镜头、曝光、对焦模式、色彩风格和直方图。
-
-<p align="center"><img src="docs/readme/focus-zh.webp" alt="尼康 Z fc 的 NEF，对焦框画在花蕊上，右侧是信息栏和直方图" width="88%"></p>
-
-按 `L` 显示拍摄时相机水平仪的读数：画面中间一条线标出真正的水平线，拉直到位后变绿，旁边写着倾斜和俯仰的角度，信息栏里也有。尼康 Z 系列、佳能、富士（X-T5 及之后的机型，只记倾斜）、松下和徕卡、奥林巴斯 / OM System、宾得、理光和 iPhone 会把它记在文件里。裁剪时点裁剪栏的“按水平仪”一键拉直；裁剪比例除了预设，也可以直接输入（比如 65:24 或 1.91:1），输入过的会留在裁剪菜单里，旁边的按钮把宽高互换。
-
-## 连拍、像素偏移与实况照片
-
-连拍和像素偏移的一组在列表里叠成一格，标出张数；打星、标记、导出时算整组。查看页下方的胶片条显示组内每一张，`↑` / `↓` 跳到上一组 / 下一组。尼康机身和 iPhone 按写进文件的连拍编号精确分组；佳能、索尼、富士、松下、徕卡、奥林巴斯 / OM System、宾得、理光按相机记录的驱动模式、连拍序号和拍摄间隔判断，其他品牌按拍摄间隔判断。
-
-在 macOS 和 Windows 上，一组连拍可以直接做成实况照片：在时间条上拖两端选帧、点一帧当封面，按连拍的实际速度播放（最高 120 张/秒）。保存下来是同名的照片和 MOV 两个文件（照片可以选 JPG 或 HEIF），和 iPhone 导出未修改原片时一样：两个一起拖进 Mac 的“照片”就是一张实况照片，用网盘、聊天软件或局域网传输发到手机也不会拆散。Windows 上视频用系统自带的编码器编码（N 版 Windows 要先装“媒体功能包”）；Windows 的“照片”不认识实况照片，会把它显示成一张照片和一段视频。在 iPhone 上用 Sift 打开，点“存入相册”，就作为实况照片存进“照片”。文件夹里的实况照片（同名 JPG/HEIC + MOV，或隔空投送留下的 `.pvt`）都能直接打开挑选和播放。
+## 滤镜与裁剪
 
 <table>
-<tr>
-<td width="50%"><img src="docs/readme/burst-zh.webp" alt="连拍的一组，下方是组内胶片条"></td>
-<td width="50%"><img src="docs/readme/live-zh.webp" alt="把连拍做成实况照片"></td>
-</tr>
+<tr><td width="50%"><img src="docs/readme/v016/looks-zh.webp" alt="同一张翠鸟照片的机内原图及八个演示 LUT 的效果"></td><td width="50%"><img src="docs/readme/v016/straighten-zh.webp" alt="用构图线和角度滑杆调整裁剪范围"></td></tr>
+<tr><td><kbd>Shift</kbd> + <kbd>V</kbd> 打开滤镜墙，在同一张照片上选色调。</td><td><kbd>R</kbd> 裁剪和拉直。偏心裁剪后拖动角度，裁剪框会沿边缘平滑调整。</td></tr>
 </table>
 
-## 滤镜
+0.16.0 改进了 `.cube`、`.3dl`、松下 `.vlt` 和 HaldCLUT 的还原。官方 macOS 和 Windows 版本优先用尼康 NEF/NRW Image SDK 显影并应用支持的 NP3 配方。机型不支持时会尝试标准或中性底图，再近似还原配方。[尼康引擎条款](NIKON_SDK_TERMS.md)
 
-导入 `.cube`、`.3dl`、HaldCLUT `.png`、松下 `.vlt` 和尼康 `.NP3`，按 `Shift+V` 在一张照片上同时看全部滤镜，点一下即套用；在列表里选中多张可以一次套好。有 RAW 的照片从 RAW 渲染，不会叠在机内色彩风格上；用云创 / 自定义配方拍的照片，可以把配方取出来存成 NP3，套到别的照片上。
-
-<p align="center"><img src="docs/readme/look-wall-zh.webp" alt="滤镜对比墙：同一张 CR3 的十种效果" width="88%"></p>
-
-官方的 macOS 和 64 位 Windows 安装包内置了**尼康 NEF/NRW Image SDK**。Sift 优先使用尼康引擎显影 NEF 并应用 NP3 配方。机型不支持配方时，Sift 会先尝试以标准或中性模式显影，再按参数近似还原效果。这部分经尼康授权随 Sift 分发，不是开源软件，条款见 [NIKON_SDK_TERMS.md](NIKON_SDK_TERMS.md)；自己从源码构建的版本不含它，NP3 按参数近似还原，其余功能不受影响。
-
-## 对比与曝光
-
-按 `C` 并排对比，一次可以放 2、3 或 4 张（`Shift+C` 切换张数，四张是 2 × 2）。每一格单独控制：点它的标题栏换成文件夹里任意一张，用它自己的箭头前后翻，在连拍胶片条里点一帧就放进当前这格；缩放和平移可以全部同步。在列表里选中 2 到 4 张再按 `C`，直接对比这几张。按 `B` 在画面上标出过曝（红）和欠曝（蓝），阈值和直方图一致。
-
-<table>
-<tr>
-<td width="50%"><img src="docs/readme/compare-zh.webp" alt="四张并排对比，每一格有自己的标题栏和翻页按钮"></td>
-<td width="50%"><img src="docs/readme/clipping-zh.webp" alt="过曝 / 欠曝警告"></td>
-</tr>
-</table>
-
-## 从列表捏合进照片
-
-`Ctrl` + 滚轮或者双指捏合缩放缩略图，放到一行两张后继续放大就打开指针下的那张，在查看页里继续缩小又回到列表。
-
-<p align="center"><img src="docs/readme/zoom-zh.webp" alt="从列表捏合放大进照片，再缩小回列表" width="88%"></p>
-
-## 标签
-
-选片时随时新建标签并打在照片上：按 `T` 起个名字，之后用 `Shift+1`～`Shift+9` 直接打上或去掉前 9 个标签。一张照片可以带多个标签，比如一场活动里每个人一个，或者按用途分成“交付客户”“发朋友圈”“打印”。在左侧边栏（收起侧边栏时显示在工具栏下方）点任意标签即可筛选，支持多选叠加；在网格里右键照片也能直接勾选标签和打星。
-
-导出时打开“按标签分文件夹”，每个标签在目标文件夹里得到一个子文件夹，文件按标签名重命名（`交付客户_001.JPG`），带多个标签的照片在每个文件夹里各有一份；没有标签的照片放进“未分类”文件夹，不想要可以点掉。标签随文件夹的选片进度保存（也在照片旁边的 `.sift.json` 里），不写进照片文件。
-
-<table>
-<tr>
-<td width="50%"><img src="docs/readme/tags-zh.webp" alt="列表里的照片带着标签，工具栏下面是用来筛选的一排标签"></td>
-<td width="50%"><img src="docs/readme/tag-export-zh.webp" alt="导出面板：按标签分文件夹，文件按标签名重命名"></td>
-</tr>
-</table>
-
-## 导出与传到手机
-
-选好的照片可以复制、按规则重命名、按选片结果找回对应的 RAW，或者加一条带拍摄参数的相框导出；套了滤镜或裁剪的导出为渲染好的 JPEG，其余原样复制。局域网传输让手机扫码下载原片，也能把手机上的照片发回电脑。
-
-<p align="center"><img src="docs/readme/frame-zh.webp" alt="导出时加参数相框" width="88%"></p>
-
-## Windows、浅色模式和手机
-
-<table>
-<tr>
-<td width="62%"><img src="docs/readme/windows-zh.webp" alt="Windows 上的浅色界面"></td>
-<td width="38%"><img src="docs/readme/phone-zh.webp" alt="iPhone 上的列表和查看页"></td>
-</tr>
-</table>
+以上均为 **Sift 0.16.0 macOS 正式版窗口实拍**。[样片与截图来源](docs/readme/v016/README.md)
 
 ## 性能
 
-在 Apple M4（16 GB）上用 release 构建测得，照片放在 USB 外接 SSD 上。
+**打开一个有 1,000 个 JPEG 文件的目录，从启动 Sift 到首屏 20 格缩略图稳定显示，中位数为 1.16 秒。** 这是首屏时间，其他照片仍可在后台加载。
 
-| 操作 | 耗时 | 怎么测的 |
-| --- | --- | --- |
-| 从 RAW 里取出内嵌的全尺寸预览 | 中位 0.2 ms，最慢 0.9 ms | 32 个尼康 / 佳能 / 索尼样张，文件已在系统缓存中 |
-| 生成一张缩略图（长边 480 px） | 中位 5 ms，最慢 37 ms | 同上 |
-| 打开 990 张照片的文件夹，到第一屏缩略图全部显示 | 0.64 s | 缩略图缓存清空后，界面里实测 |
-| 在查看页按 `→` 换到下一张 | 中位 8 ms，最慢 15 ms | 33 张 RAW 和 JPEG 混合，界面里实测 |
-| 停下后换上全尺寸原图 | 约 150–170 ms，个别 RAW 0.3–0.7 s | 含有意等待的 140 ms |
-| 对照：完整解码一张 RAW 并编码成 JPEG | 0.5–2.0 s，中位 0.8 s | 8 款机身，rawler 和 ImageIO 都测了 |
+测试使用 Apple M4、16 GB 内存、macOS 27.2.1 和本地 APFS 卷。16 张公开样片循环复制为 1,000 个文件，保留默认连拍分组。预热后用全新应用缓存测三轮，未清空系统文件缓存。三轮分别为 1.183、1.137 和 1.162 秒。[逐帧记录与复测方法](docs/readme/bench-016/startup/README.md)
 
-界面里的数字来自 [`scripts/readme-shots.mjs`](scripts/readme-shots.mjs) 的 `perf`，核心的数字来自 `cargo run --release -p sift-core --example probe -- --preview <目录> <文件…>`。
+Sift 浏览 RAW 时优先使用相机写入的预览。下面是 0.16.0 核心在同一台电脑上处理 **78 份 RAW、9 种文件格式** 的单张耗时。每张测 5 次，先取每张的中位数，再统计整组。系统文件缓存已预热。
 
-## 下载
+| 核心操作 | 中位数 | P95 |
+| --- | ---: | ---: |
+| 读取拍摄信息 | 0.049 ms | 0.192 ms |
+| 取出最大预览 | 0.30 ms | 30.99 ms |
+| 生成长边 512 像素的缩略图 | 13.97 ms | 55.81 ms |
 
-在 [Releases](https://github.com/kinyokun/sift/releases/latest) 直接下载安装包：
+71 张可以直接读取内嵌 JPEG，6 张需要按记录的裁切范围重新编码，1 张需要解码 HEVC。上表计时到核心返回数据为止，不含界面绘制。网络盘、不同相机及冷缓存下的速度会有差异。[脚本与原始数据](docs/readme/bench-016/README.md)
 
-- macOS（Apple 芯片和 Intel 通用）：`Sift_<版本>_universal.dmg`
-- Windows 10 / 11（64 位）：`Sift_<版本>_x64-setup.exe`
+## 照片与隐私
 
-也可以通过包管理器一键安装（均带 SHA256 校验，装好后由应用内签名增量更新自动升级）：
+浏览和显影在本机完成，不需要注册。**打星可能写入照片的评分字段，包括部分 RAW。** 选片记录也可能保存在照片旁的 `.sift.json` 或 `.xmp` 文件中。共享文件夹的其他使用者可能看得到这些记录。
 
-```bash
-# macOS (Homebrew，直连 GitHub)
-brew install --cask kinyokun/tap/sift
-
-# macOS (Homebrew，国内加速镜像)
-brew install --cask kinyokun/tap/sift-cn
-
-# Windows (Winget)
-winget install kinyokun.Sift
-```
-
-> **国内下载提示**：若浏览器访问 GitHub Releases 较慢，macOS 推荐直接使用上方的 `brew install --cask kinyokun/tap/sift-cn`（若 `brew tap` 本身连不上 GitHub，可先执行 `brew tap kinyokun/tap https://ghfast.top/https://github.com/kinyokun/homebrew-tap.git`）；手动下载可将安装包直链前加上 `https://ghfast.top/` 并对照 `SHA256SUMS.txt` 校验（应用内自动更新已默认优先走国内加速线路并做签名校验）。
-
-macOS 安装包经过 Apple 签名和公证，双击即可打开。Windows 安装包目前没有微软签名，若出现 SmartScreen 提示，点 “更多信息 → 仍要运行”。
-
-装好以后不用再来这里下载：官方安装包启动时和之后每 6 小时检查一次新版本，在后台下载好后提示重启，不重启的话退出时自动装好（可以在“设置 → 关于”里关掉自动更新，改为手动检查）。从 0.6.3 起只下载两个版本之间变了的部分，通常只有几 MB。检查和下载优先走国内能直接访问的 GitHub 加速站，更新包和补丁都经过签名校验。0.3.4 及更早的版本没有这个功能，需要手动装一次新版。Release 里的 `.app.tar.gz`、`.delta`、`latest.json` 和 `updates.json` 是应用内更新用的，不用手动下载。
-
-每个 Release 附有 `SHA256SUMS.txt` 可校验文件。安装包打不开（macOS 提示“输入/输出错误”或磁盘映像已损坏）多半是下载不完整：用 `shasum -a 256 <文件>`（Windows 上是 `certutil -hashfile <文件> SHA256`）算出的值和 `SHA256SUMS.txt` 里的对不上，就重新下载一次。
-
-iOS 和 Android 版目前需要自己构建，见 [AGENTS.md](AGENTS.md)。
+[隐私声明](PRIVACY.md)说明了照片与缓存写在哪里，以及自动更新、地图和局域网传输会使用哪些数据。欢迎页和「设置 → 关于」的离线阅读入口已加入主分支，将随下一版客户端提供。
 
 ## 全部功能
 
-**选片**
+**整理图库**
 
-- 可折叠、可调宽的左侧边栏（选片进度百分比、筛选计数、精确多选星级 / HDR / EXIF 参数快捷筛选、子文件夹与标签）、即时文件名搜索（`⌘F` / `Ctrl+F`）、Spotlight 全局命令面板（`⌘K` / `Ctrl+K`）、原比例 / 方格铺满切换、悬停快捷选片、右键 5 星打星与标签开关
-- 图库右侧快速检查器（`Tab`）：单选实时查看预览、直方图与完整 EXIF，多选自动切换为扇形叠卡批处理面板；按键打星 / 标记 / 切换工具时底部展示瞬态操作 HUD
-- macOS 原生接入苹果照片（PhotoKit）：按智能相簿与自建相簿浏览、搜索并只读拉取原图、配对 RAW 与 Live Photo 视频进 Sift 选片
-- 网格浏览与全屏查看（底部可开关虚拟化胶片条、右侧专业 EXIF 信息面板每项可单击复制），RAW+JPEG 自动配对成一张；可按文件名、拍摄时间、星级、文件大小排序，也可以拖动照片排成自己的顺序（桌面版）；照片下面可以显示文件名
-- 子文件夹：打开的文件夹本身没有照片时（比如存储卡的 `DCIM`），自动列出各级子文件夹里的照片；也可以在工具栏的排序菜单里让任何文件夹都这样显示，并只看其中一个子文件夹
-- 打开文件夹之后往里拷贝或删除照片，列表几秒内自动跟上，标记、选择和正在看的位置都保留；`⌘R` / `Ctrl+R` 手动刷新
-- 连拍和像素偏移拍摄的照片自动叠成一组，查看页里可在组内逐张挑；实况照片显示成一张并可播放，macOS 和 Windows 上可以用连拍做实况照片
-- 多选：点照片左上角的圆圈逐张勾选，按住鼠标拖动框选，Shift 选一段，⌘/Ctrl 点选；选中多张后底部出现操作栏，可一次打星、标记、套滤镜、打标签。手机上长按照片进入多选
-- 选中 / 排除 / 0–5 星；星级与可选的标记/标签双向同步至标准 XMP（RAW 仅写 `.xmp` 伴随文件，原片从不改写）；星级筛选支持精确多选（含未打星），如同时勾选 4★ 与 5★
-- 标签：选片时随时新建标签并打在照片上（比如一场活动里每个人一个标签），一张照片可以带多个；可以只看带某几个标签的照片；导出时每个标签一个文件夹，文件按标签名重命名，带多个标签的照片每个文件夹里各有一份
-- 100% 查看、眼部特写（人眼，以及猫、狗、鸟、马、羊、牛等动物的眼睛）、对焦点显示（尼康、佳能、索尼、富士、松下、宾得、理光）
-- 2 / 3 / 4 张并排对比，每一格可单独换照片、单独翻页，也能在连拍里任选几帧；缩放和平移可同步；列表里选中几张可直接对比
-- 构图线、水平仪（相机记录的倾斜和俯仰）、裁剪预览（可输入任意比例，可按水平仪一键拉直；确认后导出时生效）
-- 直方图，以及画面上的过曝 / 欠曝警告
-- 进度按文件夹自动保存，下次打开接着选；选中、排除、标签、滤镜、裁剪、旋转和自定义顺序还会另存一份到照片旁边的 `.sift.json`，在另一台电脑上打开同一个文件夹（NAS、同步盘、移动硬盘）也能接着选，两台电脑同时开着也会互相跟上（可在“设置 → 通用”里关掉）
+- 桌面版默认按文件夹树浏览。要一起看存储卡里各级目录的照片，在排序菜单中切到「平铺」。可按文件名、拍摄时间、星级或文件大小排序，也可拖动照片自定义顺序。
+- 同名 RAW 和 JPEG 可配成一张。连拍和像素偏移序列可折叠成组，展开后能单独选帧。文件夹里新增或移除照片时，列表会自动刷新。
+- 输入文件名搜索，或组合旗标、星级、标签、HDR、文件类型、相机、镜头和焦段筛选。点「未打星」继续挑剩下的照片，同时选 4★ 和 5★ 就只看这两档。
+- 点缩略图左上角的圆圈、拖框、按住 `Shift` 选一段，或按住 `⌘` / `Ctrl` 增减单张。手机上长按进入多选。切换筛选时默认保留选择，隐藏项不会参与对当前选择的批量操作。
 
-**滤镜**
+**查看与对比**
 
-- 导入 `.cube`、`.3dl`、HaldCLUT `.png`、松下 `.vlt` 和尼康 `.NP3`
-- 有 RAW 的照片从 RAW 渲染，不会叠在机内风格上
-- 滤镜对比墙、批量套用、把照片里的云创 / 自定义配方存成 NP3
-- 套了滤镜或裁剪的照片导出为渲染后的 JPEG，其余原样复制
+- 桌面版可从系统的「打开方式」进入，也可把照片拖进窗口。用胶片条翻看同一文件夹，按 `Esc` 回到网格。可自定义滚轮和双击行为，复制图片，在访达或资源管理器中定位文件，或全屏放映幻灯片。
+- 打开信息栏查看拍摄参数、直方图、过曝和欠曝警告。可放大到 100% 检查眼睛，或查看相机记录的对焦区域。对比 2–4 张时，每一格都能独立换图，也能联动缩放和平移。
+- macOS 可通过系统授权从「照片」打开相簿，选片时使用缓存中的副本。Apple Live Photo 可以播放，macOS 和 Windows 还可以把一组连拍做成实况照片。
 
-**其他**
+**保存进度与星级**
 
-- 导出：复制 / 重命名、按标签分文件夹、按文件名找回 RAW、带参数的相框；选中几张后可以只导出选中的
-- 在原文件夹里按网格顺序批量重命名照片（桌面版）：RAW+JPG、XMP 等附属文件和实况照片的视频一起改名，标记、标签、滤镜跟着照片走，可以撤销
-- 水印：文字（自动填入年份、作者、版权、相机参数等）或图片 Logo（PNG、JPG、SVG 等，可去掉纯色背景）；九宫格位置或在预览上拖到任意处，平铺、倾斜、自动黑白、阴影；可存多个水印随时切换
-- 局域网传输：手机扫码下载原片或把照片发回电脑
-- 快捷键按左手放键盘、右手握鼠标来排，全部可改（设置 → 快捷键）；按 `` ` `` 看键位图
-- 看图时滚轮可以设成缩放、切换照片或移动画面，双击照片可以设成放大或返回列表（设置 → 通用）
-- 应用内更新：官方 macOS / Windows 安装包在后台检查并下载新版本，只下载变了的部分，重启或退出时装好
+- Sift 在本机按文件夹保存进度。桌面版还默认把旗标、标签、滤镜、裁剪、旋转、曝光、曲线和自定义顺序写入照片旁的 `.sift.json`。在另一台电脑上打开同一份共享文件夹，就能接着选。
+- 星级另存。打星时，Sift 可直接更新照片里的评分字段，包括部分未锁定的 RAW。无法写入或照片已锁定时，使用同名 `.xmp` 旁车文件。已有的尼康、Capture One 或 DxO 旁车也可能同步星级。
+- 「设置 → 通用」可分别关闭文件夹结果保存和 XMP 标记与标签同步。两者都不控制星级写入。要让原文件保持逐字节不变，请在副本上操作。详见[隐私声明](PRIVACY.md)。
 
-**看图**
+**调整与交付**
 
-- 可以当作系统的看图软件：安装后 Sift 出现在照片的“打开方式”里（JPG、PNG、WebP、GIF、BMP、TIFF、HEIF 和各家 RAW），也可以设成默认程序；双击一张照片直接在大图里打开它，左右翻看同一文件夹里的其他照片，按 Esc 回到这个文件夹的网格。Sift 已经开着时，新打开的照片在原窗口里显示
-- “打开照片…”（`⌘O` / `Ctrl+O`）和把一张照片拖进窗口，效果一样
-- 比窗口小的图片按原始尺寸显示，不再放大糊掉（设置里可以改回放大铺满）；PNG、WebP、GIF、BMP 直接显示原文件，透明部分显示为棋盘格，GIF 会动；放大到 200% 以上时像素清清楚楚
-- `=` / `-` 逐级放大、缩小（25%、50%、75%、100%……），`⌘0` / `Ctrl+0` 适合窗口，`Home` / `End` 跳到第一张 / 最后一张；放大后翻页保持同样的比例和位置，回到适合窗口才恢复
-- 幻灯片放映（`P`）：全屏、隐藏界面，每张停留 2–10 秒，放完从头再来；按 Esc 停止
-- `⌘C` / `Ctrl+C` 把图片拷贝到剪贴板，可以直接粘贴进聊天软件或文档；信息栏显示照片所在的位置，点一下在访达或资源管理器里显示
-- 窗口标题显示正在看的文件名；Windows 上 `F11` 全屏
+- 在滤镜墙上对比效果，批量套用滤镜，或从支持的尼康照片中提取优化校准配方，保存为 NP3。还可调整曝光和曲线、旋转、输入裁剪比例，或依据相机记录的水平仪读数拉直。
+- 导出时可复制原片、生成调整后的 JPEG、加参数相框或文字和图片水印。按标签分文件夹时，有多个标签的照片会分别进入对应目录。还可以按选中的 JPEG 文件名找回 RAW。
+- 桌面版支持按网格顺序批量改名，配对文件、关联的 XMP 和实况视频一起改，可撤销。局域网传输支持扫码下载原片或发回文件，建议在可信网络使用。
 
 <details>
 <summary><b>常用快捷键</b></summary>
 
-- `A` / `D` 或 `←` / `→`：上一张 / 下一张
-- `W` / `S` 或 `↑` / `↓`：上一组 / 下一组（连拍、像素偏移）
-- `F` / `X`：选中 / 排除（再按一次取消）；`Shift+F`：取消标记
-- `0`–`5`：星级
-- `T`：标签；`Shift+1`–`Shift+9`：打上 / 去掉第 1–9 个标签
-- `Z`：100% / 适合窗口
-- `E`：眼部特写
-- `Q`：对焦点（关掉后一直关着，再按一次才显示）
-- `V`：原片（无滤镜）；`Shift+V`：滤镜对比墙
-- `⌘A` / `⌘D`：上一个 / 下一个滤镜（Windows 为 Ctrl）
-- `B`：过曝 / 欠曝警告
-- `L`：水平仪
-- `G` / `Shift+G`：下一种 / 上一种构图线；`Alt+G`：旋转构图线
-- `R`：裁剪预览；`Alt+A` / `Alt+D`：向左 / 向右旋转 90°
-- `C`：对比（列表里选中 2–4 张时直接对比它们）；`Shift+C`：对比张数；`Shift+Tab`：切换到下一格；`Alt+C`：同步缩放
-- `Tab`：信息栏 / 图库快速检查器
-- `⌘E`：用外部软件编辑；`⌘R`：刷新文件夹（Windows 为 Ctrl）
-- `空格`：隐藏界面
-- `=` / `-`：放大 / 缩小；`⌘0`：适合窗口；`Home` / `End`：第一张 / 最后一张
-- `P`：幻灯片放映
-- `⌘C`：拷贝图片；`⌘O`：打开照片（Windows 为 Ctrl）
-- `⌘K`：全局命令面板；`⌘F`：搜索文件名；`⌘\`：折叠 / 展开侧边栏；`⌘,`：打开 / 关闭设置（Windows 为 Ctrl）
-- `` ` ``：键位图
+以下是桌面版的默认键位。Windows 上用 `Ctrl` 代替 `⌘`，Mac 上的 `Alt` 对应 `Option`。可在「设置 → 快捷键」查看和调整。
+
+| 操作 | 按键 |
+| --- | --- |
+| 上一张、下一张 | `A` / `D` 或 `←` / `→` |
+| 上一组、下一组 | `W` / `S` 或 `↑` / `↓` |
+| 第一张、最后一张 | `Home` / `End` |
+| 选中、排除、取消标记 | `F` / `X` / `Shift+F` |
+| 打星、清除星级 | `1`–`5`、`0` |
+| 打开标签、切换前 9 个标签 | `T`、`Shift+1`–`Shift+9` |
+| 100% 与适合窗口切换、眼部特写、对焦点 | `Z`、`E`、`Q` |
+| 放大、缩小、适合窗口 | `=` / `-`、`⌘0` |
+| 无滤镜原片、滤镜墙 | `V`、`Shift+V` |
+| 查看页上一个、下一个滤镜 | `⌘A` / `⌘D` |
+| 过曝和欠曝警告、水平仪 | `B`、`L` |
+| 下一种、上一种构图线、旋转构图线 | `G` / `Shift+G`、`Alt+G` |
+| 裁剪与拉直、向左或向右旋转 90° | `R`、`Alt+A` / `Alt+D` |
+| 对比、切换张数、切换到下一格、联动缩放 | `C`、`Shift+C`、`Shift+Tab`、`Alt+C` |
+| 信息栏或图库检查器、查看页隐藏界面 | `Tab`、`空格` |
+| 打开照片、拷贝图片、用外部软件编辑 | `⌘O`、`⌘C`、`⌘E` |
+| 刷新文件夹、搜索文件名、切换边栏 | `⌘R`、`⌘F`、`⌘\` |
+| 命令面板、设置、键位图 | `⌘K`、`⌘,`、<kbd>&#96;</kbd> |
+| 幻灯片、Windows 全屏 | `P`、`F11` |
 
 </details>
 
 ## 支持的格式
 
-| 类型 | 格式 |
+| 类型 | 格式与机型 |
 | --- | --- |
-| 图片 | JPEG、HEIF（`.heic`、`.heif`、`.hif`）、AVIF（`.avif`）、JPEG XL（`.jxl`）、PNG、WebP、BMP、GIF、TIFF |
-| RAW | CR3（含 HDR PQ HEVC）、CR2、NEF、NRW、ARW、ARQ、SR2、SRF、DNG、RAF、ORF、RW2、RWL、PEF、3FR、FFF、IIQ、ERF、SRW、X3F、GPR、CRM |
-| 对焦点 | 尼康（Z 无反与单反相位对焦）、佳能、索尼、富士、奥林巴斯 / OM System、松下（含徕卡 D-Lux、C-Lux、V-Lux 等松下代工机型）、宾得、理光 GR |
+| 图片 | JPEG、HEIF（HEIC、HIF）、AVIF、JPEG XL、PNG、WebP、BMP、GIF、TIFF |
+| RAW | CR3（含 HDR PQ 的 HEVC 预览）、CR2、CRM、NEF、NEFX、NRW、ARW、ARQ、SR2、SRF、DNG、RAF、ORF、RW2、RWL、PEF、3FR、FFF、IIQ、ERF、SRW、X3F、GPR |
+| 对焦区域 | 尼康、佳能、索尼、富士、奥林巴斯 / OM System、松下、部分徕卡机型、宾得、理光 GR |
 | 滤镜 | `.cube`、`.3dl`、HaldCLUT `.png`、松下 `.vlt`、尼康 `.NP3` |
-| 旁车与动态 | `.xmp`、尼康 `.nksc`、Capture One `.cos`、DxO `.dop`；Apple Live Photo 与 Android / Samsung Motion Photos |
+| 旁车 | XMP `.xmp`、尼康 `.nksc`、Capture One `.cos`、DxO `.dop` |
+| 动态照片 | Apple Live Photo、Android / Samsung Motion Photo |
 
-尼康 High Efficiency（HE / HE\*）NEF 的“无滤镜原片”在 Apple 平台用系统解码器；Windows 和 Android 自带的解码器读不了这种文件，仍可用内嵌预览选片。
+**预览与显影。** 能读取内嵌预览的 RAW，通常可以直接选片。预览分辨率、完整显影和对焦区域显示取决于机型、压缩方式、拍摄设置及平台。相机没记录对焦区域时，Sift 不会凭空画一个框。
 
-HEIF（手机的 HEIC、相机的 HIF）与 AVIF 在 Apple 平台用系统解码，Windows 和 Android 用内置的解码器。广色域照片转成 sRGB 显示。
+**尼康。** 官方 macOS 和 Windows x64 安装包内置尼康 NEF/NRW Image SDK。仅从本仓库构建的版本不含该引擎，NP3 按参数近似还原。尼康高效率 NEF（HE / HE\*）在没有尼康引擎时能否完整显影取决于系统解码支持，可用的内嵌预览仍可用于选片。
 
-HDR：带增益图的 JPG、HEIC（iPhone、安卓手机，跨平台支持 ISO 21496-1 与 Apple 增益图）、相机的 HDR HEIF / Canon CR3 HDR PQ 与 HDR JPEG XL 在列表里有“HDR”角标，可以只看 HDR 照片；在支持 HDR 的屏幕上按 HDR 亮度显示（macOS 26 起；Windows 需要 WebView2 116 或更新），设置里可以关掉。导出时保留 HDR：复制、去掉拍摄信息和旋转不重新压缩，裁剪、缩小、加水印后导出带增益图的 JPG。缩略图、直方图和滤镜按普通照片处理。
+**色彩与 HDR。** HEIF 在 Apple 平台优先使用系统解码，失败时可回退到内置解码器。Windows 和 Android 使用内置解码器。AVIF 大图由系统 WebView 显示，部分平台可能无法生成缩略图。普通预览和滤镜以 sRGB 处理，Sift 会读取可用的色彩配置和 EXIF 色彩空间。
 
-色彩：照片按自己带的色彩配置文件读取，没有配置文件的按相机记下的色彩空间读取（相机设成 Adobe RGB 时会写进 EXIF 或厂商信息），再统一转成 sRGB，所以缩略图、滤镜、直方图和导出的照片颜色一致。
+Sift 可识别带增益图的 JPEG 和 HEIC、PQ 或 HLG 编码的 HEIF、佳能 CR3 HDR PQ 和 HDR JPEG XL。实际 HDR 显示取决于系统、显示器和 WebView。部分编辑操作可导出带增益图的 JPEG，缩略图、直方图和滤镜按普通动态范围处理。
 
 ## 构建
 
-Sift 由 Rust 核心、Tauri 2 外壳和 React/TypeScript 界面组成。需要 Rust（stable）、Node 22、pnpm。
+需要 Rust stable、Node.js 22、pnpm 11 和 Tauri 2 的平台依赖。安装依赖后启动开发窗口。
 
 ```bash
-pnpm install
-```
-
-```bash
+pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
-```bash
-pnpm tauri build
-```
+运行 `pnpm tauri build` 生成桌面安装包。macOS 输出到 `target/release/bundle/dmg/`，Windows 输出到 `target/release/bundle/nsis/`。iOS 和 Android 的构建命令见 [AGENTS.md](AGENTS.md)。
 
-- macOS 安装包在 `target/release/bundle/dmg/`，Windows 在 `target/release/bundle/nsis/`
-- 每次推送和 pull request，GitHub Actions 都会构建一个 Windows 测试安装包，在该次运行的 Artifacts 里下载
-- 正式版本由推送 `v*` 标签触发构建，流程见 [CONTRIBUTING.md](CONTRIBUTING.md#发版)
-- iOS / Android 的命令见 [AGENTS.md](AGENTS.md)
+推送到 `main` 或提交 PR 会触发 [CI](.github/workflows/ci.yml)。通过后可在该次运行的 Artifacts 中下载 Windows 测试安装包。推送 `v*` 标签会触发正式构建，详见[发版流程](CONTRIBUTING.md#发版)。
 
 ## 开发
 
 ```bash
-cargo test -p sift-core
-```
-
-```bash
-cargo clippy --workspace
-```
-
-```bash
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked
 pnpm typecheck
 ```
 
-目录：
+[真实相机文件测试](crates/sift-core/tests/samples.rs)需要先运行 `bash samples/fetch.sh` 下载公开样张。没有样张时，这些测试不会检查实际照片。安装 ExifTool 后还可核对相机记录的字段。
 
-- `crates/sift-core`：不依赖界面的核心。容器解析、内嵌预览、EXIF、对焦点、星级、人脸与动物检测、RAW 显影、滤镜、尼康引擎、直方图、导出
-- `src-tauri`：命令、`sift://` 图片协议、局域网传输
-- `src`：界面。状态在 `lib/store.ts`，文案在 `lib/i18n.ts`（中 / 英）
+- [sift-core](crates/sift-core) 负责文件解析、元数据、对焦点、识别模型、显影、滤镜和导出。[sift-delta](crates/sift-delta) 负责增量更新。
+- [src-tauri](src-tauri) 提供桌面和移动端命令、`sift://` 图片协议与局域网传输。
+- [src](src) 是 React 和 TypeScript 界面。[store.ts](src/lib/store.ts) 管理状态，[i18n.ts](src/lib/i18n.ts) 管理中英文文案。
 
-检查单个文件、无窗口截图检查界面的方法，以及容易踩的坑，都写在 [AGENTS.md](AGENTS.md)。这页的截图和动图怎么生成见 [docs/readme](docs/readme/README.md)，接下来打算做的功能记在 [docs/roadmap.md](docs/roadmap.md)。参与贡献请看 [CONTRIBUTING.md](CONTRIBUTING.md)，安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
+[开发说明](AGENTS.md) · [截图和样片来源](docs/readme/README.md) · [路线图](docs/roadmap.md) · [参与贡献](CONTRIBUTING.md) · [安全报告](SECURITY.md)
 
 ## 致谢
 
-Sift 起源于 [Anicrop Studio](https://github.com/R4ksh4/AnicropStudio)（R4ksh4，Apache-2.0）——一个为漫展返图打造的 Windows 选片工作台。Sift 用 Rust 和 TypeScript 重写了它，带到 macOS、Windows、iOS 和 Android 上；眼部特写、原厂对焦点、文件内打星、按选片找回 RAW、对比、构图线、参数相框这些功能和思路都来自 Anicrop Studio。
+Sift 起源于 [Anicrop Studio](https://github.com/R4ksh4/AnicropStudio)，这是 R4ksh4 和贡献者以 Apache-2.0 发布的 Windows 漫展选片工具。Sift 用 Rust 与 TypeScript 重写，沿用了眼部特写、原厂对焦点、文件内打星、按选片找回 RAW、并排对比、构图线和参数相框等设计。
 
-- [Anicrop Studio](https://github.com/R4ksh4/AnicropStudio)：Sift 的起点，作者 R4ksh4 及其贡献者（Apache-2.0）
-- [rawler / dnglab](https://github.com/dnglab/dnglab)：RAW 显影（LGPL-2.1）
-- [heifer](https://github.com/HarpeLm/Heifer)：在 Windows 和 Android 上解码 HEIF（MIT / Apache-2.0）
-- [still265](https://github.com/LegeApp/bpg-rs)：在 Windows 上把实况照片的静态照片编码成 HEIF（GPL-2.0-or-later，含译自 x265 的代码）
-- [tract](https://github.com/sonos/tract)：在本机运行识别模型
-- [Tauri](https://tauri.app)、[React](https://react.dev)、[zustand](https://github.com/pmndrs/zustand)
-- [raw.pixls.us](https://raw.pixls.us)：测试用样张
-- 本页截图里的动物照片来自 Wikimedia Commons，均为 CC0，作者见 [docs/readme](docs/readme/README.md#照片来源)
-- 识别模型与字体见下方
+- [rawler / dnglab](https://github.com/dnglab/dnglab) 用于 RAW 显影（LGPL-2.1）。
+- [heifer](https://github.com/HarpeLm/Heifer) 用于 HEIF 解码（MIT / Apache-2.0）。
+- [still265](https://github.com/LegeApp/bpg-rs) 在 Windows 上编码实况照片的 HEIF 静态图（GPL-2.0-or-later，含译自 x265 的代码）。
+- [tract](https://github.com/sonos/tract) 在本机运行识别模型。应用界面使用 [Tauri](https://tauri.app)、[React](https://react.dev) 和 [zustand](https://github.com/pmndrs/zustand)。
+- 测试用 RAW 样张来自 [raw.pixls.us](https://raw.pixls.us)。截图中的 CC0 动物照片来自 Wikimedia Commons，作者见[照片来源](docs/readme/README.md#照片来源)。
 
 ## 许可
 
-Sift 以 [GPL-3.0-or-later](LICENSE) 许可开源：可以自由使用、修改和再分发，但分发修改版或基于 Sift 的作品时，必须同样以 GPL-3.0 开源并提供完整源码。版权、来源声明和附加许可见 [NOTICE](NOTICE)，第三方组件见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；每个 Release 附带全部 Rust 依赖的许可全文 `THIRD-PARTY-LICENSES.html`。
+Sift 的开源代码采用 [GPL-3.0-or-later](LICENSE)。版权、项目来源与附加许可见 [NOTICE](NOTICE)，第三方组件见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。正式版附件 `THIRD-PARTY-LICENSES.html` 收录 Rust 依赖的许可全文。
 
-Anicrop Studio 采用 Apache-2.0，Apache-2.0 允许其衍生作品以 GPL-3.0 分发；所用依赖（含 LGPL-2.1 的 rawler、MPL-2.0 的若干 crate）都与 GPL-3.0 兼容。
+尼康 SDK 归尼康所有。官方安装包依照[尼康 SDK 使用条款](NIKON_SDK_TERMS.md)包含该 SDK 和独立的 `sift-nikon` 助手。两者不在本仓库内，也不适用 Sift 的 GPL 许可。助手通过本机套接字与 Sift 通信。[NOTICE](NOTICE) 按 GPL 第 7 条授予组合分发的附加许可。Nikon、Canon、Sony、Fujifilm 等商标归各自所有者所有，Sift 与这些公司没有关联。
 
-尼康 SDK 归尼康所有，经尼康授权内置在官方安装包里，不适用 GPL，使用条款见 [NIKON_SDK_TERMS.md](NIKON_SDK_TERMS.md)；驱动它的 `sift-nikon` 程序因尼康许可的保密条款无法公开源码，是一个独立的可执行文件，Sift 通过本机套接字和它通信。NOTICE 里按 GPL-3.0 第 7 条附加了一条许可，允许这样组合分发。Nikon、Canon、Sony、Fujifilm 等是各自所有者的商标，Sift 与这些公司没有关联。
+随应用分发的[模型与字体](crates/sift-core/assets)包括 YuNet 人脸检测模型（OpenCV Zoo，MIT）、YOLOX-Tiny 物体检测模型（Megvii，Apache-2.0）、RTMPose-m AP-10K 动物关键点模型（OpenMMLab MMPose，Apache-2.0，AP-10K 数据集为 CC BY 4.0）和用于参数相框与文字水印的 Inter 字体（SIL OFL 1.1）。
 
-随应用分发的识别模型与字体（在 `crates/sift-core/assets`）：
-
-- YuNet 人脸检测（OpenCV Zoo，MIT）
-- YOLOX-Tiny 物体检测（Megvii，Apache-2.0），用来找动物
-- RTMPose-m AP-10K 动物关键点（OpenMMLab MMPose，Apache-2.0；AP-10K 数据集为 CC BY 4.0），用来找动物的眼睛
-- Inter 字体（SIL OFL 1.1），用于参数相框
+[在爱发电支持 Sift 的开发](https://afdian.com/a/kinyo) · [反馈问题](https://github.com/kinyokun/sift/issues)

@@ -3,7 +3,9 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PRESETS, api } from "../lib/api";
 import { chooseEditor, editorName } from "../lib/editor";
 import { addPresets, importLooks } from "../lib/looks";
-import { useT } from "../lib/i18n";
+import { resolveLang, useT } from "../lib/i18n";
+import privacyZh from "../../PRIVACY.md?raw";
+import privacyEn from "../../PRIVACY.en.md?raw";
 import { ACTIONS, DEFAULT_KEYS, comboOf, keyCaps, type Action } from "../lib/shortcuts";
 import {
   DEFAULT_INSPECTOR_LAYOUT,
@@ -41,6 +43,37 @@ const SLIDESHOW_SECONDS = [2, 3, 5, 10];
 
 function openLink(url: string) {
   openUrl(url).catch((e) => useStore.getState().notify(String(e)));
+}
+
+/** Local text only. Open the feedback link only on request. */
+function privacyText(text: string) {
+  return text.split(/(\[[^\]]+\]\([^)]+\))/).map((part, i) => {
+    const link = part.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+    if (!link) return part;
+    const [, label, url] = link;
+    if (url !== `${REPO}/issues`) return label;
+    return <button key={i} className="link" onClick={() => openLink(url)}>{label}</button>;
+  });
+}
+
+export function PrivacySheet({ onClose }: { onClose: () => void }) {
+  const t = useT();
+  const lang = useStore((s) => resolveLang(s.settings.lang));
+  const content = lang === "zh" ? privacyZh : privacyEn;
+  const article = useRef<HTMLElement>(null);
+  useEffect(() => article.current?.focus({ preventScroll: true }), []);
+  return (
+    <Sheet title={t.privacy} className="privacy-sheet" onClose={onClose}>
+      <article ref={article} lang={lang} tabIndex={-1}>
+        {content.trim().split(/\r?\n\s*\r?\n/).map((block, i) => {
+          // The sheet title and app language setting replace the title and language switch in the file.
+          if (block.startsWith("# ") || /^\[[^\]]+\]\(PRIVACY(?:\.en)?\.md\)$/.test(block)) return null;
+          if (block.startsWith("## ")) return <h3 key={i}>{block.slice(3)}</h3>;
+          return <p key={i}>{privacyText(block)}</p>;
+        })}
+      </article>
+    </Sheet>
+  );
 }
 
 function KeyCap({ children }: { children: React.ReactNode }) {
@@ -337,6 +370,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
   }, [initialTab]);
   const [capturing, setCapturing] = useState<Action | null>(null);
   const [keyQuery, setKeyQuery] = useState("");
+  const [privacyOpen, setPrivacyOpen] = useState(false);
   const [cacheBytes, setCacheBytes] = useState<number | null>(null);
   const mobile = !!info?.mobile;
   const library = useStore((s) => s.library);
@@ -415,6 +449,8 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
       ))}
     </nav>
   ) : undefined;
+
+  if (privacyOpen) return <PrivacySheet onClose={() => setPrivacyOpen(false)} />;
 
   const activeTabLabel = tabs.find((item) => item.value === tab)?.label ?? "";
 
@@ -686,6 +722,10 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
             </Row>
           </div>
           <div className="group">
+            <button className="row tappable privacy-row" onClick={() => setPrivacyOpen(true)}>
+              <span>{t.privacy}</span>
+              <Icon name="chevronRight" size={15} />
+            </button>
             <Row label={t.changelog}>
               <button className="link" onClick={() => useStore.getState().setSheet("changelog")}>
                 {t.view}

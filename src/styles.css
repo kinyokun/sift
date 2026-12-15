@@ -7520,6 +7520,50 @@ textarea.text {
   -webkit-user-select: text;
 }
 
+.privacy-row {
+  width: 100%;
+  text-align: left;
+}
+
+.privacy-row svg {
+  color: var(--text-2);
+}
+
+.sheet.privacy-sheet {
+  width: min(660px, 100%);
+}
+
+.privacy-sheet article {
+  font-size: 14px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.privacy-sheet article > p:first-child {
+  margin-top: 0;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.privacy-sheet h3 {
+  font-size: 15px;
+  font-weight: 650;
+  margin: 20px 0 4px;
+}
+
+.privacy-sheet p {
+  margin: 8px 0;
+}
+
+.privacy-sheet .link {
+  display: inline;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .update {
   display: flex;
   flex-direction: column;

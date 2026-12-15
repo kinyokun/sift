@@ -279,6 +279,10 @@ export function Welcome() {
             <span>{t.keysTitle}</span>
           </button>
         )}
+        <button className="welcome-pill" onClick={() => setSheet("privacy")}>
+          <Icon name="lock" size={13} />
+          <span>{t.privacy}</span>
+        </button>
         <button className="welcome-pill" onClick={() => setSheet("help")}>
           <Icon name="help" size={13} />
           <span>{t.help}</span>

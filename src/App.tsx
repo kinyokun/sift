@@ -17,7 +17,7 @@ import { UnlockSheet } from "./sheets/Unlock";
 import { ExportSheet, FindRawSheet, RenameSheet, TransferSheet } from "./sheets/Export";
 import { KeysOverlay } from "./sheets/Keys";
 import { ApplePhotosSheet } from "./sheets/Photos";
-import { HelpSheet, SettingsSheet } from "./sheets/Settings";
+import { HelpSheet, PrivacySheet, SettingsSheet } from "./sheets/Settings";
 import { LooksSheet } from "./sheets/Looks";
 import { ChangelogSheet, UpdateSheet } from "./sheets/Update";
 import { Tips } from "./ui/Tip";
@@ -212,6 +212,7 @@ export function App() {
       {sheet === "transfer" && folder && <TransferSheet onClose={close} />}
       {sheet === "settings" && <SettingsSheet onClose={close} />}
       {sheet === "help" && <HelpSheet onClose={close} />}
+      {sheet === "privacy" && <PrivacySheet onClose={close} />}
       {sheet === "keys" && <KeysOverlay onClose={close} />}
       {sheet === "update" && <UpdateSheet onClose={close} />}
       {sheet === "changelog" && <ChangelogSheet onClose={() => setSheet("settings")} />}

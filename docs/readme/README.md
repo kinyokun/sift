@@ -1,8 +1,14 @@
 # README 用图
 
-主页（[README.md](../../README.md)、[README.en.md](../../README.en.md)）上的截图、动图和图表都在这个目录里，每张都有中文（`-zh`）和英文（`-en`）两版。它们是用真实的应用界面生成的：开发桥接（`examples/bridge`）提供真实的命令，无头 Chrome 打开开发版界面，按脚本操作后截图或录屏。照片全部是公开授权的样张，来源见下方 [照片来源](#照片来源)。
+当前首页见 [0.16.0 正式版窗口截图](v016/README.md)、[RAW 核心实测](bench-016/README.md)和[首屏实测](bench-016/startup/README.md)。下文记录早期版本的开发桥截图和动图制作流程。
 
-*Everything here is generated from the real UI in headless Chrome; the photos are public CC0 samples, credited below.*
+See the [current native screenshots](v016/README.md), [RAW measurements](bench-016/README.md) and [first-screen benchmark](bench-016/startup/README.md). The instructions below describe the previous gallery.
+
+## 历史素材
+
+早期首页使用的截图、动图和图表保留在这个目录里，每张都有中文（`-zh`）和英文（`-en`）两版。它们是用真实的应用界面生成的：开发桥接（`examples/bridge`）提供真实的命令，无头 Chrome 打开开发版界面，按脚本操作后截图或录屏。照片全部是公开授权的样张，来源见下方 [照片来源](#照片来源)。
+
+*The earlier gallery was generated from the real UI in headless Chrome; the photos are public CC0 samples, credited below.*
 
 ## 重新生成
 
