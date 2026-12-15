@@ -1294,8 +1294,8 @@ await session("tablet", { width: 1024, height: 768, mobile: true, platform: "ios
 await session("compare", desktop, async (page, shot) => {
   await openLibrary(page);
   const names = () => page.locator(".slot-name span").allTextContents();
-  const cellOf = (name) => page.locator(".cell", { has: page.locator(`img[src*="${encodeURIComponent(name)}"]`) }).first();
-  // The first cell of a burst (BURST=<part of its file name>).
+  // The first frame identifies a folded burst even when a later pick supplies the thumbnail.
+  const cellOf = (name) => page.locator(`.cell[data-id*=${JSON.stringify(name)}]`).first();
   await cellOf(process.env.BURST ?? "pied-kingfisher-0").dblclick();
   await page.locator(".tier.full.ready").first().waitFor({ timeout: 30000 });
   await page.keyboard.press("C");
@@ -1330,7 +1330,7 @@ await session("compare", desktop, async (page, shot) => {
   if (await frames.count()) {
     console.log(`[compare] strip marks: ${JSON.stringify(await page.locator(".stack-strip-frames i.slot-mark").allTextContents())}`);
     const last = frames.last();
-    const title = await last.getAttribute("title");
+    const title = await last.getAttribute("aria-label");
     await last.click();
     console.log(`[compare] last burst frame ${title} into pane 1: ${(await names())[0]}`);
     await shot("burst");
@@ -1459,8 +1459,20 @@ await session("compare-phone", phone, async (page, shot) => {
   await page.locator('.dock [aria-label="对比"]').tap();
   const boxes = await page.locator(".slot").evaluateAll((els) => els.map((e) => [Math.round(e.getBoundingClientRect().x), Math.round(e.getBoundingClientRect().y)]));
   console.log(`[compare-phone] pane positions: ${JSON.stringify(boxes)} (want one above the other)`);
+  const clipped = await page.locator(".dock-capsule button").evaluateAll((buttons) =>
+    buttons.filter((b) => {
+      const r = b.getBoundingClientRect();
+      return r.left < 0 || r.right > innerWidth || !b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }).map((b) => b.getAttribute("aria-label") || b.textContent),
+  );
+  if (clipped.length) throw Error(`Unreachable compare controls: ${clipped.join(", ")}`);
   await shot("two");
   await page.locator(".pane-count button", { hasText: "4" }).tap();
+  await page.waitForFunction(() => {
+    const slots = [...document.querySelectorAll(".slot")];
+    return slots.length === 4 && slots.every((slot) => [...slot.querySelectorAll("img.tier")].some((img) => img.complete && img.naturalWidth));
+  });
+  console.log("[compare-phone] four panes loaded after tapping 4");
   await shot("four");
 });
 

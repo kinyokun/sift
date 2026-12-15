@@ -102,6 +102,23 @@ export function App() {
       .catch(() => {});
   }, [theme]);
 
+  // Keep expensive RAW buffers warm for a quick round trip to the grid.
+  // Reopening the viewer or an export cancels the pending release.
+  const editing = !!viewer || !!sheet;
+  useEffect(() => {
+    if (editing) return;
+    let active = true;
+    const release = async () => {
+      const done = await api.releaseRenderMemory().catch(() => true);
+      if (active && !done) timer = window.setTimeout(release, 30_000);
+    };
+    let timer = window.setTimeout(release, 30_000);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [editing, folder]);
+
   // The menu bar on macOS is made outside the window.
   useEffect(() => {
     api.setMenuLanguage(resolveLang(lang)).catch(() => {});

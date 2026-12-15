@@ -2630,6 +2630,12 @@ button.crumb:hover {
   opacity: 0.72;
 }
 
+.filter-hidden-count {
+  color: var(--text-2);
+  font-size: 11.5px;
+  padding-inline: 4px;
+}
+
 .filter-pill-reset {
   height: 23px;
   padding: 0 8px;
@@ -5268,6 +5274,11 @@ button.crumb:hover {
 
 .straighten .slider {
   width: 140px;
+}
+
+/* Reserve the widest angle (-45.00) so a digit can't move the centred bar under the pointer. */
+.straighten .num-field input {
+  width: 6ch;
 }
 
 
@@ -8445,6 +8456,20 @@ textarea.text {
 
   .sheet.tabbed {
     height: 92vh;
+  }
+}
+
+@media (max-width: 370px) {
+  .dock-tools {
+    gap: 0;
+  }
+
+  .dock-tools .dock-sep {
+    margin-inline: 1px;
+  }
+
+  .dock-tools .icon-button {
+    width: 31px;
   }
 }
 

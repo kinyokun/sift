@@ -11,8 +11,8 @@ pub type LookBaseEntry = ((PathBuf, u32), Arc<image::RgbImage>);
 /// A RAW file decoded into linear data, with the modification time it had.
 pub type LinearEntry = (PathBuf, Option<std::time::SystemTime>, Arc<sift_core::develop::Linear>);
 
-/// Byte budget for the in-memory hot cache serving `sift://` requests (96 MiB).
-pub const MEM_CACHE_BYTES: usize = 96 * 1024 * 1024;
+/// Byte budget for the in-memory hot cache serving `sift://` requests (96 MiB on desktop, 32 MiB on mobile).
+pub const MEM_CACHE_BYTES: usize = if cfg!(mobile) { 32 << 20 } else { 96 << 20 };
 /// Skip caching single payloads larger than this in RAM so one huge file never evicts the grid.
 const MEM_CACHE_MAX_ENTRY: usize = 24 * 1024 * 1024;
 /// Upper bound on cached `fs::metadata` stamps kept in memory.
@@ -155,45 +155,52 @@ pub struct MemLru {
     cap: usize,
     used: usize,
     clock: u64,
-    map: HashMap<PathBuf, LruEntry>,
+    map: HashMap<Arc<Path>, LruEntry>,
+    // Share each path with the lookup table. Evicting a large photo no longer
+    // scans thousands of thumbnails under the mutex for every victim.
+    by_age: std::collections::BTreeMap<u64, Arc<Path>>,
 }
 
 impl MemLru {
     pub fn new(cap: usize) -> MemLru {
-        MemLru { cap, used: 0, clock: 0, map: HashMap::new() }
+        MemLru { cap, used: 0, clock: 0, map: HashMap::new(), by_age: Default::default() }
     }
 
     pub fn get(&mut self, key: &Path) -> Option<Arc<Vec<u8>>> {
         let entry = self.map.get_mut(key)?;
-        self.clock += 1;
-        entry.touched = self.clock;
+        if entry.touched != self.clock {
+            let path = self.by_age.remove(&entry.touched).expect("cached entry has an age");
+            self.clock += 1;
+            entry.touched = self.clock;
+            self.by_age.insert(self.clock, path);
+        }
         Some(entry.data.clone())
     }
 
     pub fn put(&mut self, key: PathBuf, data: Arc<Vec<u8>>) {
-        let size = data.len();
-        if size == 0 || size > MEM_CACHE_MAX_ENTRY || size > self.cap {
+        if let Some(old) = self.map.remove(key.as_path()) {
+            self.by_age.remove(&old.touched);
+            self.used -= old.data.capacity();
+        }
+        let size = data.capacity();
+        if data.is_empty() || size > MEM_CACHE_MAX_ENTRY || size > self.cap {
             return;
         }
-        if let Some(old) = self.map.remove(&key) {
-            self.used = self.used.saturating_sub(old.data.len());
-        }
         while self.used + size > self.cap {
-            let Some(victim) = self.map.iter().min_by_key(|(_, e)| e.touched).map(|(k, _)| k.clone()) else {
-                break;
-            };
+            let Some((_, victim)) = self.by_age.pop_first() else { break };
             if let Some(removed) = self.map.remove(&victim) {
-                self.used = self.used.saturating_sub(removed.data.len());
+                self.used -= removed.data.capacity();
             }
         }
         self.clock += 1;
         self.used += size;
+        let key: Arc<Path> = key.into();
+        self.by_age.insert(self.clock, key.clone());
         self.map.insert(key, LruEntry { data, touched: self.clock });
     }
 
     pub fn clear(&mut self) {
-        self.map.clear();
-        self.used = 0;
+        *self = Self::new(self.cap);
     }
 
     #[cfg(test)]
@@ -235,7 +242,7 @@ impl InFlight {
     pub fn run(
         &self,
         key: PathBuf,
-        make: impl FnOnce() -> sift_core::Result<Vec<u8>>,
+        make: impl FnOnce() -> sift_core::Result<Arc<Vec<u8>>>,
     ) -> sift_core::Result<Arc<Vec<u8>>> {
         let existing = {
             let mut map = self.0.lock().unwrap();
@@ -260,7 +267,7 @@ impl InFlight {
 
         let cell = self.0.lock().unwrap().get(&key).cloned().unwrap();
         let mut guard = FlightGuard { table: self, key: key.clone(), cell: cell.clone(), finished: false };
-        let res = make().map(Arc::new);
+        let res = make();
         let shared = match &res {
             Ok(data) => Ok(data.clone()),
             Err(e) => Err(e.to_string()),
@@ -273,6 +280,59 @@ impl InFlight {
         cell.1.notify_all();
         guard.finished = true;
         res
+    }
+}
+
+/// A 65-point cube alone holds over 3 MiB. Keep the working set by bytes
+/// rather than clearing the whole library when the 129th look is loaded.
+const LOOK_BYTES: usize = if cfg!(mobile) { 12 << 20 } else { 48 << 20 };
+const LOOK_BASE_BYTES: usize = if cfg!(mobile) { 16 << 20 } else { 48 << 20 };
+
+#[derive(Default)]
+pub struct LookCache {
+    loaded: VecDeque<(String, Arc<sift_core::look::Look>)>,
+    revisions: HashMap<String, u64>,
+    used: usize,
+}
+
+impl LookCache {
+    fn get(&mut self, id: &str) -> Option<(Arc<sift_core::look::Look>, u64)> {
+        let index = self.loaded.iter().position(|(key, _)| key == id)?;
+        let revision = *self.revisions.get(id)?;
+        let entry = self.loaded.remove(index)?;
+        let hit = entry.1.clone();
+        self.loaded.push_back(entry);
+        Some((hit, revision))
+    }
+
+    fn insert(&mut self, id: &str, look: Arc<sift_core::look::Look>, revision: u64) {
+        self.remove(id);
+        // Keep the small fingerprint after eviction so already-rendered previews
+        // can be found in the disk cache without reloading a large table.
+        self.revisions.insert(id.to_owned(), revision);
+        let bytes = look.heap_bytes();
+        if bytes > LOOK_BYTES {
+            return;
+        }
+        while self.used + bytes > LOOK_BYTES || self.loaded.len() >= 128 {
+            let Some((_, old)) = self.loaded.pop_front() else { break };
+            self.used -= old.heap_bytes();
+        }
+        self.loaded.push_back((id.to_owned(), look));
+        self.used += bytes;
+    }
+
+    pub fn remove(&mut self, id: &str) {
+        self.revisions.remove(id);
+        if let Some(i) = self.loaded.iter().position(|(key, _)| key == id) {
+            if let Some((_, old)) = self.loaded.remove(i) {
+                self.used -= old.heap_bytes();
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -294,7 +354,7 @@ pub struct AppState {
     pub warming: std::sync::atomic::AtomicU64,
     /// Priority + LIFO scheduler for `sift://` decodes so rapid scrolling never starves visible images.
     pub images: ImageScheduler,
-    /// Hot in-memory LRU cache (96 MiB) for `sift://` encoded responses.
+    /// Hot in-memory LRU cache (96 MiB on desktop, 32 MiB on mobile) for `sift://` encoded responses.
     pub mem_cache: Mutex<MemLru>,
     /// Single-flight deduplication for concurrent decodes of the same cache entry.
     pub inflight: InFlight,
@@ -303,7 +363,8 @@ pub struct AppState {
     pub stat_cache: RwLock<HashMap<PathBuf, FileStamp>>,
     pub transfer: Mutex<Option<crate::transfer::Handle>>,
     /// Imported looks, loaded on first use.
-    pub looks: Mutex<HashMap<String, Arc<sift_core::look::Look>>>,
+    pub looks: Mutex<LookCache>,
+    look_load: Mutex<()>,
     /// Small bounded LRU of decoded base images for Look Wall / rapid look switching.
     pub look_base: Mutex<VecDeque<LookBaseEntry>>,
     /// Nikon's own NEF renderer, when the user has installed the SDK.
@@ -337,7 +398,8 @@ impl AppState {
             inflight: InFlight::default(),
             stat_cache: RwLock::new(HashMap::new()),
             transfer: Mutex::new(None),
-            looks: Mutex::new(HashMap::new()),
+            looks: Mutex::new(LookCache::default()),
+            look_load: Mutex::new(()),
             look_base: Mutex::new(VecDeque::with_capacity(4)),
             nikon: RwLock::new(None),
             linear: Mutex::new(None),
@@ -349,14 +411,28 @@ impl AppState {
     /// the matching URL `v` (`mtime_ms`) do not need to call `fs::metadata`.
     pub fn remember_stat(&self, path: &Path, stamp: FileStamp) {
         let mut map = self.stat_cache.write().unwrap();
-        if map.len() >= STAT_CACHE_LIMIT {
-            map.clear();
+        if let Some(old) = map.get_mut(path) {
+            if *old == stamp {
+                return;
+            }
+            *old = stamp;
+            drop(map);
+            self.discard_look_base(path);
+        } else {
+            if map.len() >= STAT_CACHE_LIMIT {
+                map.clear();
+            }
+            map.insert(path.to_path_buf(), stamp);
         }
-        map.insert(path.to_path_buf(), stamp);
     }
 
     pub fn invalidate_stat(&self, path: &Path) {
         self.stat_cache.write().unwrap().remove(path);
+        self.discard_look_base(path);
+    }
+
+    fn discard_look_base(&self, path: &Path) {
+        self.look_base.lock().unwrap().retain(|((p, _), _)| p != path);
     }
 
     /// Resolves `(len, mtime_ns)` for `path`, reusing the cached stamp when the
@@ -402,26 +478,45 @@ impl AppState {
         Some(data)
     }
 
-    /// Returns cached bytes from memory LRU or disk, or runs `make` once under
-    /// single-flight deduplication and populates both disk and memory caches.
-    pub fn cached_bytes(
-        &self,
-        file: &Path,
-        make: impl FnOnce() -> sift_core::Result<Vec<u8>>,
-    ) -> sift_core::Result<Vec<u8>> {
-        if let Some(hit) = self.read_hot_or_disk(file) {
-            return Ok((*hit).clone());
+    /// The producer promotes the result before waking waiters. Background
+    /// warming and concurrent readers can share it without copying a JPEG.
+    pub fn cached_shared(&self, file: &Path, make: impl FnOnce() -> sift_core::Result<Vec<u8>>) -> sift_core::Result<Arc<Vec<u8>>> {
+        if let Some(hit) = self.mem_get(file) {
+            return Ok(hit);
         }
-        let data = self.inflight.run(file.to_path_buf(), || {
+        self.inflight.run(file.to_path_buf(), || {
             if let Some(hit) = self.read_hot_or_disk(file) {
-                return Ok((*hit).clone());
+                return Ok(hit);
             }
-            let bytes = make()?;
+            let bytes = Arc::new(make()?);
             put_whole(file, &bytes);
+            self.mem_cache.lock().unwrap().put(file.to_path_buf(), bytes.clone());
             Ok(bytes)
-        })?;
-        self.mem_cache.lock().unwrap().put(file.to_path_buf(), data.clone());
-        Ok((*data).clone())
+        })
+    }
+
+    pub fn cached_bytes(&self, file: &Path, make: impl FnOnce() -> sift_core::Result<Vec<u8>>) -> sift_core::Result<Vec<u8>> {
+        self.cached_shared(file, make).map(Arc::unwrap_or_clone)
+    }
+
+    /// Drop idle working images after leaving the editor. An export or a new
+    /// preview can still own the engine. Never interrupt it or wait on a decode.
+    /// Returns false if a renderer is busy so the UI can retry while idle.
+    pub fn release_render_memory(&self) -> bool {
+        let mut done = true;
+        if let Ok(mut slot) = self.linear.try_lock() {
+            *slot = None;
+        } else {
+            done = false;
+        }
+        self.look_base.lock().unwrap().clear();
+        let Ok(mut engine) = self.nikon.try_write() else { return false };
+        let idle = engine.take_if(|e| Arc::strong_count(e) == 1);
+        done &= engine.is_none();
+        // Shutting down an idle SDK process may wait on the OS. Release the lock first.
+        drop(engine);
+        drop(idle);
+        done
     }
 
     /// Nikon's renderer, if this build ships it.
@@ -446,24 +541,38 @@ impl AppState {
 
     /// A look from the library by id (its file name).
     pub fn look(&self, id: &str) -> Result<Arc<sift_core::look::Look>, String> {
+        self.look_with_revision(id).map(|(look, _)| look)
+    }
+
+    pub fn look_revision(&self, id: &str) -> Option<u64> {
+        self.looks.lock().unwrap().revisions.get(id).copied()
+    }
+
+    pub fn invalidate_look(&self, id: &str) {
+        // A parse that began before replacement must not repopulate a stale entry.
+        let _loading = self.look_load.lock().unwrap();
+        self.looks.lock().unwrap().remove(id);
+    }
+
+    pub fn look_with_revision(&self, id: &str) -> Result<(Arc<sift_core::look::Look>, u64), String> {
         if let Some(hit) = self.looks.lock().unwrap().get(id) {
-            return Ok(hit.clone());
+            return Ok(hit);
         }
-        let clean = Path::new(id).file_name().is_some_and(|n| n == id);
-        if !clean {
+        if Path::new(id).file_name().is_none_or(|n| n != id) {
             return Err(format!("unknown look: {id}"));
         }
+        // Decode a cold LUT only once across concurrent preview requests. Hot
+        // reads and revision lookups do not wait for file I/O or parsing.
+        let _loading = self.look_load.lock().unwrap();
+        if let Some(hit) = self.looks.lock().unwrap().get(id) {
+            return Ok(hit);
+        }
         let file = self.looks_dir().join(id);
-        if !file.is_file() {
-            return Err(format!("look is no longer in the library: {id}"));
-        }
-        let look = Arc::new(sift_core::look::load(&file).map_err(|e| e.to_string())?);
-        let mut looks = self.looks.lock().unwrap();
-        if looks.len() >= 128 {
-            looks.clear();
-        }
-        looks.insert(id.to_string(), look.clone());
-        Ok(look)
+        let bytes = fs::read(&file).map_err(|e| format!("{id}: {e}"))?;
+        let revision = fnv1a(&[&bytes]);
+        let look = Arc::new(sift_core::look::load_bytes(&file, &bytes).map_err(|e| e.to_string())?);
+        self.looks.lock().unwrap().insert(id, look.clone(), revision);
+        Ok((look, revision))
     }
 
     /// `path` decoded into linear data, kept for the next request. Requests
@@ -497,8 +606,14 @@ impl AppState {
         if let Some(pos) = q.iter().position(|((p, e), _)| p == path && *e == edge) {
             q.remove(pos);
         }
-        while q.len() >= 3 {
-            q.pop_front();
+        let bytes = img.as_raw().capacity();
+        if bytes > LOOK_BASE_BYTES {
+            return;
+        }
+        let mut used: usize = q.iter().map(|(_, image)| image.as_raw().capacity()).sum();
+        while q.len() >= 3 || used + bytes > LOOK_BASE_BYTES {
+            let Some((_, old)) = q.pop_front() else { break };
+            used -= old.as_raw().capacity();
         }
         q.push_back(((path.to_path_buf(), edge), img));
     }
@@ -546,7 +661,11 @@ pub fn path_hash(path: &Path) -> String {
 }
 
 pub fn cache_file_for_stamp(cache_dir: &Path, kind: &str, path: &Path, edge: u32, len: u64, mtime: u128) -> PathBuf {
-    let h = fnv1a(&[path.to_string_lossy().as_bytes(), &len.to_le_bytes(), &mtime.to_le_bytes(), &edge.to_le_bytes()]);
+    // Only HEIF and CR3 previews need new pixels after the HEVC decoder change.
+    let hevc = path.extension().is_some_and(|ext| ["heic", "heif", "hif", "cr3"].iter().any(|x| ext.eq_ignore_ascii_case(x)));
+    let name = path.to_string_lossy();
+    let parts = [name.as_bytes(), &len.to_le_bytes(), &mtime.to_le_bytes(), &edge.to_le_bytes(), b"hevc2"];
+    let h = fnv1a(if hevc { &parts } else { &parts[..4] });
     cache_dir.join(kind).join(format!("{:02x}", h & 0xff)).join(format!("{h:016x}.jpg"))
 }
 
@@ -723,6 +842,82 @@ mod tests {
         assert!(lru.get(Path::new("b")).is_none(), "oldest entry must be evicted");
         assert!(lru.get(Path::new("c")).is_some());
         assert_eq!(lru.used_bytes(), 80);
+    }
+
+    #[test]
+    fn replacement_and_eviction_charge_allocated_capacity_once() {
+        let mut cache = MemLru::new(100);
+        let a = Path::new("a");
+        let mut data = Vec::with_capacity(75);
+        data.push(1);
+        cache.put(a.into(), Arc::new(data));
+        assert_eq!(cache.used_bytes(), 75);
+        for i in 0..500 {
+            cache.put(a.into(), Arc::new(vec![i as u8; 40]));
+            assert_eq!(cache.get(a).unwrap()[0], i as u8);
+            assert_eq!((cache.by_age.len(), cache.used_bytes()), (1, 40));
+        }
+        cache.put(a.into(), Arc::new(vec![0; 101]));
+        assert!(cache.get(a).is_none());
+        assert_eq!(cache.used_bytes(), 0);
+        for i in 0..100 {
+            cache.put(PathBuf::from(i.to_string()), Arc::new(vec![1]));
+        }
+        cache.get(Path::new("0")).unwrap();
+        cache.put(a.into(), Arc::new(vec![0; 99]));
+        assert_eq!(cache.by_age.len(), 2);
+        assert!(cache.get(Path::new("0")).is_some());
+        cache.clear();
+        assert_eq!((cache.used_bytes(), cache.by_age.len()), (0, 0));
+    }
+
+    #[test]
+    fn idle_release_preserves_active_renders_and_replaces_stale_bases() {
+        let dir = std::env::temp_dir().join(format!("sift-state-idle-{}", std::process::id()));
+        let state = AppState::new(dir.join("cache"), dir.join("data"));
+        let path = dir.join("a.NEF");
+        let stamp = FileStamp { len: 100, mtime_ns: 1, mtime_ms: 0 };
+        state.remember_stat(&path, stamp);
+        let pixels = Arc::new(image::RgbImage::new(4, 3));
+        state.look_base_put(&path, 4, pixels.clone());
+        state.remember_stat(&path, stamp);
+        assert!(Arc::ptr_eq(&pixels, &state.look_base_get(&path, 4).unwrap()));
+        state.remember_stat(&path, FileStamp { mtime_ns: 2, ..stamp });
+        assert!(state.look_base_get(&path, 4).is_none());
+        state.look_base_put(&path, 4, pixels);
+        let active = Arc::new(sift_core::nikon::Engine::new(dir));
+        *state.nikon.write().unwrap() = Some(active.clone());
+        assert!(!state.release_render_memory());
+        assert!(state.look_base_get(&path, 4).is_none());
+        assert!(state.nikon.read().unwrap().is_some());
+        drop(active);
+        let busy = state.linear.lock().unwrap();
+        assert!(!state.release_render_memory());
+        drop(busy);
+        assert!(state.release_render_memory());
+        assert!(state.nikon.read().unwrap().is_none());
+    }
+
+    #[test]
+    fn warming_and_visible_requests_share_one_encoded_buffer() {
+        let dir = std::env::temp_dir().join(format!("sift-state-shared-{}", std::process::id()));
+        let state = AppState::new(dir.join("cache"), dir.join("data"));
+        let key = dir.join("cache/thumb.jpg");
+        let a = state.cached_shared(&key, || Ok(jpeg(1024))).unwrap();
+        let b = state.cached_shared(&key, || panic!("already warm")).unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+        assert_eq!(state.mem_cache.lock().unwrap().by_age.len(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn decoder_change_only_rekeys_hevc_renditions() {
+        let root = Path::new("cache");
+        for name in ["image.jpg", "image.NEF", "image.HEIC", "image.heif", "image.HIF", "image.CR3"] {
+            let got = cache_file_for_stamp(root, "thumb3", Path::new(name), 256, 128, 900);
+            let old = fnv1a(&[name.as_bytes(), &128u64.to_le_bytes(), &900u128.to_le_bytes(), &256u32.to_le_bytes()]);
+            assert_eq!(got.ends_with(format!("{old:016x}.jpg")), matches!(name, "image.jpg" | "image.NEF"));
+        }
     }
 
     #[test]

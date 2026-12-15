@@ -118,6 +118,7 @@ export function Viewer() {
   const exposures = useStore((s) => s.exposures);
   const curves = useStore((s) => s.curves);
   const library = useStore((s) => s.library);
+  const revisions = useMemo(() => new Map(library.map((l) => [l.id, l.revision])), [library]);
   const crops = useStore((s) => s.crops);
   const quarters = useStore((s) => s.turns);
   const tags = useStore((s) => s.tags);
@@ -131,7 +132,7 @@ export function Viewer() {
   const [guides, setGuides] = useState(0);
   const [flip, setFlip] = useState(0);
   const [cropRatio, setCropRatio] = useState<string | null>(null);
-  const [crop, setCrop] = useState<Crop | null>(null);
+  const [draftCrop, setDraftCrop] = useState<Crop | null>(null);
   const [focusRatio, setFocusRatio] = useState(false);
   const [eye, setEye] = useState(false);
   // Compare: the first pane is the viewer's own position, these are the others.
@@ -211,6 +212,11 @@ export function Viewer() {
   const leftItem = slotItems[0];
   const current = slotItems[active] ?? leftItem;
   const currentMeta = current ? metas[current.id] ?? null : null;
+  // Always fit from the box the user drew. Releasing and picking up the slider again
+  // must not progressively shrink the crop or lose its original position.
+  const crop = draftCrop && current && currentMeta
+    ? fitCrop(draftCrop, draftCrop.angle ?? 0, shownSize(currentMeta, turnOf(quarters, current)))
+    : draftCrop;
   const status = statuses[active] ?? null;
 
   /** Starts fetching a photo's picture and metadata, or finds the fetch that is under way. */
@@ -274,7 +280,7 @@ export function Viewer() {
       if (!nextLook && !nextEv && !nextCurve && (isHeifPath(next.id) || (settings.showHdr && !!meta?.hdr))) return;
       const full = new Image();
       full.decoding = "async";
-      full.src = fullUrlOf(next, meta, { mobile, autoDevelop: settings.autoDevelop, hdr: settings.showHdr, nikon: !!now.info?.nikon_sdk, look: nextLook, savedEv: nextEv, curve: nextCurve });
+      full.src = fullUrlOf(next, meta, { mobile, autoDevelop: settings.autoDevelop, hdr: settings.showHdr, nikon: !!now.info?.nikon_sdk, look: nextLook, lookRevision: nextLook ? now.library.find((l) => l.id === nextLook)?.revision : undefined, savedEv: nextEv, curve: nextCurve });
       full.decode?.().catch(() => {});
       aheadFull.current = full;
     }, hurried ? HURRY_MS : 0);
@@ -365,8 +371,8 @@ export function Viewer() {
   }, [eye, slotKey]);
 
   // An unconfirmed crop belongs to the photo it was started on, and is still there when the viewer comes back to it.
-  const cropNow = useRef({ crop, ratio: cropRatio });
-  cropNow.current = { crop, ratio: cropRatio };
+  const cropNow = useRef({ crop: draftCrop, ratio: cropRatio });
+  cropNow.current = { crop: draftCrop, ratio: cropRatio };
   const cropFor = useRef<string | undefined>(undefined);
   const keepDraft = () => {
     const { crop: c, ratio } = cropNow.current;
@@ -380,7 +386,7 @@ export function Viewer() {
     keepDraft();
     cropFor.current = current?.id;
     const back = current ? drafts.get(current.id) : undefined;
-    setCrop(back?.crop ?? null);
+    setDraftCrop(back?.crop ?? null);
     setCropRatio(back?.ratio ?? null);
   }, [current?.id]);
   useEffect(() => keepDraft, []);
@@ -629,38 +635,34 @@ export function Viewer() {
   const chooseCrop = (id: string | null) => {
     setCropRatio(id);
     const meta = current ? metas[current.id] : null;
-    if (!id || !meta || !current) return setCrop(null);
+    if (!id || !meta || !current) return setDraftCrop(null);
     const size = shownSize(meta, turnOf(quarters, current));
     const saved = cropOf(crops, current);
     const keep = id === "free" || (saved && !cropRatio);
     // A photo that is being straightened stays so with another shape of crop.
     const angle = crop?.angle ?? saved?.[4] ?? 0;
     const box = saved && keep ? { x: saved[0], y: saved[1], w: saved[2], h: saved[3] } : centeredCrop(size.w, size.h, ratioOf(id));
-    setCrop({ ...fitCrop(box, angle, size), angle });
+    setDraftCrop({ ...box, angle });
   };
 
   const confirmCrop = () => {
     if (!current || !crop) return;
-    const angle = Math.round((crop.angle ?? 0) * 10) / 10;
+    // Keep the exact angle the crop was fitted to, including a typed hundredth of a degree.
+    const angle = crop.angle ?? 0;
     const whole = crop.w > 0.999 && crop.h > 0.999 && !angle;
     useStore.getState().setCrop(editTargets(current), whole ? null : angle ? [crop.x, crop.y, crop.w, crop.h, angle] : [crop.x, crop.y, crop.w, crop.h]);
     chooseCrop(null);
   };
 
-  /** The crop being drawn when the straightening began: the photo turns under it, and it shrinks only as far as it must. */
-  const straightenFrom = useRef<Crop | null>(null);
   const straighten = (angle: number) => {
-    const meta = current ? metas[current.id] : null;
-    if (!crop || !meta || !current) return;
-    const from = straightenFrom.current ?? crop;
-    setCrop({ ...fitCrop({ ...from }, angle, shownSize(meta, turnOf(quarters, current))), angle });
+    setDraftCrop((box) => box && { ...box, angle });
   };
 
   /** Turns the photo on screen by quarter turns, clockwise for positive `by`; a crop being drawn turns with it. */
   const rotate = (by: number) => {
     if (!current) return;
     useStore.getState().turn(editTargets(current), by);
-    if (crop) setCrop(turnRect(crop, by));
+    if (draftCrop) setDraftCrop(turnRect(draftCrop, by));
     useStore.getState().flashHud({ icon: "rotate", label: by > 0 ? t.actions.rotateRight : t.actions.rotateLeft, tone: "neutral" });
   };
 
@@ -1117,7 +1119,7 @@ export function Viewer() {
     flip,
     crop,
     cropRatio: cropRatio ? ratioOf(cropRatio) : null,
-    onCrop: setCrop,
+    onCrop: setDraftCrop,
   };
 
   const savedCrop = cropOf(crops, current);
@@ -1256,6 +1258,7 @@ export function Viewer() {
                     active={!curtainOn && active === i}
                     dimmed={flagOf(flags, item) === -1}
                     look={lookOf(looks, item)}
+                    lookRevision={revisions.get(lookOf(looks, item) ?? "")}
                     savedEv={exposureOf(exposures, item)}
                     curve={curveOf(curves, item)}
                     draftCurve={active === i && draftCurve?.id === item.id ? (isLinear(draftCurve.points) ? null : encodeCurve(draftCurve.points)) : undefined}
@@ -1524,8 +1527,6 @@ export function Viewer() {
                   digits={2}
                   unit="°"
                   value={crop.angle ?? 0}
-                  onStart={() => (straightenFrom.current = crop)}
-                  onEnd={() => (straightenFrom.current = null)}
                   onChange={straighten}
                   onDoubleClick={() => straighten(0)}
                 />
@@ -1558,7 +1559,7 @@ export function Viewer() {
             <TagMenu ref={tagMenu} label={t.tags} targets={[current]} up keys={[keys.tags]} />
           </div>
 
-          <div className="dock-capsule glass">
+          <div className="dock-capsule glass dock-tools">
             <IconButton icon="focus" label={t.focusPoints} active={settings.focusPoints && !!currentMeta?.af} onClick={toggleAf} keys={[keys.af]} />
             <IconButton icon="eye" label={t.eyeZoom} active={eye} onClick={toggleEye} keys={[keys.eye]} />
             <Menu label={t.overlays} up className={overlayActive ? "on" : ""} items={overlayItems} button={<Icon name="guides" />} keys={[keys.guides]} />
@@ -1592,11 +1593,13 @@ export function Viewer() {
             <IconButton icon="rotate" label={t.actions.rotateRight} onClick={() => rotate(1)} keys={[keys.rotateRight]} />
             <i className="dock-sep" />
             <IconButton icon="compare" label={t.compare} active={compare} onClick={toggleCompare} keys={[keys.compare]} />
-            {compare && indices.length === 2 && (
-              <IconButton icon="curtain" label={curtainOn ? t.compareSideBySide : t.compareCurtain} active={curtainOn} onClick={toggleCurtain} />
-            )}
-            {compare && !curtainOn && <IconButton icon="link" label={t.link} active={link} onClick={() => setLink(!link)} keys={[keys.link]} />}
-            {compare && (
+          </div>
+          {compare && (
+            <div className="dock-capsule glass">
+              {indices.length === 2 && (
+                <IconButton icon="curtain" label={curtainOn ? t.compareSideBySide : t.compareCurtain} active={curtainOn} onClick={toggleCurtain} />
+              )}
+              {!curtainOn && <IconButton icon="link" label={t.link} active={link} onClick={() => setLink(!link)} keys={[keys.link]} />}
               <div className="segmented pane-count" role="group" aria-label={t.actions.panes}>
                 {[2, 3, 4].map((n) => (
                   <button key={n} className={indices.length === n ? "on" : ""} aria-pressed={indices.length === n} {...tipProps(t.comparePanes(n), [keys.panes])} onClick={() => setPaneCount(n)}>
@@ -1604,8 +1607,8 @@ export function Viewer() {
                   </button>
                 ))}
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       </div>
 

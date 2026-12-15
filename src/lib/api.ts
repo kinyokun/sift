@@ -144,7 +144,6 @@ export type AppInfo = {
   mobile: boolean;
   version: string;
   library: string | null;
-  cache_bytes: number;
   dev_open?: string | null;
   dev_view?: number | null;
   /** Nikon's renderer exists for this platform / is part of this build. */
@@ -200,6 +199,8 @@ export type ImageKind = "thumb" | "screen" | "full" | "dev" | "orig" | "look" | 
 /** A look in the library; `approximate` marks Nikon NP3 recipes, which are emulated. */
 export type LookInfo = {
   id: string;
+  /** Content fingerprint. A reimport can change the pixels without changing the id. */
+  revision: string;
   name: string;
   approximate: boolean;
   /** A Nikon Picture Control (NP3). */
@@ -327,16 +328,22 @@ export const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
  * path from the opened folder, since two folders may each have a DSC_0001. */
 export const shotKey = (dir: string | undefined, path: string) => (dir ? `${dir}/${fileName(path)}` : fileName(path));
 
+/** A folder can reopen before the library loads. Isolate those first requests from older sessions. */
+const openingLibrary = Date.now().toString(36);
+
 /** URL of a rendition served by the app's `sift://` protocol. */
 /** `sdr`: an HDR photo comes as an ordinary picture. `ev`: optional exposure compensation in EV; `curve`: a tone curve (`x,y,x,y,…`). */
-export function imageUrl(kind: ImageKind, path: string, version: number, edge = 0, look?: string, sdr = false, ev = 0, curve?: string | null): string {
+export function imageUrl(kind: ImageKind, path: string, version: number, edge = 0, look?: string, sdr = false, ev = 0, curve?: string | null, revision?: string): string {
   const evNorm = Number.isFinite(ev) ? Math.round(ev * 10) / 10 : 0;
-  const extra = (look ? `&l=${encodeURIComponent(look)}` : "") + (sdr ? "&sdr=1" : "") + (evNorm ? `&ev=${evNorm}` : "") + (curve ? `&c=${curve}` : "");
+  const versioned = look && look !== NO_LOOK ? `&lr=${revision ?? openingLibrary}` : "";
+  const extra = (look ? `&l=${encodeURIComponent(look)}${versioned}` : "") + (sdr ? "&sdr=1" : "") + (evNorm ? `&ev=${evNorm}` : "") + (curve ? `&c=${curve}` : "");
   return `${convertFileSrc(kind, "sift")}?p=${encodeURIComponent(path)}&v=${version}&e=${edge}${extra}`;
 }
 
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
+  cacheSize: () => invoke<number>("cache_size"),
+  releaseRenderMemory: () => invoke<boolean>("release_render_memory"),
   /** The shots in a folder; with `deep` also those in the folders inside it. */
   scanFolder: (path: string, pair: boolean, preferRaw: boolean, deep: boolean) => invoke<Item[]>("scan_folder", { path, pair, preferRaw, deep }),
   /** `stamp` changes when a photo or movie appears in the folder or goes away; `results`: another computer

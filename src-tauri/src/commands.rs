@@ -1161,6 +1161,8 @@ pub async fn export_files(app: AppHandle, shots: Vec<Vec<String>>, dest: String,
 pub struct LookInfo {
     /// File name inside the look library.
     id: String,
+    /// Content fingerprint, independent of the filename and modification time.
+    revision: String,
     name: String,
     /// True when the look is an approximation (Nikon NP3 slider values).
     approximate: bool,
@@ -1210,6 +1212,9 @@ pub fn looks_of(state: &AppState) -> Vec<LookInfo> {
     ids.into_iter()
         .filter_map(|id| {
             let path = state.looks_dir().join(&id);
+            if !sift_core::look::is_look_file(&path) {
+                return None;
+            }
             let added = fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
             let kind = match sift_core::formats::ext_of(&path).as_str() {
                 "np3" => "np3",
@@ -1218,7 +1223,8 @@ pub fn looks_of(state: &AppState) -> Vec<LookInfo> {
                 "vlt" => "vlt",
                 _ => "hald",
             };
-            state.look(&id).ok().map(|l| LookInfo {
+            state.look_with_revision(&id).ok().map(|(l, revision)| LookInfo {
+                revision: format!("{revision:016x}"),
                 name: l.name.clone(),
                 approximate: l.approximate,
                 nikon: l.np3.is_some(),
@@ -1232,20 +1238,29 @@ pub fn looks_of(state: &AppState) -> Vec<LookInfo> {
         .collect()
 }
 
-/// Adds `.cube` / `.NP3` data to the library after checking that it parses.
+/// Validate before replacing a library entry. Keep the previous file and its
+/// cached renderings intact if parsing, writing or replacing fails.
 pub fn add_look(state: &AppState, file_name: &str, data: &[u8]) -> CmdResult<()> {
     let name = Path::new(file_name).file_name().and_then(|n| n.to_str()).ok_or("bad file name")?;
-    if !sift_core::look::is_look_file(Path::new(name)) {
-        return Err(format!("{name}: not a .cube, .3dl, HaldCLUT .png or .NP3 file"));
-    }
-    fs::create_dir_all(state.looks_dir()).map_err(err)?;
-    let target = state.looks_dir().join(name);
-    fs::write(&target, data).map_err(err)?;
-    state.looks.lock().unwrap().remove(name);
-    if let Err(e) = state.look(name) {
-        let _ = fs::remove_file(&target);
+    let dir = state.looks_dir();
+    let target = dir.join(name);
+    sift_core::look::load_bytes(&target, data).map_err(|e| format!("{name}: {e}"))?;
+    fs::create_dir_all(&dir).map_err(err)?;
+    // Different imports (including same-stem LUTs) must not share a temporary file.
+    let tmp = dir.join(format!(".import-{:016x}.tmp", rand::random::<u64>()));
+    let mut file = fs::File::create_new(&tmp).map_err(err)?;
+    let replace = || {
+        use std::io::Write;
+        file.write_all(data)?;
+        sift_core::io::sync(&file)?;
+        drop(file);
+        fs::rename(&tmp, &target)
+    };
+    if let Err(e) = replace() {
+        let _ = fs::remove_file(&tmp);
         return Err(format!("{name}: {e}"));
     }
+    state.invalidate_look(name);
     Ok(())
 }
 
@@ -1331,7 +1346,7 @@ pub fn remove_looks_of(state: &AppState, ids: &[String]) -> Vec<LookInfo> {
     for id in ids {
         if Path::new(id).file_name().is_some_and(|n| n.to_str() == Some(id.as_str())) {
             let _ = fs::remove_file(state.looks_dir().join(id));
-            state.looks.lock().unwrap().remove(id);
+            state.invalidate_look(id);
         }
     }
     looks_of(state)
@@ -1733,7 +1748,6 @@ pub struct AppInfo {
     version: String,
     /// On phones and tablets photos live in the app's own Documents folder.
     library: Option<String>,
-    cache_bytes: u64,
     /// Debug builds only: folder (and photo index) to open at launch, taken
     /// from `SIFT_OPEN` / `SIFT_VIEW`, so screens can be checked on simulators.
     dev_open: Option<String>,
@@ -1783,7 +1797,6 @@ pub async fn app_info(app: AppHandle) -> CmdResult<AppInfo> {
             mobile: cfg!(mobile),
             version: app.package_info().version.to_string(),
             library: library.map(|d| d.to_string_lossy().into_owned()),
-            cache_bytes: crate::state::dir_size(&state.cache_dir),
             nikon_supported: sift_core::nikon::SUPPORTED,
             nikon_sdk: state.nikon().is_some(),
             live_photo: cfg!(desktop) && sift_core::live::EXPORT,
@@ -1797,10 +1810,24 @@ pub async fn app_info(app: AppHandle) -> CmdResult<AppInfo> {
 }
 
 #[tauri::command]
+pub async fn release_render_memory(app: AppHandle) -> CmdResult<bool> {
+    blocking(move || Ok(app.state::<AppState>().release_render_memory())).await
+}
+
+/// Counting every cached file can take longer than restoring the first grid.
+#[tauri::command]
+pub async fn cache_size(app: AppHandle) -> CmdResult<u64> {
+    blocking(move || Ok(crate::state::dir_size(&app.state::<AppState>().cache_dir))).await
+}
+
+#[tauri::command]
 pub async fn clear_cache(app: AppHandle) -> CmdResult<()> {
     blocking(move || {
         let state = app.state::<AppState>();
+        state.warming.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         state.briefs.clear();
+        *state.linear.lock().unwrap() = None;
+        state.looks.lock().unwrap().clear();
         state.mem_cache.lock().unwrap().clear();
         state.stat_cache.write().unwrap().clear();
         state.look_base.lock().unwrap().clear();

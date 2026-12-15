@@ -89,7 +89,7 @@ export function LookWall({ item, source, looks, current, raw, turn, ev, curve, o
   const here: Collection = shelf === "all" || shelves.includes(shelf) ? shelf : "all";
   const toned = ev !== 0 || !!curve;
   const allTiles = useMemo<Tile[]>(() => {
-    const look = (id: string | undefined, size: number) => imageUrl("look", source.path, item.mtime, size, id, false, ev, curve);
+    const look = (id: string | undefined, size: number, revision?: string) => imageUrl("look", source.path, item.mtime, size, id, false, ev, curve, revision);
     return [
       // Looks make ordinary pictures, so the photo as shot is one here too.
       toned
@@ -99,8 +99,8 @@ export function LookWall({ item, source, looks, current, raw, turn, ev, curve, o
       ...collectionLooks(looks, meta, here, groups, sort, t).map((l) => ({
         id: l.id,
         name: l.preset ? t.presetNames[l.preset] : l.name,
-        url: look(l.id, edge),
-        close: look(l.id, CLOSE_EDGE),
+        url: look(l.id, edge, l.revision),
+        close: look(l.id, CLOSE_EDGE, l.revision),
       })),
     ];
   }, [item.id, item.mtime, raw, source.path, edge, ev, curve, toned, looks, meta, here, groups, sort, t]);

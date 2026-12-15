@@ -169,6 +169,8 @@ pub fn run() {
             commands::last_session,
             commands::clear_last_session,
             commands::app_info,
+            commands::cache_size,
+            commands::release_render_memory,
             commands::clear_cache,
             commands::list_albums,
             commands::import_files,

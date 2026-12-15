@@ -44,6 +44,7 @@ type Props = {
   nikon: boolean;
   /** Look chosen for this photo: a library look, `NO_LOOK`, or null for as shot. */
   look: string | null;
+  lookRevision?: string;
   /** Confirmed crop: only this part of the photo is shown. */
   frame: CropBox | null;
   /** Quarter turns clockwise the photo was given. */
@@ -95,7 +96,7 @@ const TINY_PREVIEW_EDGE = 2048;
 export function fullUrlOf(
   item: Item,
   meta: Meta | null,
-  opts: { mobile: boolean; autoDevelop: boolean; hdr: boolean; nikon: boolean; look: string | null; savedEv?: number; curve?: string | null; zoomed?: boolean },
+  opts: { mobile: boolean; autoDevelop: boolean; hdr: boolean; nikon: boolean; look: string | null; lookRevision?: string; savedEv?: number; curve?: string | null; zoomed?: boolean },
 ): string {
   const raw = item.paths.find(isRawPath);
   const source = lookSource(item, opts);
@@ -105,10 +106,10 @@ export function fullUrlOf(
     // Exposure and a curve alone are developed at screen size until the photo is zoomed: a full-size
     // picture is several times the work, and decoding it holds the webview up for a moment.
     const edge = source.edge || (opts.look || opts.zoomed ? 0 : TONE_SCREEN_EDGE);
-    return imageUrl("look", source.path, item.mtime, edge, opts.look ?? undefined, false, ev, opts.curve);
+    return imageUrl("look", source.path, item.mtime, edge, opts.look ?? undefined, false, ev, opts.curve, opts.lookRevision);
   }
   if (opts.look === NO_LOOK && raw) return imageUrl("orig", raw, item.mtime);
-  if (opts.look && opts.look !== NO_LOOK) return imageUrl("look", source.path, item.mtime, source.edge, opts.look);
+  if (opts.look && opts.look !== NO_LOOK) return imageUrl("look", source.path, item.mtime, source.edge, opts.look, false, 0, null, opts.lookRevision);
   if (meta?.raw && meta.low_res && opts.autoDevelop) {
     const tinyPreview = Math.max(meta.preview_width, meta.preview_height) <= TINY_PREVIEW_EDGE;
     if (tinyPreview || opts.zoomed) return imageUrl("dev", item.id, item.mtime);
@@ -242,12 +243,12 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
   // rendering is not asked for a second time.
   const clipEv = committedEv;
   const clipFrom = toned ? { ...lookSource(item, props), look: props.look ?? undefined } : { path: item.id, edge: 0, look: undefined };
-  const clipUrl = props.clip && wantFull && (fullReady || !toned) ? imageUrl("clip", clipFrom.path, item.mtime, clipFrom.edge, clipFrom.look, false, clipEv, committedCurve) : null;
+  const clipUrl = props.clip && wantFull && (fullReady || !toned) ? imageUrl("clip", clipFrom.path, item.mtime, clipFrom.edge, clipFrom.look, false, clipEv, committedCurve, props.lookRevision) : null;
   // A curve not yet in the picture on screen is put on a quick copy of the picture without one, in the
   // webview, until the render arrives: while it is drawn, and on a photo that has one until then.
   const desiredCurve = props.draftCurve !== undefined ? props.draftCurve : committedCurve;
   const paintedCurve = fullReady ? committedCurve : prevFullUrl && settledFull ? settledFull.curve : null;
-  const previewBase = !props.look && !committedEv ? screenUrl : imageUrl("look", lookSource(item, props).path, item.mtime, lookSource(item, props).edge || SCREEN_EDGE, props.look ?? undefined, false, committedEv);
+  const previewBase = !props.look && !committedEv ? screenUrl : imageUrl("look", lookSource(item, props).path, item.mtime, lookSource(item, props).edge || SCREEN_EDGE, props.look ?? undefined, false, committedEv, null, props.lookRevision);
   const curvePreview = wantFull && desiredCurve !== paintedCurve;
 
   useLayoutEffect(() => {

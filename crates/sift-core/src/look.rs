@@ -2,24 +2,36 @@
 //! `.cube`, Autodesk `.3dl`, Panasonic `.vlt`, HaldCLUT `.png`) and Nikon
 //! Picture Controls (`.NP3`, the format of Imaging Cloud recipes).
 //!
-//! Every look becomes one sRGB -> sRGB 3D lookup table. Lookup-table files
-//! are applied exactly. NP3 files only store slider values; Nikon's own maths is
-//! not public, so [`Np3::to_lut`] is an approximation of the camera's
-//! rendering, good for judging a look but not identical to in-camera output.
+//! Lookup tables operate on sRGB pixels. Their input maps are sampled once
+//! at all 256 possible values of each channel. NP3 files store camera
+//! settings. Without Nikon's own renderer, [`Np3::to_lut`] approximates
+//! the look from its sliders and custom curve.
 //! Field offsets follow the MIT-licensed `nikon-flexible-color-picture-control`
 //! project by ssssota.
 
 use crate::{Error, Result};
 use image::RgbImage;
+use std::mem::{size_of, size_of_val};
 use std::path::Path;
 
 /// Grid size used for looks generated from slider values.
 const GRID: usize = 33;
 
-pub struct Lut3 {
-    size: usize,
-    /// `size^3` RGB triples in 0..1, red varying fastest.
-    data: Vec<[f32; 3]>,
+/// A colour transform compiled for the 8-bit RGB rendering path.
+pub struct Lut3(Table);
+
+type Axes = [[(u32, f32); 256]; 3];
+
+enum Table {
+    /// Per-channel 1D lookup. All original knots contribute directly.
+    Curves(Box<[[u8; 256]; 3]>),
+    /// Red varies fastest. Each axis maps a byte to its lower corner's
+    /// offset in the cube and the fraction towards the next corner.
+    Cube { size: usize, data: Vec<[f32; 3]>, axes: Box<Axes> },
+}
+
+fn byte(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
 impl Lut3 {
@@ -33,49 +45,43 @@ impl Lut3 {
                 }
             }
         }
-        Lut3 { size, data }
+        Self::cube(size, data, |_, x| x)
     }
 
-    fn from_fn_index(size: usize, f: impl Fn(usize, usize, usize) -> [f32; 3]) -> Lut3 {
-        let mut data = Vec::with_capacity(size * size * size);
-        for b in 0..size {
-            for g in 0..size {
-                for r in 0..size {
-                    data.push(f(r, g, b));
-                }
-            }
+    /// Compile the input domain, mesh or shaper into the interpolation
+    /// offsets. The per-pixel loop does no searches or divisions.
+    fn cube(size: usize, data: Vec<[f32; 3]>, input: impl Fn(usize, f64) -> f64) -> Lut3 {
+        debug_assert_eq!(data.len(), size.pow(3));
+        let axes = [0, 1, 2].map(|c| {
+            let stride = [1, size, size * size][c];
+            std::array::from_fn(|v| {
+                let p = input(c, v as f64 / 255.0).clamp(0.0, 1.0) * (size - 1) as f64;
+                let i = (p as usize).min(size - 2);
+                ((i * stride) as u32, (p - i as f64) as f32)
+            })
+        });
+        Lut3(Table::Cube { size, data, axes: Box::new(axes) })
+    }
+
+    fn heap_bytes(&self) -> usize {
+        match &self.0 {
+            Table::Curves(t) => size_of_val(t.as_ref()),
+            Table::Cube { data, axes, .. } => data.capacity() * size_of::<[f32; 3]>() + size_of_val(axes.as_ref()),
         }
-        Lut3 { size, data }
-    }
-
-    /// Builds a 256-entry L1-friendly table mapping 8-bit channel values to
-    /// `(lower_grid_index, fractional_weight)`, avoiding per-pixel divisions and clamps.
-    fn axis_table(&self) -> [(usize, f32); 256] {
-        let max_i = self.size - 2;
-        let scale = (self.size - 1) as f32 / 255.0;
-        std::array::from_fn(|v| {
-            let p = v as f32 * scale;
-            let i = (p as usize).min(max_i);
-            (i, p - i as f32)
-        })
-    }
-
-    /// Trilinear lookup of one 8-bit pixel (convenience wrapper).
-    #[cfg(test)]
-    fn map(&self, px: [u8; 3]) -> [u8; 3] {
-        self.map_with(px, &self.axis_table())
     }
 
     /// Trilinear lookup of one 8-bit pixel (unrolled 8-corner interpolation).
     #[inline(always)]
-    fn map_with(&self, px: [u8; 3], axis: &[(usize, f32); 256]) -> [u8; 3] {
-        let s = self.size;
-        let (r0, fr) = axis[px[0] as usize];
-        let (g0, fg) = axis[px[1] as usize];
-        let (b0, fb) = axis[px[2] as usize];
+    fn map(&self, px: [u8; 3]) -> [u8; 3] {
+        let (s, d, axes) = match &self.0 {
+            Table::Curves(t) => return [0, 1, 2].map(|c| t[c][px[c] as usize]),
+            Table::Cube { size, data, axes } => (*size, data, axes),
+        };
+        let (r0, fr) = axes[0][px[0] as usize];
+        let (g0, fg) = axes[1][px[1] as usize];
+        let (b0, fb) = axes[2][px[2] as usize];
         let stride_b = s * s;
-        let base = b0 * stride_b + g0 * s + r0;
-        let d = &self.data;
+        let base = (r0 + g0 + b0) as usize;
         let c000 = d[base];
         let c100 = d[base + 1];
         let c010 = d[base + s];
@@ -93,7 +99,7 @@ impl Lut3 {
             let c11 = lerp(c011[c], c111[c], fr);
             let c0 = lerp(c00, c10, fg);
             let c1 = lerp(c01, c11, fg);
-            (lerp(c0, c1, fb).clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+            byte(lerp(c0, c1, fb))
         })
     }
 
@@ -104,15 +110,14 @@ impl Lut3 {
         if samples.is_empty() {
             return;
         }
-        let axis = self.axis_table();
         if samples.len() < (3 << 16) {
             for px in samples.as_chunks_mut::<3>().0 {
-                *px = self.map_with(*px, &axis);
+                *px = self.map(*px);
             }
         } else {
             samples.par_chunks_mut(3 << 15).for_each(|part| {
                 for px in part.as_chunks_mut::<3>().0 {
-                    *px = self.map_with(*px, &axis);
+                    *px = self.map(*px);
                 }
             });
         }
@@ -125,15 +130,14 @@ impl Lut3 {
         let raw = src.as_raw();
         let mut dst = vec![0u8; raw.len()];
         if !raw.is_empty() {
-            let axis = self.axis_table();
             if raw.len() < (3 << 16) {
                 for (s, d) in raw.as_chunks::<3>().0.iter().zip(dst.as_chunks_mut::<3>().0.iter_mut()) {
-                    *d = self.map_with(*s, &axis);
+                    *d = self.map(*s);
                 }
             } else {
                 raw.par_chunks(3 << 15).zip(dst.par_chunks_mut(3 << 15)).for_each(|(sc, dc)| {
                     for (s, d) in sc.as_chunks::<3>().0.iter().zip(dc.as_chunks_mut::<3>().0.iter_mut()) {
-                        *d = self.map_with(*s, &axis);
+                        *d = self.map(*s);
                     }
                 });
             }
@@ -142,163 +146,8 @@ impl Lut3 {
     }
 }
 
-/// Parses an Adobe/Resolve `.cube` file (3D, or 1D applied per channel).
-pub fn parse_cube(text: &str) -> Result<Lut3> {
-    let bad = || Error::Decode("not a valid .cube lookup table".into());
-    let (mut size3, mut size1) = (0usize, 0usize);
-    let (mut lo, mut hi) = ([0f32; 3], [1f32; 3]);
-    let mut rows: Vec<[f32; 3]> = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with("TITLE") {
-            continue;
-        }
-        let mut words = line.split_whitespace();
-        let first = words.next().unwrap_or("");
-        let nums: Vec<f32> = words.filter_map(|w| w.parse().ok()).collect();
-        match first {
-            "LUT_3D_SIZE" => size3 = *nums.first().ok_or_else(bad)? as usize,
-            "LUT_1D_SIZE" => size1 = *nums.first().ok_or_else(bad)? as usize,
-            "DOMAIN_MIN" if nums.len() == 3 => lo = [nums[0], nums[1], nums[2]],
-            "DOMAIN_MAX" if nums.len() == 3 => hi = [nums[0], nums[1], nums[2]],
-            _ => {
-                if let (Ok(r), 2) = (first.parse::<f32>(), nums.len()) {
-                    rows.push([r, nums[0], nums[1]]);
-                }
-            }
-        }
-    }
-    // Output values are stored relative to the declared domain.
-    let norm = |v: [f32; 3]| [0, 1, 2].map(|c| (v[c] - lo[c]) / (hi[c] - lo[c]).max(1e-6));
-    if (2..=256).contains(&size3) && rows.len() == size3 * size3 * size3 {
-        return Ok(Lut3 { size: size3, data: rows.into_iter().map(norm).collect() });
-    }
-    if size1 >= 2 && rows.len() == size1 {
-        let curve = |c: usize, x: f32| {
-            let pos = x.clamp(0.0, 1.0) * (size1 - 1) as f32;
-            let i = (pos as usize).min(size1 - 2);
-            let (a, b) = (norm(rows[i])[c], norm(rows[i + 1])[c]);
-            a + (b - a) * (pos - i as f32)
-        };
-        return Ok(Lut3::from_fn(GRID, |p| [curve(0, p[0]), curve(1, p[1]), curve(2, p[2])]));
-    }
-    Err(bad())
-}
-
-/// Parses an Autodesk/Lustre `.3dl` table: an optional line of input mesh
-/// points, then one integer triple per entry with blue varying fastest.
-pub fn parse_3dl(text: &str) -> Result<Lut3> {
-    let bad = || Error::Decode("not a valid .3dl lookup table".into());
-    let mut declared_depth = None;
-    let mut rows: Vec<[f32; 3]> = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let words: Vec<&str> = line.split_whitespace().collect();
-        if words[0].eq_ignore_ascii_case("mesh") {
-            // "Mesh <input bits> <output bits>"
-            declared_depth = words.get(2).and_then(|w| w.parse::<u32>().ok());
-            continue;
-        }
-        let nums: Vec<f32> = words.iter().filter_map(|w| w.parse().ok()).collect();
-        if nums.len() == words.len() && nums.len() == 3 {
-            rows.push([nums[0], nums[1], nums[2]]);
-        }
-        // Anything else is a header: the mesh point line, "3DMESH", "LUT8", "gamma 1.0".
-    }
-    let size = (rows.len() as f64).cbrt().round() as usize;
-    if size < 2 || size * size * size != rows.len() {
-        return Err(bad());
-    }
-    let peak = rows.iter().flatten().fold(0f32, |m, v| m.max(*v));
-    let max = match declared_depth {
-        Some(bits @ 8..=16) => ((1u32 << bits) - 1) as f32,
-        _ => [255.0, 1023.0, 4095.0, 65535.0].into_iter().find(|m| peak <= *m).ok_or_else(bad)?,
-    };
-    // Reorder from blue-fastest to our red-fastest layout.
-    Ok(Lut3::from_fn_index(size, |r, g, b| rows[(r * size + g) * size + b].map(|v| v / max)))
-}
-
-/// Parses a Panasonic Varicam / LUMIX Real Time LUT `.vlt` file: ASCII header
-/// (`LUT_3D_SIZE N`, optional `LUT_3D_INPUT_RANGE` / `DOMAIN_MIN` / `DOMAIN_MAX`),
-/// followed by `N^3` RGB triples (12-bit 0..4095 integers, 10-bit 0..1023, or
-/// normalized 0..1 floats) with red varying fastest.
-pub fn parse_vlt(text: &str) -> Result<Lut3> {
-    let bad = || Error::Decode("not a valid .vlt lookup table".into());
-    let mut size3 = 0usize;
-    let (mut lo, mut hi) = ([0f32; 3], [1f32; 3]);
-    let mut has_domain = false;
-    let mut rows: Vec<[f32; 3]> = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with("TITLE") {
-            continue;
-        }
-        let mut words = line.split_whitespace();
-        let first = words.next().unwrap_or("");
-        let nums: Vec<f32> = words.filter_map(|w| w.parse().ok()).collect();
-        match first {
-            "LUT_3D_SIZE" => size3 = *nums.first().ok_or_else(bad)? as usize,
-            "DOMAIN_MIN" if nums.len() == 3 => {
-                lo = [nums[0], nums[1], nums[2]];
-                has_domain = true;
-            }
-            "DOMAIN_MAX" if nums.len() == 3 => {
-                hi = [nums[0], nums[1], nums[2]];
-                has_domain = true;
-            }
-            "LUT_3D_INPUT_RANGE" | "LUT_3D_OUTPUT_RANGE" | "VLT_VERSION" => {}
-            _ => {
-                if let (Ok(r), 2) = (first.parse::<f32>(), nums.len()) {
-                    rows.push([r, nums[0], nums[1]]);
-                }
-            }
-        }
-    }
-    let size = if size3 > 0 {
-        size3
-    } else {
-        (rows.len() as f64).cbrt().round() as usize
-    };
-    if !(2..=256).contains(&size) || rows.len() != size * size * size {
-        return Err(bad());
-    }
-    let data: Vec<[f32; 3]> = if has_domain {
-        rows.into_iter().map(|v| [0, 1, 2].map(|c| (v[c] - lo[c]) / (hi[c] - lo[c]).max(1e-6))).collect()
-    } else {
-        let peak = rows.iter().flatten().fold(0f32, |m, v| m.max(*v));
-        let scale = if peak <= 1.0001 {
-            1.0
-        } else if peak <= 4095.0 {
-            // Standard Panasonic Varicam / LUMIX Real Time LUT uses 12-bit 0..=4095.
-            4095.0
-        } else if peak <= 65535.0 {
-            65535.0
-        } else {
-            return Err(bad());
-        };
-        rows.into_iter().map(|v| v.map(|c| c / scale)).collect()
-    };
-    Ok(Lut3 { size, data })
-}
-
-/// Largest HaldCLUT level accepted (level 12 is a 144-point cube).
-const MAX_HALD_LEVEL: u32 = 12;
-
-/// Reads a HaldCLUT: a square image of `level^3` pixels a side holding a
-/// `level^2`-point cube, red varying fastest.
-pub fn parse_hald(bytes: &[u8]) -> Result<Lut3> {
-    let bad = || Error::Decode("not a HaldCLUT image (it must be square, level\u{b3} pixels wide)".into());
-    let img = image::load_from_memory(bytes).map_err(|_| bad())?.into_rgb16();
-    let level = (img.width() as f64).cbrt().round() as u32;
-    if img.width() != img.height() || !(2..=MAX_HALD_LEVEL).contains(&level) || level.pow(3) != img.width() {
-        return Err(bad());
-    }
-    let data = img.pixels().map(|p| p.0.map(|v| v as f32 / 65535.0)).collect();
-    Ok(Lut3 { size: (level * level) as usize, data })
-}
+mod tables;
+pub use tables::{parse_3dl, parse_cube, parse_hald, parse_vlt};
 
 /// Hue, chroma and brightness sliders of one colour band or tonal zone.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -414,23 +263,25 @@ fn base_offsets(base: u16) -> (f32, f32) {
 }
 
 pub fn parse_np3(buf: &[u8]) -> Result<Np3> {
-    if buf.len() < 12 || !buf.starts_with(b"NCP") {
-        return Err(Error::Decode("not a Nikon Picture Control file".into()));
-    }
-    let mut np3 = Np3 { file: buf.to_vec(), ..Np3::default() };
+    let truncated = || Error::Decode("incomplete Nikon Picture Control file".into());
+    let mut records = buf.strip_prefix(b"NCP\0").ok_or_else(|| Error::Decode("not a Nikon Picture Control file".into()))?;
+    let mut np3 = Np3::default();
     let (mut classic, mut base) = ([0f32; 4], 0u16);
     // One bit for each value [`Np3::spelled_out`] asks for.
     let mut given = 0u32;
     let mut bare = true;
-    let mut pos = 4;
-    while pos + 8 <= buf.len() {
-        let word = |o: usize| u32::from_be_bytes(buf[o..o + 4].try_into().unwrap());
-        let (tag, len) = (word(pos), word(pos + 4) as usize);
-        if tag == 0 || pos + 8 + len > buf.len() {
+    // The final zero tag has no length. A short read anywhere else,
+    // even just after a complete setting, must not import a partial recipe.
+    loop {
+        let (tag, rest) = records.split_first_chunk::<4>().ok_or_else(truncated)?;
+        let tag = u32::from_be_bytes(*tag);
+        if tag == 0 {
             break;
         }
-        let v = &buf[pos + 8..pos + 8 + len];
-        pos += 8 + len;
+        let (len, rest) = rest.split_first_chunk::<4>().ok_or_else(truncated)?;
+        let len = u32::from_be_bytes(*len) as usize;
+        let (v, rest) = rest.split_at_checked(len).ok_or_else(truncated)?;
+        records = rest;
         bare &= matches!(tag, 0x100 | TAG_NAME | TAG_BASE);
         // Two-byte sliders are (value, divisor).
         let stored = || slider_opt(v[0]).map(|s| s / (*v.get(1).unwrap_or(&1)).max(1) as f32);
@@ -474,9 +325,15 @@ pub fn parse_np3(buf: &[u8]) -> Result<Np3> {
             _ => {}
         }
     }
+    // Older cameras omit many optional tags. Keep accepting unknown
+    // control codes, but every recipe needs a base.
+    if base == 0 {
+        return Err(Error::Decode("missing base Picture Control".into()));
+    }
+    np3.file = buf.to_vec();
     np3.base = base;
     np3.spelled_out = given == (1 << 11) - 1;
-    np3.bare = bare && base != 0;
+    np3.bare = bare;
     // Classic sliders run -3..+3; bring them onto the -100..+100 scale.
     let (base_contrast, base_saturation) = base_offsets(base);
     np3.contrast += classic[0] * 30.0 + base_contrast;
@@ -552,9 +409,15 @@ impl Np3 {
     }
 
     fn pixel(&self, p: [f32; 3]) -> [f32; 3] {
-        // 1. Tone, channel by channel like a film curve. (Scaling all channels
-        //    by a luminance gain blows saturated shadows out.)
-        let mut p = p.map(|v| self.tone(v).clamp(0.0, 1.0));
+        // 1. A custom curve shifts Rec. 601 luma just as in apply_curve.
+        // The built-in slider approximation still works per channel.
+        let mut p = if self.curve.is_some() {
+            let y = 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
+            let shift = self.tone(y) - y;
+            p.map(|v| (v + shift).clamp(0.0, 1.0))
+        } else {
+            p.map(|v| self.tone(v).clamp(0.0, 1.0))
+        };
 
         // 2. Global saturation around luminance.
         let sat = (1.0 + self.saturation / 100.0 * 0.6).max(0.0);
@@ -657,15 +520,10 @@ impl Np3 {
     /// Applies the custom tone curve the way the camera does: on luminance,
     /// leaving the colour differences alone (so darkening adds saturation).
     pub fn apply_curve(&self, img: &mut RgbImage) {
-        let Some(curve) = &self.curve else { return };
-        let table: Vec<f32> = (0..=255u32)
-            .map(|y| {
-                let pos = y as f32 / 255.0 * 256.0;
-                let i = (pos as usize).min(255);
-                let (a, b) = (curve[i] as f32, curve[i + 1] as f32);
-                (a + (b - a) * (pos - i as f32)) / 32767.0 * 255.0 - y as f32
-            })
-            .collect();
+        if self.curve.is_none() {
+            return;
+        }
+        let table: [f32; 256] = std::array::from_fn(|y| self.tone(y as f32 / 255.0) * 255.0 - y as f32);
         for px in img.as_flat_samples_mut().samples.as_chunks_mut::<3>().0 {
             let y = (0.299 * px[0] as f32 + 0.587 * px[1] as f32 + 0.114 * px[2] as f32).round().clamp(0.0, 255.0);
             let shift = table[y as usize];
@@ -683,21 +541,36 @@ pub struct Look {
     pub np3: Option<Np3>,
 }
 
+impl Look {
+    /// Heap storage retained by a cached look, including spare capacity.
+    pub fn heap_bytes(&self) -> usize {
+        let recipe = self.np3.as_ref().map_or(0, |p| {
+            p.file.capacity() + p.name.capacity() + p.curve.as_ref().map_or(0, |v| v.capacity() * size_of::<u16>())
+        });
+        self.name.capacity() + self.lut.heap_bytes() + recipe
+    }
+}
+
 pub fn is_look_file(path: &Path) -> bool {
     matches!(crate::formats::ext_of(path).as_str(), "cube" | "3dl" | "vlt" | "png" | "np3")
 }
 
 pub fn load(path: &Path) -> Result<Look> {
+    load_bytes(path, &std::fs::read(path)?)
+}
+
+/// Parse the exact bytes being imported, before replacing a library file.
+pub fn load_bytes(path: &Path, bytes: &[u8]) -> Result<Look> {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Look").to_string();
     match crate::formats::ext_of(path).as_str() {
-        "cube" => Ok(Look { name: stem, lut: parse_cube(&String::from_utf8_lossy(&std::fs::read(path)?))?, approximate: false, np3: None }),
+        "cube" => Ok(Look { name: stem, lut: parse_cube(&String::from_utf8_lossy(bytes))?, approximate: false, np3: None }),
         "np3" => {
-            let np3 = parse_np3(&std::fs::read(path)?)?;
+            let np3 = parse_np3(bytes)?;
             Ok(Look { name: if np3.name.is_empty() { stem } else { np3.name.clone() }, lut: np3.to_lut(), approximate: true, np3: Some(np3) })
         }
-        "3dl" => Ok(Look { name: stem, lut: parse_3dl(&String::from_utf8_lossy(&std::fs::read(path)?))?, approximate: false, np3: None }),
-        "vlt" => Ok(Look { name: stem, lut: parse_vlt(&String::from_utf8_lossy(&std::fs::read(path)?))?, approximate: false, np3: None }),
-        "png" => Ok(Look { name: stem, lut: parse_hald(&std::fs::read(path)?)?, approximate: false, np3: None }),
+        "3dl" => Ok(Look { name: stem, lut: parse_3dl(&String::from_utf8_lossy(bytes))?, approximate: false, np3: None }),
+        "vlt" => Ok(Look { name: stem, lut: parse_vlt(&String::from_utf8_lossy(bytes))?, approximate: false, np3: None }),
+        "png" => Ok(Look { name: stem, lut: parse_hald(bytes)?, approximate: false, np3: None }),
         _ => Err(Error::Unsupported("looks are .cube, .3dl, .vlt, HaldCLUT .png or .NP3 files")),
     }
 }
@@ -727,6 +600,24 @@ mod tests {
             0u32.to_be_bytes().to_vec(),
         ]
         .concat()
+    }
+
+    #[test]
+    fn incomplete_picture_controls_never_become_partial_recipes() {
+        let complete = np3(10, -5);
+        for at in 0..complete.len() {
+            assert!(parse_np3(&complete[..at]).is_err(), "accepted only {at} bytes");
+        }
+        let no_base = [b"NCP\0".to_vec(), rec(0x100, b"0300"), vec![0; 4]].concat();
+        assert!(parse_np3(&no_base).is_err());
+        let mut oversized = complete;
+        oversized[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(parse_np3(&oversized).is_err());
+
+        // An older control may have no Flexible Color records, and
+        // extensions the current parser does not know are still preserved.
+        let old = [b"NCP\0".to_vec(), rec(0x100, b"0300"), rec(TAG_BASE, &[0, 1]), rec(0x9900, &[7]), vec![0; 4]].concat();
+        assert_eq!(parse_np3(&old).unwrap().file, old);
     }
 
     #[test]
@@ -770,6 +661,22 @@ mod tests {
         assert!(parsed.saturation > 0.0, "Vivid base adds saturation");
         let lut = parsed.to_lut();
         assert!(lut.map([20, 20, 20])[0] > 200 && lut.map([235, 235, 235])[0] < 60, "curve applied");
+    }
+
+    #[test]
+    fn custom_curve_fallback_moves_luma_without_rotating_colour() {
+        let mut look = parse_np3(&np3(0, 0)).unwrap();
+        look.curve = Some((0..=256).map(|x| x * 64).collect());
+        let lut = look.to_lut();
+        for px in [[158, 133, 110], [120, 135, 220], [64, 72, 85]] {
+            let mut reference = RgbImage::from_pixel(1, 1, image::Rgb(px));
+            look.apply_curve(&mut reference);
+            let actual = lut.map(px);
+            assert!(actual[1] < px[1]);
+            assert!((0..3).all(|c| actual[c].abs_diff(reference[(0, 0)][c]) <= 1), "{px:?} -> {actual:?}");
+        }
+        let retained = Look { name: look.name.clone(), lut, approximate: true, np3: Some(look) };
+        assert!(retained.heap_bytes() >= GRID.pow(3) * size_of::<[f32; 3]>() + size_of::<Axes>() + CURVE_POINTS * 2);
     }
 
     #[test]

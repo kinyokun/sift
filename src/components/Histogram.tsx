@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type Histogram as Data } from "../lib/api";
 import { useT } from "../lib/i18n";
+import { useStore } from "../lib/store";
 import { tipProps } from "../ui/controls";
 
 const WIDTH = 256;
@@ -45,7 +46,8 @@ export function Histogram({ request, crop, clippingOn, onToggleClipping }: Props
   const [data, setData] = useState<Data | null>(null);
   const ev = request?.ev ? Math.round(request.ev * 10) / 10 : 0;
   const curve = request?.curve ?? null;
-  const key = request ? `${request.path}|${request.look}|${request.edge}|${ev}|${curve}|${crop?.join(",")}` : "";
+  const revision = useStore((s) => request?.look ? s.library.find((l) => l.id === request.look)?.revision : undefined);
+  const key = request ? `${request.path}|${request.look}|${revision}|${request.edge}|${ev}|${curve}|${crop?.join(",")}` : "";
 
   useEffect(() => {
     if (!request) return;

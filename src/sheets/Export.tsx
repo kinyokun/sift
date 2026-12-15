@@ -46,7 +46,8 @@ export function useScopes(viewed = false): { scopes: Record<Scope, Item[]>; init
     const selection = framesOf(cells, s.selection);
     const shownPhoto = viewed && s.viewer ? s.itemById.get(s.viewer.ids[s.viewer.index]) : undefined;
     const current = shownPhoto ? [shownPhoto] : [];
-    const initial: Scope = current.length ? "current" : selection.length ? "selection" : picked.length ? "picked" : "shown";
+    // An entirely hidden selection must not silently switch to picks from other results.
+    const initial: Scope = current.length ? "current" : selection.length ? "selection" : picked.length && !s.hiddenSelection.length ? "picked" : "shown";
     return { scopes: { current, picked, selection, shown }, initial };
   }, [
     viewed,
@@ -55,6 +56,7 @@ export function useScopes(viewed = false): { scopes: Record<Scope, Item[]>; init
     s.items,
     s.flags,
     s.selection,
+    s.hiddenSelection,
     s.filter,
     s.starFilter,
     s.hdrOnly,
@@ -251,6 +253,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
   const sampleTurn = sampleItem ? turnOf(turned, sampleItem) : 0;
   const sampleCrop = sampleItem ? cropOf(cropped, sampleItem) : null;
   const sampleLook = sampleItem ? lookOf(chosen, sampleItem) : null;
+  const sampleRevision = useStore((s) => sampleLook ? s.library.find((l) => l.id === sampleLook)?.revision : undefined);
   const sampleEv = sampleItem ? exposureOf(savedExposures, sampleItem) : 0;
   const sampleCurve = sampleItem ? curveOf(savedCurves, sampleItem) : null;
   const samplePath = sampleItem && (sampleLook || sampleEv || sampleCurve) ? (sampleItem.paths.find(isRawPath) ?? sampleItem.id) : sample;
@@ -273,7 +276,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
       clearTimeout(timer);
       if (url) URL.revokeObjectURL(url);
     };
-  }, [previewing, mode, samplePath, JSON.stringify(options), JSON.stringify(output.watermark), sampleTurn, JSON.stringify(sampleCrop), sampleLook, sampleEv, sampleCurve]);
+  }, [previewing, mode, samplePath, JSON.stringify(options), JSON.stringify(output.watermark), sampleTurn, JSON.stringify(sampleCrop), sampleLook, sampleRevision, sampleEv, sampleCurve]);
 
   const setMark = (patch: Partial<MarkPreset>, more: Partial<Saved> = {}) => {
     const id = mark.id;

@@ -139,6 +139,8 @@ export async function importLooks(): Promise<void> {
     st.setLibrary(next);
     st.notify(`lookImported:${Math.max(next.length - before, sources.length)}`);
   } catch (e) {
+    // Earlier files in a batch may already have replaced a look of the same name.
+    await api.listLooks().then(st.setLibrary).catch(() => {});
     st.notify(String(e));
   }
 }

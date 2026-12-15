@@ -77,24 +77,26 @@ export function cropFits(c: Rect, angle: number, size: Size): boolean {
   });
 }
 
-/** The crop `c` made as small as it needs to be about its centre to fit a picture
- * straightened by `angle`; from the middle of the picture when its own centre is too near an edge. */
+/** Shrink about the crop's centre as the photo turns. Once the crop would be too small,
+ * slide its centre just enough to stay on the photo, so it never snaps to the middle. */
 export function fitCrop<T extends Rect>(c: T, angle: number, size: Size): T {
   if (cropFits(c, angle, size)) return c;
-  const around = (cx: number, cy: number, k: number): T => ({ ...c, x: cx - (c.w * k) / 2, y: cy - (c.h * k) / 2, w: c.w * k, h: c.h * k });
-  const largest = (cx: number, cy: number) => {
-    let [lo, hi] = [0, 1];
-    for (let i = 0; i < 24; i++) {
-      const mid = (lo + hi) / 2;
-      if (cropFits(around(cx, cy, mid), angle, size)) lo = mid;
-      else hi = mid;
-    }
-    return lo;
-  };
   const [cx, cy] = [c.x + c.w / 2, c.y + c.h / 2];
-  const own = largest(cx, cy);
-  const middle = largest(0.5, 0.5);
-  return own >= middle * 0.6 ? around(cx, cy, own) : around(0.5, 0.5, middle);
+  const edges = bounds(angle, size);
+  // Along each edge's normal, the farthest corner is this far from the crop centre.
+  // Its clearance gives the largest scale at that centre and at the photo's centre.
+  const reach = ({ ax, ay }: Edge) => (Math.abs(ax) * c.w + Math.abs(ay) * c.h) / 2;
+  let own = 1, middle = 1;
+  for (const edge of edges) {
+    const { ax, ay, b } = edge;
+    const r = reach(edge);
+    own = Math.min(own, (b - ax * cx - ay * cy) / r);
+    middle = Math.min(middle, (b - (ax + ay) / 2) / r);
+  }
+  const k = Math.max(own, middle * 0.6);
+  const centres = edges.map((e) => ({ ...e, b: e.b - k * reach(e) }));
+  const [x, y] = nearest(cx, cy, centres, size) ?? [0.5, 0.5];
+  return { ...c, x: x - c.w * k / 2, y: y - c.h * k / 2, w: c.w * k, h: c.h * k };
 }
 
 /** A half-plane `ax * x + ay * y <= b` on a normalised point. */

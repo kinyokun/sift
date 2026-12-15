@@ -3,7 +3,7 @@ import { NO_LOOK, imageUrl, isRawPath } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { lookName } from "../lib/looks";
 import { keyCaps } from "../lib/shortcuts";
-import { lookOf, useStore, visibleEntries, type ThemeMode } from "../lib/store";
+import { framesOf, lookOf, useStore, visibleEntries, type ThemeMode } from "../lib/store";
 import { Icon } from "../ui/Icon";
 import { TagDot } from "./Tags";
 import { chooseFolder, openFile } from "./Welcome";
@@ -482,13 +482,10 @@ export function CommandPalette() {
 
       // 4. Looks for current photo or selection
       const currentViewerItem = viewer ? itemById.get(viewer.ids[viewer.index]) : undefined;
+      const gridTargets = selection.length ? selection : cursor ? [cursor] : [];
       const targetIds = currentViewerItem
         ? [currentViewerItem.id]
-        : selection.length
-          ? selection
-          : cursor
-            ? [cursor]
-            : [];
+        : framesOf(visibleEntries(st), gridTargets).map((m) => m.id);
       if (targetIds.length > 0) {
         const currentLook = currentViewerItem ? lookOf(looks, currentViewerItem) : null;
         const applyLook = (lookId: string | null) => {

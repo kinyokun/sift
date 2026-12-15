@@ -337,12 +337,18 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
   }, [initialTab]);
   const [capturing, setCapturing] = useState<Action | null>(null);
   const [keyQuery, setKeyQuery] = useState("");
-  const [cacheBytes, setCacheBytes] = useState(info?.cache_bytes ?? 0);
+  const [cacheBytes, setCacheBytes] = useState<number | null>(null);
   const mobile = !!info?.mobile;
   const library = useStore((s) => s.library);
   useEffect(() => {
-    api.appInfo().then((i) => setCacheBytes(i.cache_bytes));
-  }, []);
+    if (tab !== "about") return;
+    let current = true;
+    setCacheBytes(null);
+    api.cacheSize().then((bytes) => {
+      if (current) setCacheBytes((value) => value ?? bytes);
+    }).catch(() => { if (current) setCacheBytes((value) => value ?? -1); });
+    return () => { current = false; };
+  }, [tab]);
 
   // The next key press (with any modifiers) becomes the shortcut. If another
   // action already uses it, the two trade places so nothing is left unbound.
@@ -466,6 +472,9 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
             </Row>
             <Row label={t.preferRaw} hint={t.preferRawHint}>
               <Toggle checked={settings.preferRaw} onChange={(preferRaw) => (setSettings({ preferRaw }), reload())} />
+            </Row>
+            <Row label={t.keepSelectionOnFilter} hint={t.keepSelectionOnFilterHint}>
+              <Toggle checked={settings.keepSelectionOnFilter} onChange={(keepSelectionOnFilter) => setSettings({ keepSelectionOnFilter })} />
             </Row>
             <Row label={t.autoDevelop} hint={t.autoDevelopHint}>
               <Toggle checked={settings.autoDevelop} onChange={(autoDevelop) => setSettings({ autoDevelop })} />
@@ -664,7 +673,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
             </div>
           )}
           <div className="group">
-            <Row label={t.cache} hint={`${(cacheBytes / 1048576).toFixed(0)} MB`}>
+            <Row label={t.cache} hint={cacheBytes == null ? "…" : cacheBytes < 0 ? "—" : `${(cacheBytes / 1048576).toFixed(0)} MB`}>
               <button
                 className="link"
                 onClick={async () => {

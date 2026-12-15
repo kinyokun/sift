@@ -8,13 +8,14 @@
 use crate::state::{path_hash, AppState, FileStamp};
 use sift_core::hdr::Hdr;
 use sift_core::io::Src;
-use sift_core::{meta, nksc, rating, sidecar, stack};
+use sift_core::{formats, meta, nksc, rating, sidecar, stack};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::UNIX_EPOCH;
 
 /// Files read at once. Each read waits on the disk or the network far longer
@@ -29,6 +30,14 @@ pub const BG_READERS: usize = 6;
 const KIND: &str = "briefs5";
 const MAGIC: &[u8; 8] = b"SFTB\x04\x00\x00\x00";
 
+// Only HEIF records prior to primary-item / tile / HEVC colour detection
+// need a new read. Keep the log and all other entries in place.
+const HEIF_HDR_REV: u8 = 1;
+
+fn is_heif(name: &str) -> bool {
+    Path::new(name).extension().is_some_and(|ext| formats::HEIF_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+}
+
 /// Size and modification time (nanoseconds) of a file.
 type Stamp = (u64, u64);
 
@@ -40,7 +49,7 @@ fn stamp(m: &fs::Metadata) -> Stamp {
 /// A brief as kept. Stars, color labels, and keywords are read again from
 /// `places` / sidecar when the file is opened; what is stored here lets the
 /// folder lay out and filter immediately.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 struct Entry {
     file: Stamp,
     rating: u8,
@@ -76,7 +85,9 @@ impl Entry {
         }
     }
 
-    fn brief(&self) -> meta::Brief {
+    // Layout never uses cached XMP flags and tags. A refresh fills these
+    // from a fresh sidecar read, so neither path needs to clone old tags.
+    fn layout(&self) -> meta::Brief {
         meta::Brief {
             rating: self.rating,
             date: self.date.clone(),
@@ -85,8 +96,8 @@ impl Entry {
             serial: self.serial.clone(),
             lens: self.lens.clone(),
             focal: self.focal,
-            flag: self.flag,
-            subjects: self.subjects.clone(),
+            flag: None,
+            subjects: Vec::new(),
             motion_photo: self.motion_photo,
             series: self.series.clone(),
             places: self.places,
@@ -94,28 +105,66 @@ impl Entry {
     }
 }
 
-#[derive(Default, Clone)]
+#[derive(Default)]
 struct FolderCache {
-    entries: HashMap<String, Entry>,
-    /// Total records currently in the on-disk binary log (triggers compaction when > 2x unique keys).
-    disk_records: usize,
+    entries: RwLock<HashMap<String, Arc<Entry>>>,
+    // Serializes appends and compaction for this folder only. Readers never
+    // take this lock or wait on a write to disk.
+    disk_records: Mutex<usize>,
 }
 
-/// Briefs kept by folder, then by file name; loaded from disk the first time a folder is asked about.
 #[derive(Default)]
-pub struct Kept(Mutex<HashMap<PathBuf, FolderCache>>);
+struct Index {
+    file: PathBuf,
+    folder: OnceLock<FolderCache>,
+    retired: AtomicBool,
+}
+
+impl Index {
+    fn load(&self) -> &FolderCache {
+        self.folder.get_or_init(|| load_folder(&self.file))
+    }
+
+    fn entry(&self, name: &str) -> Option<Arc<Entry>> {
+        self.load().entries.read().unwrap().get(name).cloned()
+    }
+}
+
+/// Briefs kept by folder, then by file name. Only folder handles are shared
+/// under this lock. Loading a large log leaves other folders available.
+#[derive(Default)]
+pub struct Kept(Mutex<HashMap<PathBuf, Arc<Index>>>);
 
 impl Kept {
     pub fn clear(&self) {
-        self.0.lock().unwrap().clear();
+        let old = std::mem::take(&mut *self.0.lock().unwrap());
+        // A background batch may still own a handle. Stop new writes from
+        // those handles and finish any append before the caller clears disk.
+        for index in old.into_values() {
+            index.retired.store(true, Ordering::Release);
+            if let Some(folder) = index.folder.get() {
+                drop(folder.disk_records.lock().unwrap());
+            }
+        }
+    }
+
+    fn index(&self, cache_dir: &Path, dir: &Path) -> Arc<Index> {
+        let mut kept = self.0.lock().unwrap();
+        if let Some(index) = kept.get(dir) {
+            return Arc::clone(index);
+        }
+        let index = Arc::new(Index { file: kept_file(cache_dir, dir), ..Default::default() });
+        kept.insert(dir.to_path_buf(), Arc::clone(&index));
+        index
     }
 
     /// Returns the cached HDR kind of `path` if its folder brief is already in memory,
     /// avoiding a redundant file open on every `sift://screen` / `sift://full` request.
     pub fn known_hdr(&self, path: &Path) -> Option<Option<Hdr>> {
         let (dir, name) = split(path)?;
-        let map = self.0.lock().unwrap();
-        map.get(dir)?.entries.get(&name).map(|e| e.hdr)
+        let index = self.0.lock().unwrap().get(dir).cloned()?;
+        let entries = index.folder.get()?.entries.read().unwrap();
+        entries.get(name.as_ref()).map(|e| e.hdr)
     }
 }
 
@@ -178,23 +227,26 @@ fn put_opt_f32(out: &mut Vec<u8>, v: Option<f32>) {
     }
 }
 
-fn encode_record(name: &str, e: &Entry, out: &mut Vec<u8>) {
-    let mut rec = Vec::with_capacity(96);
-    put_str(&mut rec, name);
-    put_u64(&mut rec, e.file.0);
-    put_u64(&mut rec, e.file.1);
+fn encode_record(name: &str, e: &Entry, rec: &mut Vec<u8>) {
+    // Reserve the length word and fill it in once all fields have been
+    // appended. A compaction needs only the output buffer, not one per row.
+    let start = rec.len();
+    put_u32(rec, 0);
+    put_str(rec, name);
+    put_u64(rec, e.file.0);
+    put_u64(rec, e.file.1);
     rec.push(e.rating);
-    put_opt_str(&mut rec, &e.date);
+    put_opt_str(rec, &e.date);
     rec.push(match e.hdr {
         None => 0,
         Some(Hdr::Pq) => 1,
         Some(Hdr::Hlg) => 2,
         Some(Hdr::GainMap) => 3,
     });
-    put_opt_str(&mut rec, &e.camera);
-    put_opt_str(&mut rec, &e.serial);
-    put_opt_str(&mut rec, &e.lens);
-    put_opt_f32(&mut rec, e.focal);
+    put_opt_str(rec, &e.camera);
+    put_opt_str(rec, &e.serial);
+    put_opt_str(rec, &e.lens);
+    put_opt_f32(rec, e.focal);
     rec.push(match e.flag {
         None => 0,
         Some(1) => 1,
@@ -202,15 +254,15 @@ fn encode_record(name: &str, e: &Entry, out: &mut Vec<u8>) {
         Some(0) => 3,
         Some(_) => 0,
     });
-    put_u32(&mut rec, e.subjects.len() as u32);
+    put_u32(rec, e.subjects.len() as u32);
     for s in &e.subjects {
-        put_str(&mut rec, s);
+        put_str(rec, s);
     }
     // stack::Hint
-    put_opt_str(&mut rec, &e.series.camera);
-    put_opt_i64(&mut rec, e.series.time_ms);
-    put_opt_u32(&mut rec, e.series.series);
-    put_opt_u32(&mut rec, e.series.seq);
+    put_opt_str(rec, &e.series.camera);
+    put_opt_i64(rec, e.series.time_ms);
+    put_opt_u32(rec, e.series.series);
+    put_opt_u32(rec, e.series.seq);
     rec.push(u8::from(e.series.pixel_shift));
     rec.push(u8::from(e.series.bracket));
     rec.push(u8::from(e.series.merged));
@@ -219,30 +271,33 @@ fn encode_record(name: &str, e: &Entry, out: &mut Vec<u8>) {
         Some(false) => 1,
         Some(true) => 2,
     });
-    put_opt_u32(&mut rec, e.series.number);
+    put_opt_u32(rec, e.series.number);
     // rating::Places
     let (jpeg, xmp, sony) = e.places.raw();
     rec.push(u8::from(jpeg));
     match xmp {
         Some((pos, len)) => {
             rec.push(1);
-            put_u64(&mut rec, pos);
-            put_u64(&mut rec, len as u64);
+            put_u64(rec, pos);
+            put_u64(rec, len as u64);
         }
         None => rec.push(0),
     }
     match sony {
         Some((pos, le)) => {
             rec.push(1);
-            put_u64(&mut rec, pos);
+            put_u64(rec, pos);
             rec.push(u8::from(le));
         }
         None => rec.push(0),
     }
     // Optional trailing byte (backwards-compatible with earlier briefs4 records).
     rec.push(u8::from(e.motion_photo));
-    put_u32(out, rec.len() as u32);
-    out.extend_from_slice(&rec);
+    if is_heif(name) {
+        rec.push(HEIF_HDR_REV);
+    }
+    let len = (rec.len() - start - 4) as u32;
+    rec[start..start + 4].copy_from_slice(&len.to_le_bytes());
 }
 
 struct Reader<'a> {
@@ -306,7 +361,9 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn decode_record(buf: &[u8]) -> Option<(String, Entry)> {
+// A stale HEIF entry is a cache miss, not a broken record. Continue
+// scanning so newer appends and unrelated photos stay available.
+fn decode_record(buf: &[u8]) -> Option<(String, Option<Entry>)> {
     let mut r = Reader { buf, at: 0 };
     let name = r.str()?;
     let file = (r.u64()?, r.u64()?);
@@ -366,7 +423,8 @@ fn decode_record(buf: &[u8]) -> Option<(String, Entry)> {
     };
     let places = rating::Places::from_raw(jpeg, xmp, sony);
     let motion_photo = r.u8().is_some_and(|v| v != 0);
-    Some((name, Entry { file, rating, date, hdr, camera, serial, lens, focal, flag, subjects, motion_photo, series, places }))
+    let current = !is_heif(&name) || r.u8() == Some(HEIF_HDR_REV);
+    Some((name, current.then_some(Entry { file, rating, date, hdr, camera, serial, lens, focal, flag, subjects, motion_photo, series, places })))
 }
 
 fn load_folder(file: &Path) -> FolderCache {
@@ -384,44 +442,56 @@ fn load_folder(file: &Path) -> FolderCache {
             break;
         }
         if let Some((name, entry)) = decode_record(&bytes[at..at + len]) {
-            entries.insert(name, entry);
+            if let Some(entry) = entry {
+                entries.insert(name, Arc::new(entry));
+            } else {
+                entries.remove(&name);
+            }
             disk_records += 1;
         } else {
             break;
         }
         at += len;
     }
-    FolderCache { entries, disk_records }
+    FolderCache { entries: RwLock::new(entries), disk_records: Mutex::new(disk_records) }
 }
 
-fn write_compacted(file: &Path, folder: &mut FolderCache) {
-    let mut out = Vec::with_capacity(MAGIC.len() + folder.entries.len() * 96);
+fn write_compacted(file: &Path, folder: &FolderCache) -> usize {
+    let entries = folder.entries.read().unwrap();
+    let len = entries.len();
+    let mut out = Vec::with_capacity(MAGIC.len() + len * 96);
     out.extend_from_slice(MAGIC);
-    for (name, entry) in &folder.entries {
+    for (name, entry) in entries.iter() {
         encode_record(name, entry, &mut out);
     }
+    drop(entries);
     crate::state::put_whole(file, &out);
-    folder.disk_records = folder.entries.len();
+    len
 }
 
-fn persist_changes(file: &Path, folder: &mut FolderCache, delta: &[(String, Entry)]) {
-    let should_compact = !file.is_file() || folder.disk_records + delta.len() > folder.entries.len() * 2 + 64;
-    if should_compact {
-        write_compacted(file, folder);
-        return;
-    }
+fn persist_changes(index: &Index, delta: Vec<(String, Entry)>) {
+    let folder = index.load();
     let mut chunk = Vec::with_capacity(delta.len() * 96);
-    for (name, entry) in delta {
+    let count = delta.len();
+    for (name, entry) in &delta {
         encode_record(name, entry, &mut chunk);
     }
-    if let Some(dir) = file.parent() {
-        let _ = fs::create_dir_all(dir);
+    let mut records = folder.disk_records.lock().unwrap();
+    if index.retired.load(Ordering::Acquire) {
+        return;
     }
-    let appended = OpenOptions::new().append(true).open(file).and_then(|mut f| f.write_all(&chunk)).is_ok();
-    if appended {
-        folder.disk_records += delta.len();
+    let len = {
+        let mut entries = folder.entries.write().unwrap();
+        entries.extend(delta.into_iter().map(|(name, e)| (name, Arc::new(e))));
+        entries.len()
+    };
+    // A compact write creates the header for a new file or replaces a
+    // missing index. Ordinary updates only append the changed records.
+    let append = *records > 0 && *records + count <= len * 2 + 64;
+    if append && OpenOptions::new().append(true).open(&index.file).and_then(|mut f| f.write_all(&chunk)).is_ok() {
+        *records += count;
     } else {
-        write_compacted(file, folder);
+        *records = write_compacted(&index.file, folder);
     }
 }
 
@@ -479,26 +549,27 @@ pub fn each<I: Sync, T: Send + Default>(items: &[I], threads: usize, f: impl Fn(
 }
 
 /// The folders `files` are in, each once.
-fn dirs_of(files: &[Option<PathBuf>]) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = files.iter().flatten().filter_map(|f| f.parent().map(Path::to_path_buf)).collect();
-    dirs.sort();
+fn dirs_of(files: &[Option<PathBuf>]) -> Vec<&Path> {
+    let mut dirs: Vec<&Path> = files.iter().flatten().filter_map(|f| f.parent()).collect();
+    dirs.sort_unstable();
     dirs.dedup();
     dirs
 }
 
-/// What is kept about the files of `dirs`, by folder.
-fn known_of(state: &AppState, dirs: &[PathBuf]) -> HashMap<PathBuf, HashMap<String, Entry>> {
-    let mut kept = state.briefs.0.lock().unwrap();
+/// Load each folder once, outside the stat-cache lock. The batch retains
+/// only cheap folder handles. Look up individual entries as they are used.
+fn known_of<'a>(state: &AppState, dirs: &[&'a Path]) -> HashMap<&'a Path, Arc<Index>> {
     dirs.iter()
-        .map(|dir| {
-            let folder = kept.entry(dir.clone()).or_insert_with(|| load_folder(&kept_file(&state.cache_dir, dir)));
-            (dir.clone(), folder.entries.clone())
+        .map(|&dir| {
+            let index = state.briefs.index(&state.cache_dir, dir);
+            index.load();
+            (dir, index)
         })
         .collect()
 }
 
-fn split(f: &Path) -> Option<(&Path, String)> {
-    Some((f.parent()?, f.file_name()?.to_string_lossy().into_owned()))
+fn split(f: &Path) -> Option<(&Path, Cow<'_, str>)> {
+    Some((f.parent()?, f.file_name()?.to_string_lossy()))
 }
 
 /// The series each file belongs to is kept for `stacks_of`, which needs the whole folder at once.
@@ -523,21 +594,21 @@ pub fn kept_of(state: &AppState, paths: &[String]) -> Vec<Option<meta::Brief>> {
     let files: Vec<Option<PathBuf>> = paths.iter().map(|p| state.check(p).ok()).collect();
     let known = known_of(state, &dirs_of(&files));
 
-    // Fast path: match against in-memory `stat_cache` under a single read lock.
+    // Let foreground requests update the stat cache between groups even
+    // when the initial layout asks for tens of thousands of files at once.
+    const GROUP: usize = 256;
     let mut out: Vec<Option<meta::Brief>> = vec![None; files.len()];
-    let mut need_stat: Vec<(usize, &Path, &Entry)> = Vec::new();
-    {
+    let mut need_stat: Vec<(usize, &Path, Arc<Entry>)> = Vec::new();
+    for (group, chunk) in files.chunks(GROUP).enumerate() {
         let stats = state.stat_cache.read().unwrap();
-        for (i, f) in files.iter().enumerate() {
+        for (offset, f) in chunk.iter().enumerate() {
+            let i = group * GROUP + offset;
             let Some(f) = f.as_ref() else { continue };
             let Some((dir, name)) = split(f) else { continue };
-            let Some(e) = known.get(dir).and_then(|k| k.get(&name)) else { continue };
+            let Some(e) = known.get(dir).and_then(|k| k.entry(&name)) else { continue };
             if let Some(cached) = stats.get(f) {
                 if (cached.len, cached.mtime_ns as u64) == e.file {
-                    let mut b = e.brief();
-                    b.flag = None;
-                    b.subjects.clear();
-                    out[i] = Some(b);
+                    out[i] = Some(e.layout());
                 }
             } else {
                 need_stat.push((i, f.as_path(), e));
@@ -547,15 +618,10 @@ pub fn kept_of(state: &AppState, paths: &[String]) -> Vec<Option<meta::Brief>> {
 
     // Fallback for files not yet in `stat_cache` (e.g. direct calls without prior `scan_folder`).
     if !need_stat.is_empty() {
-        let fetched = each(&need_stat, READERS, |&(_, f, e)| {
+        let fetched = each(&need_stat, READERS, |(_, f, e)| {
             let md = fs::metadata(f).ok()?;
             state.remember_stat(f, FileStamp::from_meta(&md));
-            (stamp(&md) == e.file).then(|| {
-                let mut b = e.brief();
-                b.flag = None;
-                b.subjects.clear();
-                b
-            })
+            (stamp(&md) == e.file).then(|| e.layout())
         });
         for ((i, _, _), brief) in need_stat.into_iter().zip(fetched) {
             out[i] = brief;
@@ -578,7 +644,7 @@ pub fn briefs_of_with(state: &AppState, paths: &[String], fresh: bool, backgroun
     let files: Vec<Option<PathBuf>> = paths.iter().map(|p| state.check(p).ok()).collect();
     let dirs = dirs_of(&files);
     let threads = if background { BG_READERS } else { READERS };
-    let beside: HashMap<&Path, Beside> = dirs.iter().map(PathBuf::as_path).zip(each(&dirs, threads, |d| Some(Beside::of(d)))).filter_map(|(d, b)| Some((d, b?))).collect();
+    let beside: HashMap<&Path, Beside> = dirs.iter().copied().zip(each(&dirs, threads, |d| Some(Beside::of(d)))).filter_map(|(d, b)| Some((d, b?))).collect();
     let known = known_of(state, &dirs);
     let read = each(&files, threads, |f| -> Option<(meta::Brief, Option<Entry>)> {
         if background {
@@ -600,16 +666,11 @@ pub fn briefs_of_with(state: &AppState, paths: &[String], fresh: bool, backgroun
         state.remember_stat(f, FileStamp::from_meta(&md));
         let src = Src::file(open, file.0);
         let sidecar = around.sidecar(f);
-        let was = known.get(dir).and_then(|k| k.get(&name)).filter(|e| !fresh && e.file == file);
-        let again = was.and_then(|e| Some((e, rating::read_xmp_at(&src, &e.places, sidecar)?)));
-        let mut brief = match &again {
-            Some((e, xmp)) => meta::Brief {
-                rating: xmp.rating,
-                flag: xmp.flag,
-                subjects: xmp.subjects.clone(),
-                ..e.brief()
-            },
-            None => meta::brief_beside(&src, f, sidecar),
+        let was = if fresh { None } else { known.get(dir)?.entry(&name).filter(|e| e.file == file) };
+        let again = was.as_deref().and_then(|e| Some((e, rating::read_xmp_at(&src, &e.places, sidecar)?)));
+        let (mut brief, reused) = match again {
+            Some((e, xmp)) => (meta::Brief { rating: xmp.rating, flag: xmp.flag, subjects: xmp.subjects, ..e.layout() }, Some(e)),
+            None => (meta::brief_beside(&src, f, sidecar), None),
         };
         // Stars given in Nikon's software are only in its sidecar, so they are the newer word.
         if let Some(given) = around.nksc.as_ref().and_then(|n| n.rating(f)) {
@@ -619,30 +680,23 @@ pub fn briefs_of_with(state: &AppState, paths: &[String], fresh: bool, backgroun
                 brief.rating = given;
             }
         }
-        let entry = match again {
-            Some((e, _)) if e.rating == brief.rating && e.flag == brief.flag && e.subjects == brief.subjects => None,
+        let entry = match reused {
+            Some(e) if e.rating == brief.rating && e.flag == brief.flag && e.subjects == brief.subjects => None,
             _ => Some(Entry::from_brief(file, &brief)),
         };
         Some((brief, entry))
     });
     let mut out = Vec::with_capacity(read.len());
-    let mut changed: HashMap<PathBuf, Vec<(String, Entry)>> = HashMap::new();
+    let mut changed: HashMap<&Path, Vec<(String, Entry)>> = HashMap::new();
     for (f, r) in files.iter().zip(read) {
         let (brief, entry) = r.unwrap_or_default();
         if let (Some((dir, name)), Some(e)) = (f.as_deref().and_then(split), entry) {
-            changed.entry(dir.to_path_buf()).or_default().push((name, e));
+            changed.entry(dir).or_default().push((name.into_owned(), e));
         }
         out.push(brief);
     }
-    if !changed.is_empty() {
-        let mut kept = state.briefs.0.lock().unwrap();
-        for (dir, entries) in changed {
-            let folder = kept.entry(dir.clone()).or_default();
-            for (name, e) in &entries {
-                folder.entries.insert(name.clone(), e.clone());
-            }
-            persist_changes(&kept_file(&state.cache_dir, &dir), folder, &entries);
-        }
+    for (dir, entries) in changed {
+        persist_changes(&known[dir], entries);
     }
     note_series(state, paths.iter().zip(&out));
     out
@@ -736,6 +790,106 @@ mod tests {
         assert_eq!(brief(&state, &b, false).rating, 0);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_small_batch_shares_the_index_and_keeps_same_named_files_distinct() {
+        let root = std::env::temp_dir().join(format!("sift-briefs-batch-{}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let state = AppState::new(root.join("cache"), root.join("data"));
+        state.allow(&root);
+        let (large, other) = (root.join("large"), root.join("other"));
+        let first = state.briefs.index(&state.cache_dir, &large);
+        let second = state.briefs.index(&state.cache_dir, &other);
+        let entry = |rating| Arc::new(Entry::from_brief((1, 2), &meta::Brief { rating, subjects: vec!["untouched".into()], ..Default::default() }));
+        first.load().entries.write().unwrap().extend((0..12_000).map(|i| (format!("{i}.jpg"), entry(1))));
+        second.load().entries.write().unwrap().insert("0.jpg".into(), entry(5));
+        let untouched = first.entry("11999.jpg").unwrap();
+        let batch = known_of(&state, &[&large, &other]);
+        assert!(Arc::ptr_eq(&batch[large.as_path()], &first));
+        assert!(Arc::ptr_eq(&batch[other.as_path()], &second));
+        assert_eq!(Arc::strong_count(&untouched), 2, "no batch-wide copy of the entry map");
+        let mut paths: Vec<_> = (0..120).map(|i| large.join(format!("{i}.jpg"))).collect();
+        paths.extend([other.join("0.jpg"), large.join("missing.jpg"), large.join("0.jpg")]);
+        for path in &paths {
+            state.remember_stat(path, FileStamp { len: 1, mtime_ns: 2, mtime_ms: 0 });
+        }
+        let paths: Vec<_> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let cached = kept_of(&state, &paths);
+        assert!(cached[..120].iter().all(|v| v.as_ref().is_some_and(|b| b.rating == 1 && b.subjects.is_empty())));
+        assert_eq!(cached[120..].iter().map(|b| b.as_ref().map(|b| b.rating)).collect::<Vec<_>>(), [Some(5), None, Some(1)]);
+        assert_eq!(Arc::strong_count(&untouched), 2);
+        // The initial layout can ask for the whole list at once.
+        let all = kept_of(&state, &paths.iter().cycle().take(3 * paths.len()).cloned().collect::<Vec<_>>());
+        assert_eq!(all[2 * paths.len() + 120].as_ref().unwrap().rating, 5);
+        state.briefs.clear();
+        persist_changes(&first, vec![("stale.jpg".to_string(), Entry::from_brief((1, 2), &meta::Brief::default()))]);
+        assert!(!first.file.exists(), "an older background batch must not repopulate a cleared cache");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn old_heif_records_refresh_once_without_rebuilding_the_rest_of_the_log() {
+        let root = std::env::temp_dir().join(format!("sift-briefs-heif-{}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let dir = root.join("photos");
+        fs::create_dir(&dir).unwrap();
+        let (heic, jpg) = (dir.join("a.HEIC"), dir.join("b.jpg"));
+        fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/sift-core/assets/pq.heic"), &heic).unwrap();
+        fs::write(&jpg, b"layout should reuse this entry").unwrap();
+        let state = AppState::new(root.join("cache"), root.join("data"));
+        state.allow(&dir);
+        let file = kept_file(&state.cache_dir, &dir);
+        let cached = |path: &Path| Entry::from_brief(stamp(&fs::metadata(path).unwrap()), &meta::Brief { rating: 4, ..Default::default() });
+        let mut old = MAGIC.to_vec();
+        encode_record("a.HEIC", &cached(&heic), &mut old);
+        assert_eq!(old.pop(), Some(HEIF_HDR_REV));
+        let old_len = (old.len() - MAGIC.len() - 4) as u32;
+        old[MAGIC.len()..MAGIC.len() + 4].copy_from_slice(&old_len.to_le_bytes());
+        encode_record("b.jpg", &cached(&jpg), &mut old);
+        crate::state::put_whole(&file, &old);
+        let paths = [&heic, &jpg].map(|p| p.to_string_lossy().into_owned());
+        let initial = kept_of(&state, &paths);
+        assert!(initial[0].is_none());
+        assert!(state.briefs.known_hdr(&heic).is_none());
+        assert_eq!(initial[1].as_ref().unwrap().rating, 4);
+        assert_eq!(brief(&state, &heic, false).hdr, Some(Hdr::Pq));
+        let updated = fs::read(&file).unwrap();
+        assert!(updated.starts_with(&old) && updated.len() > old.len());
+        state.briefs.clear();
+        let reopened = kept_of(&state, &paths);
+        assert_eq!(reopened[0].as_ref().unwrap().hdr, Some(Hdr::Pq));
+        assert_eq!(state.briefs.known_hdr(&heic), Some(Some(Hdr::Pq)));
+        assert_eq!(reopened[1].as_ref().unwrap().rating, 4);
+        assert_eq!(brief(&state, &heic, false).hdr, Some(Hdr::Pq));
+        assert_eq!(fs::read(&file).unwrap(), updated);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_batches_keep_latest_entries_across_compaction() {
+        let root = std::env::temp_dir().join(format!("sift-briefs-compact-{}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let index = Index { file: root.join("log.bin"), ..Default::default() };
+        std::thread::scope(|scope| {
+            for i in 0..4 {
+                let index = &index;
+                scope.spawn(move || {
+                    for j in 0..20 {
+                        let entry = Entry::from_brief((i, j), &meta::Brief::default());
+                        persist_changes(index, vec![(format!("{i}.jpg"), entry)]);
+                    }
+                });
+            }
+        });
+        let disk = load_folder(&index.file);
+        assert!(*disk.disk_records.lock().unwrap() < 80, "the log was compacted");
+        let current = disk.entries.read().unwrap();
+        assert_eq!(*current, *index.load().entries.read().unwrap());
+        for i in 0..4 {
+            assert_eq!(current[&format!("{i}.jpg")].file, (i, 19));
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

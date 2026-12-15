@@ -31,9 +31,11 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
     let ok = |v: Value| Ok(([(header::CONTENT_TYPE, "application/json")], v.to_string()).into_response());
     let json = |v: &dyn erased::Json| ok(v.to_value());
     match cmd {
+        "release_render_memory" => ok(json!(state.release_render_memory())),
+        "cache_size" => ok(json!(sift_lib::state::dir_size(&state.cache_dir))),
         "app_info" => ok(json!({
             "platform": std::env::consts::OS, "mobile": false, "version": env!("CARGO_PKG_VERSION"),
-            "library": null, "cache_bytes": sift_lib::state::dir_size(&state.cache_dir),
+            "library": null,
             "nikon_supported": sift_core::nikon::SUPPORTED, "nikon_sdk": state.nikon().is_some(),
             "live_photo": sift_core::live::EXPORT, "save_to_photos": false, "apple_photos": cfg!(target_os = "macos"), "updater": false,
             "trash": sift_core::remove::TRASH,

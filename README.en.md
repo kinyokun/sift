@@ -34,6 +34,8 @@ For RAW files Sift shows the preview the camera wrote into the file, so the next
 
 Redesigned around an Apple-native Liquid Glass aesthetic with live **Auto / Light / Dark** appearance switching. The collapsible, resizable desktop sidebar (180–360 px, double-click the divider to reset, `⌘\` / `Ctrl+\` to toggle) gathers your culling progress percentage, flag counts, **exact multi-select star filters** (e.g. `4★` + `5★`), HDR, tags, and EXIF filters by file type, focal band, camera and lens. The floating toolbar adds instant filename search (`⌘F` / `Ctrl+F`), one-click **Original Ratio / Square Crop** grid switching, dismissible active filter chips, and hover Quick-Cull micro-controls right on grid cells.
 
+Sift keeps your selection when you search or change filters. Photos hidden by a filter remain selected when they reappear. Batch actions on the selection apply only to the current results. Press `Esc` to deselect everything, including hidden photos. To clear the selection whenever a filter changes, turn off **Keep selection when changing filters** in Settings → General → Photos.
+
 Press `⌘K` / `Ctrl+K` anywhere for the Spotlight-style Command Palette to fuzzy-search actions, filters, looks, viewer tools, or jump straight to a photo by filename. Press `Tab` in the library for the slide-out Quick Inspector (which automatically becomes a fanned-stack Batch Inspector when 2+ photos are selected). In the viewer, a virtualized filmstrip sits above the floating glass dock alongside the unified Pro EXIF inspector—featuring a live histogram with tonal guides and clickable highlight/shadow clipping toggles, 2×2 exposure tiles, automatic megapixel readouts, a mini horizon level, and click-to-copy fields—plus a translucent Action HUD for rapid keyboard culling. Press `` ` `` for the Space Black Magic Keyboard map with a live hover detail bar and one-click jump to Settings → Shortcuts (`⌘,` / `Ctrl+,`).
 
 <table>
@@ -93,11 +95,11 @@ On macOS and Windows a burst can become a Live Photo: drag the ends of the timel
 
 ## Looks
 
-Import `.cube`, `.3dl`, HaldCLUT `.png` and Nikon `.NP3` looks. Press `Shift+V` to see every look on one photo at once and click to apply it; select several photos in the grid to apply it to all of them. Shots with a RAW are rendered from the RAW, so looks never stack on the in-camera Picture Control. For photos taken with a Nikon Imaging Cloud or custom recipe, you can save that recipe as an NP3 and use it on other photos.
+Import `.cube`, `.3dl`, HaldCLUT `.png`, Panasonic `.vlt` and Nikon `.NP3` looks. Press `Shift+V` to see every look on one photo at once and click to apply it; select several photos in the grid to apply it to all of them. Shots with a RAW are rendered from the RAW, so looks never stack on the in-camera Picture Control. For photos taken with a Nikon Imaging Cloud or custom recipe, you can save that recipe as an NP3 and use it on other photos.
 
 <p align="center"><img src="docs/readme/look-wall-en.webp" alt="The look wall: ten looks on the same CR3" width="88%"></p>
 
-**Nikon's own engine**: the official macOS and 64-bit Windows installers bundle Nikon's NEF/NRW Image SDK, so NEF originals and NP3 looks, custom curves included, are developed by Nikon's own engine and match the camera. It ships with Sift under Nikon's licence and is not open source; see [NIKON_SDK_TERMS.md](NIKON_SDK_TERMS.md). Builds from source don't include it: NP3 looks are then approximated from their settings and everything else works the same.
+Official macOS and 64-bit Windows installers bundle **Nikon's NEF/NRW Image SDK**. Sift uses the engine to develop NEF files and apply supported NP3 looks. If the camera does not support the recipe, Sift tries Nikon's Standard or Neutral rendering before approximating the look from its settings. The engine ships under Nikon's licence. See [NIKON_SDK_TERMS.md](NIKON_SDK_TERMS.md). Builds from source don't include it: NP3 looks are then approximated from their settings and everything else works the same.
 
 ## Compare and exposure
 
@@ -209,7 +211,7 @@ iOS and Android builds currently have to be built yourself; see [AGENTS.md](AGEN
 
 **Looks**
 
-- Import `.cube`, `.3dl`, HaldCLUT `.png` and Nikon `.NP3`
+- Import `.cube`, `.3dl`, HaldCLUT `.png`, Panasonic `.vlt` and Nikon `.NP3`
 - Shots with a RAW are rendered from the RAW, never on top of the in-camera look
 - Look wall, batch apply, save a photo's Imaging Cloud or custom recipe as an NP3
 - Shots with a look or crop are exported as rendered JPEGs; everything else is copied as is

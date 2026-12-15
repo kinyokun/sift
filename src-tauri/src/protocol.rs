@@ -5,6 +5,8 @@
 use crate::state::AppState;
 use percent_encoding::percent_decode_str;
 use sift_core::curve::Curve;
+use sift_core::look::Look;
+use sift_core::nikon::{Base, Recipe, Rendered};
 use sift_core::{formats, hdr, preview, render, Error};
 use std::path::{Path, PathBuf};
 use tauri::http::{header, Response, StatusCode};
@@ -133,63 +135,68 @@ fn original_v(state: &AppState, path: &Path, url_v: Option<u64>) -> sift_core::R
 }
 
 /// Part of the cache key of rendered looks; bump when look rendering changes.
-const LOOK_RENDER_VERSION: u32 = 15;
+const LOOK_RENDER_VERSION: u32 = 16;
 
-/// Develops a NEF with Nikon's own renderer: As Shot when `look` is `None`,
-/// Standard for "no look" and `.cube` looks, or the Picture Control itself for
-/// NP3 looks — always applying linear RAW exposure compensation and the tone
-/// curve of `tone`. A custom tone curve (the NP3's, the tone's) is developed
-/// by the SDK too, from a copy of the file with the look recorded in it; only
-/// where the file cannot take it is the curve applied afterwards by us.
-/// `None` when the photo's camera did not have the look's Picture Control
-/// (Flexible Color on an older body): the look is then approximated.
-fn nikon_pixels(state: &AppState, engine: &sift_core::nikon::Engine, path: &Path, look: Option<&str>, tone: &Tone, edge: u32) -> Result<Option<image::RgbImage>, String> {
-    use sift_core::nikon::{Base, Recipe};
-    let look_id = look.filter(|l| !l.is_empty());
-    let look_obj = match look_id {
-        None | Some(NO_LOOK) => None,
-        Some(id) => Some(state.look(id)?),
-    };
-    let mut recipe = match (look_id, look_obj.as_ref().and_then(|l| l.np3.as_ref())) {
-        (_, Some(np3)) => np3.recipe(),
-        (None, _) => Recipe::base(Base::AsShot),
-        (Some(_), None) => Recipe::base(Base::Standard),
-    };
-    recipe.ev = tone.ev as f64;
+/// Prefer the actual Picture Control. A camera that cannot take the look may
+/// still support Nikon's RAW development and linear exposure compensation.
+fn render_nikon(base: Base, look: Option<&Look>, tone: &Tone, mut render: impl FnMut(&Recipe) -> sift_core::Result<Rendered>) -> sift_core::Result<Option<image::RgbImage>> {
+    let np3 = look.and_then(|l| l.np3.as_ref());
+    let mut recipe = np3.map_or_else(|| Recipe::base(base), |n| n.recipe());
+    recipe.ev = f64::from(tone.ev);
     if let Some(curve) = &tone.curve {
-        match look_obj.as_ref().and_then(|l| l.np3.as_ref()) {
-            // A preset cannot be recorded with a curve, as the values it leaves to the camera's
-            // defaults would read as not set; Standard's are known (`with_curve`), the others
-            // get the curve afterwards.
-            Some(np3) if np3.bare => {
-                if recipe.base == Base::Standard {
-                    recipe.curve = Some(curve.clone());
-                }
-            }
-            // The curve goes into the look's file, also where its settings alone would do.
-            Some(np3) => {
+        match np3 {
+            // A bare preset has no slider values to record. Only Standard's defaults are known.
+            Some(n) if n.bare && recipe.base != Base::Standard => {}
+            Some(n) if !n.bare => {
                 recipe.curve = Some(curve.clone());
-                recipe.recorded.get_or_insert_with(|| np3.file.clone());
+                recipe.recorded.get_or_insert_with(|| n.file.clone());
             }
-            None => recipe.curve = Some(curve.clone()),
+            // A LUT takes the developed picture as input. Keep the user's curve after
+            // it on every camera, including those that can record a custom curve.
+            None if look.is_some() => {}
+            _ => recipe.curve = Some(curve.clone()),
         }
     }
-    let sift_core::nikon::Rendered { image: mut img, recorded } = match engine.render(path, &recipe, edge) {
-        Err(sift_core::Error::Unsupported(_)) => return Ok(None),
-        rendered => rendered.map_err(|e| e.to_string())?,
+    let (mut image, native) = match render(&recipe) {
+        // A recorded copy already includes both curves. A render from settings
+        // alone still has the official colours but needs the curves afterwards.
+        Ok(Rendered { image, recorded: true }) => return Ok(Some(image)),
+        Ok(rendered) => (rendered.image, np3),
+        Err(Error::Unsupported(_)) if base == Base::Standard => {
+            let Some(image) = nikon_plain(&recipe, render)? else { return Ok(None) };
+            (image, None)
+        }
+        Err(Error::Unsupported(_)) => return Ok(None),
+        Err(e) => return Err(e),
     };
-    match look_obj.as_deref() {
-        Some(sift_core::look::Look { np3: Some(_), .. }) if recorded => {}
-        Some(sift_core::look::Look { np3: Some(np3), .. }) => np3.apply_curve(&mut img),
-        Some(cube) => cube.lut.apply(&mut img),
-        None => {}
+    if let Some(control) = native {
+        control.apply_curve(&mut image);
+    } else if let Some(look) = look {
+        // The approximation already includes the NP3's own curve.
+        look.lut.apply(&mut image);
     }
-    if !recorded {
-        if let Some(curve) = &tone.curve {
-            curve.apply(&mut img);
+    if let Some(curve) = &tone.curve {
+        curve.apply(&mut image);
+    }
+    Ok(Some(image))
+}
+
+/// Keep the exposure in RAW, but leave the look and curves for the pixel pass.
+/// Retry only a refused Picture Control, never an unrelated decoder failure.
+fn nikon_plain(request: &Recipe, mut render: impl FnMut(&Recipe) -> sift_core::Result<Rendered>) -> sift_core::Result<Option<image::RgbImage>> {
+    for base in [Base::Standard, Base::Neutral] {
+        if request.base == base && request.recorded.is_none() && request.curve.is_none() {
+            continue;
+        }
+        let mut plain = Recipe::base(base);
+        plain.ev = request.ev;
+        match render(&plain) {
+            Ok(rendered) => return Ok(Some(rendered.image)),
+            Err(Error::Unsupported(_)) => continue,
+            Err(e) => return Err(e),
         }
     }
-    Ok(Some(img))
+    Ok(None)
 }
 
 /// Marks a photo that should be shown without any look.
@@ -201,13 +208,23 @@ pub const NO_LOOK: &str = "original";
 /// linear data (exposure before the tone curve, so the highlights the camera's
 /// JPEG clipped come back); everything else gets them on its pixels.
 pub fn look_pixels_ev(state: &AppState, path: &Path, look: Option<&str>, tone: &Tone, edge: u32) -> Result<image::RgbImage, String> {
-    let look_id = look.filter(|l| !l.is_empty());
+    let look = look.filter(|id| !id.is_empty());
+    let loaded = load_look(state, look)?;
+    render_pixels(state, path, look.is_none(), loaded.as_ref().map(|(l, _)| l.as_ref()), tone, edge)
+}
+
+fn load_look(state: &AppState, look: Option<&str>) -> Result<Option<(std::sync::Arc<Look>, u64)>, String> {
+    look.filter(|id| *id != NO_LOOK).map(|id| state.look_with_revision(id)).transpose()
+}
+
+fn render_pixels(state: &AppState, path: &Path, as_shot: bool, look: Option<&Look>, tone: &Tone, edge: u32) -> Result<image::RgbImage, String> {
     if let Some(engine) = state.nikon_for(path) {
-        if let Some(img) = nikon_pixels(state, &engine, path, look_id, tone, edge)? {
+        let base = if as_shot { Base::AsShot } else { Base::Standard };
+        if let Some(img) = render_nikon(base, look, tone, |recipe| engine.render(path, recipe, edge)).map_err(|e| e.to_string())? {
             return Ok(img);
         }
     }
-    if look_id.is_none() && !tone.is_plain() && formats::is_raw(path) {
+    if as_shot && !tone.is_plain() && formats::is_raw(path) {
         // Formats the bundled decoder cannot read get the tone on their preview instead.
         if let Ok(linear) = state.linear(path) {
             let (w, h) = linear.size();
@@ -215,9 +232,10 @@ pub fn look_pixels_ev(state: &AppState, path: &Path, look: Option<&str>, tone: &
             return shrunk.as_ref().unwrap_or(&linear).develop(tone.ev, tone.curve.as_ref()).map_err(|e| e.to_string());
         }
     }
-    let mut img = match look_id {
-        Some(id) => look_pixels(state, path, id, edge)?,
-        None => pixels(state, path, if edge == 0 { u32::MAX } else { edge }).map_err(|e| e.to_string())?,
+    let mut img = if as_shot {
+        pixels(state, path, if edge == 0 { u32::MAX } else { edge }).map_err(|e| e.to_string())?
+    } else {
+        lut_pixels(state, path, look, edge)?
     };
     tone.apply(&mut img);
     Ok(img)
@@ -245,11 +263,11 @@ pub fn shown_pixels_ev(state: &AppState, path: &Path, look: Option<&str>, tone: 
 /// [`NO_LOOK`], the plain rendering). RAW files start from the rendering
 /// without the in-camera look, so looks are not stacked on top of each other.
 pub fn look_pixels(state: &AppState, path: &Path, look: &str, edge: u32) -> Result<image::RgbImage, String> {
-    if let Some(engine) = state.nikon_for(path) {
-        if let Some(img) = nikon_pixels(state, &engine, path, Some(look), &Tone::default(), edge)? {
-            return Ok(img);
-        }
-    }
+    look_pixels_ev(state, path, Some(look), &Tone::default(), edge)
+}
+
+/// Software path only. The Nikon renderer, if present, has already been tried.
+fn lut_pixels(state: &AppState, path: &Path, look: Option<&Look>, edge: u32) -> Result<image::RgbImage, String> {
     let base = if let Some(hit) = state.look_base_get(path, edge) {
         hit
     } else {
@@ -257,7 +275,8 @@ pub fn look_pixels(state: &AppState, path: &Path, look: &str, edge: u32) -> Resu
             let target = if edge == 0 { u32::MAX } else { edge };
             let img = preview::decode_upright_at(&original(state, path).map_err(|e| e.to_string())?, target)
                 .map_err(|e| e.to_string())?;
-            if edge > 0 { preview::fit(img, edge) } else { img }
+            // Use the export resampler for the base shared by the look previews.
+            sift_core::edit::shrink(img, edge)
         } else {
             preview::pixels(path, if edge == 0 { u32::MAX } else { edge }).map_err(|e| e.to_string())?
         };
@@ -265,11 +284,7 @@ pub fn look_pixels(state: &AppState, path: &Path, look: &str, edge: u32) -> Resu
         state.look_base_put(path, edge, arc.clone());
         arc
     };
-    if look == NO_LOOK {
-        Ok((*base).clone())
-    } else {
-        Ok(state.look(look)?.lut.apply_copy(&base))
-    }
+    Ok(look.map_or_else(|| (*base).clone(), |l| l.lut.apply_copy(&base)))
 }
 
 /// Long edge of the copy the histogram is counted from.
@@ -331,9 +346,11 @@ pub fn warm_thumbs(state: &AppState, paths: &[String], edge: u32, stale: impl Fn
             }
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
-        let file = state.cache_file_versioned("thumb3", &path, edge, None);
-        if state.mem_get(&file).is_none() && !file.exists() {
-            let _ = state.cached_bytes(&file, || scaled(state, &path, edge, THUMB_QUALITY));
+        // The folder scan already has fresh stamps, including on network shares.
+        let version = state.stat_cache.read().unwrap().get(&path).map(|stamp| stamp.mtime_ms);
+        let file = state.cache_file_versioned("thumb3", &path, edge, version);
+        if !stale() && state.mem_get(&file).is_none() && !file.exists() {
+            let _ = state.cached_shared(&file, || scaled(state, &path, edge, THUMB_QUALITY));
         }
     });
 }
@@ -359,18 +376,33 @@ pub fn busy_response() -> Response<Vec<u8>> {
         .expect("static headers are valid")
 }
 
-fn look_cache_kind(state: &AppState, path: &Path, look: Option<&str>, tone: &Tone) -> String {
+/// Only known revisions participate in the fast paths. An uncached look is
+/// loaded on a worker, never on the webview's synchronous request thread.
+fn known_look_kind(state: &AppState, path: &Path, look: Option<&str>, tone: &Tone) -> Option<String> {
+    let revision = match look {
+        None | Some("" | NO_LOOK) => 0,
+        Some(id) => state.look_revision(id)?,
+    };
+    Some(look_cache_kind(state, path, look, revision, tone))
+}
+
+fn look_cache_kind(state: &AppState, path: &Path, look: Option<&str>, revision: u64, tone: &Tone) -> String {
     // Renders by Nikon's SDK and by our own approximation never share a cache entry.
     let engine = if state.nikon_for(path).is_some() { "n" } else { "" };
     let look_key = look.filter(|l| !l.is_empty()).unwrap_or("as-shot");
-    format!("look{LOOK_RENDER_VERSION}{engine}-{}{}", crate::state::path_hash(Path::new(look_key)), tone.key())
+    format!("look{LOOK_RENDER_VERSION}{engine}-{}-{revision:016x}{}", crate::state::path_hash(Path::new(look_key)), tone.key())
 }
 
 fn look_jpeg_ev(state: &AppState, path: &Path, look: Option<&str>, tone: &Tone, edge: u32, url_v: Option<u64>) -> sift_core::Result<Vec<u8>> {
-    let kind = look_cache_kind(state, path, look, tone);
+    // Keep the same snapshot for the key and the pixels, even if a replacement
+    // arrives while this request waits for another render.
+    let look = look.filter(|id| !id.is_empty());
+    let loaded = load_look(state, look).map_err(Error::Decode)?;
+    let revision = loaded.as_ref().map_or(0, |(_, rev)| *rev);
+    let kind = look_cache_kind(state, path, look, revision, tone);
     let file = state.cache_file_versioned(&kind, path, edge, url_v);
     state.cached_bytes(&file, || {
-        let img = look_pixels_ev(state, path, look, tone, edge).map_err(Error::Decode)?;
+        let img = render_pixels(state, path, look.is_none(), loaded.as_ref().map(|(l, _)| l.as_ref()), tone, edge).map_err(Error::Decode)?;
         preview::encode_jpeg(&img, if edge == 0 { DEVELOP_QUALITY } else { SCREEN_QUALITY })
     })
 }
@@ -405,7 +437,7 @@ fn cache_key_for(state: &AppState, uri: &tauri::http::Uri) -> Option<PathBuf> {
             if look.as_deref().is_none_or(str::is_empty) && tone.is_plain() {
                 return None;
             }
-            let k = look_cache_kind(state, &path, look.as_deref(), &tone);
+            let k = known_look_kind(state, &path, look.as_deref(), &tone)?;
             state.cache_file_versioned(&k, &path, edge.min(MAX_LOOK_EDGE), url_v)
         }
         "screen" => {
@@ -447,13 +479,13 @@ pub fn mem_hit(state: &AppState, uri: &tauri::http::Uri) -> Option<Response<Vec<
             let clamped = edge.clamp(64, 1024);
             let exact = crate::state::cache_file_for_stamp(&state.cache_dir, "thumb3", &path, clamped, stamp.len, stamp.mtime_ns);
             if let Some(data) = state.mem_get(&exact) {
-                return ok_response((*data).clone());
+                return ok_response(std::sync::Arc::unwrap_or_clone(data));
             }
             // If the grid already cached 1024px in RAM while filmstrip asks for 512px, reuse it directly.
             if clamped <= 512 {
                 let larger = crate::state::cache_file_for_stamp(&state.cache_dir, "thumb3", &path, 1024, stamp.len, stamp.mtime_ns);
                 if let Some(data) = state.mem_get(&larger) {
-                    return ok_response((*data).clone());
+                    return ok_response(std::sync::Arc::unwrap_or_clone(data));
                 }
             }
             return None;
@@ -466,7 +498,7 @@ pub fn mem_hit(state: &AppState, uri: &tauri::http::Uri) -> Option<Response<Vec<
             if look.as_deref().is_none_or(str::is_empty) && tone.is_plain() {
                 return None;
             }
-            let k = look_cache_kind(state, &path, look.as_deref(), &tone);
+            let k = known_look_kind(state, &path, look.as_deref(), &tone)?;
             crate::state::cache_file_for_stamp(&state.cache_dir, &k, &path, edge.min(MAX_LOOK_EDGE), stamp.len, stamp.mtime_ns)
         }
         "screen" => {
@@ -511,7 +543,7 @@ pub fn fast_hit(state: &AppState, uri: &tauri::http::Uri) -> Option<Response<Vec
     }
     let file = cache_key_for(state, uri)?;
     if let Some(data) = state.read_hot_or_disk(&file) {
-        return ok_response((*data).clone());
+        return ok_response(std::sync::Arc::unwrap_or_clone(data));
     }
     // Reuse an already-cached 1024px grid thumbnail on disk when 512px is requested (zero NAS read).
     if kind == "thumb" {
@@ -521,7 +553,7 @@ pub fn fast_hit(state: &AppState, uri: &tauri::http::Uri) -> Option<Response<Vec
             let url_v = query_u64(uri, "v");
             let larger = state.cache_file_versioned("thumb3", &path, 1024, url_v);
             if let Some(data) = state.read_hot_or_disk(&larger) {
-                return ok_response((*data).clone());
+                return ok_response(std::sync::Arc::unwrap_or_clone(data));
             }
         }
     }
@@ -630,5 +662,184 @@ pub fn respond(state: &AppState, uri: &tauri::http::Uri) -> Response<Vec<u8>> {
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .body(msg.into_bytes())
             .expect("static headers are valid"),
+    }
+}
+
+#[cfg(test)]
+mod nikon_tests {
+    use super::*;
+    use image::{Rgb, RgbImage};
+    use sift_core::look::{parse_cube, Np3};
+
+    fn pixels() -> RgbImage {
+        RgbImage::from_pixel(3, 2, Rgb([130, 72, 106]))
+    }
+
+    fn adjustments() -> Tone {
+        Tone::new(-0.7, Some("0,0,128,168,255,255"))
+    }
+
+    fn flexible() -> Look {
+        let control = Np3 {
+            base: 0x0020,
+            file: vec![1, 2, 3],
+            curve: Some((0..=256).map(|i| i * 80).collect()),
+            saturation: 40.0,
+            ..Np3::default()
+        };
+        Look { name: String::new(), lut: control.to_lut(), approximate: true, np3: Some(control) }
+    }
+
+    #[test]
+    fn supported_control_keeps_the_official_pixels_and_adds_only_unrecorded_curves() {
+        let tone = adjustments();
+        let look = flexible();
+        for recorded in [true, false] {
+            let image = render_nikon(Base::Standard, Some(&look), &tone, |recipe| {
+                assert_eq!(recipe.base, Base::FlexibleColor);
+                assert_eq!(recipe.ev, f64::from(tone.ev));
+                assert_eq!(recipe.curve, tone.curve);
+                assert!(recipe.recorded.is_some());
+                Ok(Rendered { image: pixels(), recorded })
+            }).unwrap().unwrap();
+            let mut expected = pixels();
+            if !recorded {
+                look.np3.as_ref().unwrap().apply_curve(&mut expected);
+                tone.curve.as_ref().unwrap().apply(&mut expected);
+                assert_ne!(expected, pixels());
+            }
+            assert_eq!(image, expected);
+        }
+    }
+
+    #[test]
+    fn unsupported_control_keeps_raw_ev_and_applies_the_look_then_user_curve_once() {
+        let tone = adjustments();
+        let look = flexible();
+        let mut requests = Vec::new();
+        let image = render_nikon(Base::Standard, Some(&look), &tone, |recipe| {
+            requests.push(recipe.base);
+            assert_eq!(recipe.ev, f64::from(tone.ev));
+            if recipe.base != Base::FlexibleColor {
+                assert!(recipe.curve.is_none() && recipe.recorded.is_none());
+                assert!(recipe.flexible.iter().all(|v| *v == 0.0));
+            }
+            if recipe.base == Base::Neutral {
+                Ok(Rendered { image: pixels(), recorded: false })
+            } else {
+                Err(Error::Unsupported("control"))
+            }
+        }).unwrap().unwrap();
+        assert_eq!(requests, [Base::FlexibleColor, Base::Standard, Base::Neutral]);
+        let mut expected = look.lut.apply_copy(&pixels());
+        tone.curve.as_ref().unwrap().apply(&mut expected);
+        assert_eq!(image, expected);
+    }
+
+    #[test]
+    fn a_lookup_table_always_precedes_the_user_curve() {
+        let tone = adjustments();
+        let lut = parse_cube("LUT_3D_SIZE 2\n0 0 0\n0.5 0 0\n0 0.5 0\n0.5 0.5 0\n0 0 0.5\n0.5 0 0.5\n0 0.5 0.5\n0.5 0.5 0.5").unwrap();
+        let look = Look { name: String::new(), lut, approximate: false, np3: None };
+        let image = render_nikon(Base::Standard, Some(&look), &tone, |recipe| {
+            assert_eq!(recipe.base, Base::Standard);
+            assert!(recipe.curve.is_none() && recipe.recorded.is_none());
+            assert_eq!(recipe.ev, f64::from(tone.ev));
+            Ok(Rendered { image: pixels(), recorded: false })
+        }).unwrap().unwrap();
+        let mut expected = look.lut.apply_copy(&pixels());
+        tone.curve.as_ref().unwrap().apply(&mut expected);
+        assert_eq!(image, expected);
+    }
+
+    #[test]
+    fn no_duplicate_requests_or_silent_decoder_errors() {
+        let mut requests = Vec::new();
+        let none = render_nikon(Base::Standard, None, &Tone::default(), |recipe| {
+            requests.push(recipe.base);
+            Err(Error::Unsupported("control"))
+        }).unwrap();
+        assert!(none.is_none());
+        assert_eq!(requests, [Base::Standard, Base::Neutral]);
+        let mut attempts = 0;
+        let result = render_nikon(Base::Standard, Some(&flexible()), &adjustments(), |_| {
+            attempts += 1;
+            Err(Error::Decode("failed".into()))
+        });
+        assert!(matches!(result, Err(Error::Decode(_))));
+        assert_eq!(attempts, 1);
+    }
+}
+
+#[cfg(test)]
+mod look_cache_tests {
+    use super::*;
+    use crate::commands::{add_look, looks_of, remove_looks_of};
+    use std::fs;
+
+    #[test]
+    fn truncated_np3_reimport_leaves_the_stored_recipe_and_revision_intact() {
+        let dir = std::env::temp_dir().join(format!("sift-np3-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        let state = AppState::new(dir.join("cache"), dir.join("data"));
+        let id = "test.NP3";
+        let original = sift_core::look::preset_np3("vivid").unwrap();
+        add_look(&state, id, &original).unwrap();
+        let (before, revision) = state.look_with_revision(id).unwrap();
+        let other = sift_core::look::preset_np3("neutral").unwrap();
+        for partial in [&other[..12], &other[..other.len() - 1]] {
+            assert!(add_look(&state, id, partial).is_err());
+            assert_eq!(fs::read(state.looks_dir().join(id)).unwrap(), original);
+            assert_eq!(state.look_revision(id), Some(revision));
+            assert!(std::sync::Arc::ptr_eq(&before, &state.look(id).unwrap()));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reimport_preserves_the_old_file_on_failure_and_replaces_every_cache_on_success() {
+        let dir = std::env::temp_dir().join(format!("sift-looks-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        let app = || {
+            let state = AppState::new(dir.join("cache"), dir.join("data"));
+            state.allow(&dir);
+            state
+        };
+        let state = app();
+        let path = dir.join("shot.jpg");
+        fs::write(&path, preview::encode_jpeg(&image::RgbImage::new(16, 16), 90).unwrap()).unwrap();
+        let stamp = crate::state::FileStamp::from_meta(&fs::metadata(&path).unwrap());
+        let encoded = percent_encoding::utf8_percent_encode(path.to_str().unwrap(), percent_encoding::NON_ALPHANUMERIC);
+        let uri = format!("/look?p={encoded}&v={}&l=test.cube&e=16", stamp.mtime_ms).parse().unwrap();
+        let id = "test.cube";
+        let black = b"LUT_1D_SIZE 2\n0 0 0\n0 0 0\n";
+        let white = b"LUT_1D_SIZE 2\n1 1 1\n1 1 1\n";
+        let revision = |s: &AppState| serde_json::to_value(looks_of(s)).unwrap()[0]["revision"].as_str().unwrap().to_owned();
+
+        add_look(&state, id, black).unwrap();
+        let first = revision(&state);
+        let before = image(&state, &uri).unwrap();
+        assert_eq!(mem_hit(&state, &uri).unwrap().body(), &before);
+        assert!(add_look(&state, id, b"LUT_3D_SIZE 2\n0 0 0").is_err());
+        assert_eq!(fs::read(state.looks_dir().join(id)).unwrap(), black);
+        assert_eq!(revision(&state), first);
+        assert_eq!(image(&state, &uri).unwrap(), before);
+
+        // Same name and length, same photo and URI, different bytes.
+        add_look(&state, id, white).unwrap();
+        assert!(mem_hit(&state, &uri).is_none());
+        assert!(fast_hit(&state, &uri).is_none());
+        let after = image(&state, &uri).unwrap();
+        let second = revision(&state);
+        assert_ne!(second, first);
+        assert_ne!(before, after);
+        assert_eq!(mem_hit(&state, &uri).unwrap().body(), &after);
+        let reopened = app();
+        assert_eq!(revision(&reopened), second);
+        assert_eq!(fast_hit(&reopened, &uri).unwrap().body(), &after);
+        assert!(remove_looks_of(&reopened, &[id.to_owned()]).is_empty());
+        assert!(fast_hit(&reopened, &uri).is_none());
+        assert!(image(&reopened, &uri).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 }

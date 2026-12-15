@@ -26,12 +26,15 @@ const THUMB_EDGE = 512;
 const THUMB_MIN = 110;
 /** Thumbnails for cells wider than this many device pixels are asked for at twice the size. */
 const THUMB_SHARP = 600;
-/** Thumbnails of the whole folder are made ahead once the grid has stood still this long. */
-const WARM_DELAY_MS = 1500;
+/** Wait out a fling before warming just beyond the mounted cells. */
+const WARM_DELAY_MS = 650;
 const OVERSCAN_ROWS = 4;
 const CELL_INSET = 5;
 /** A new cell waits this long before asking for its thumbnail, so rows flung past cost nothing. */
 const SETTLE_MS = 60;
+// The decoder schedules the newest thumbnails first. Let visible rows start
+// before posting speculative requests for rows just outside the viewport.
+const OVERSCAN_DELAY_MS = 460;
 /** A press held this long on a touch screen starts selecting. */
 const HOLD_MS = 420;
 /** A drag shorter than this is still a click. */
@@ -52,7 +55,7 @@ const BAR_ROOM_NARROW = 108;
 const NARROW = 700;
 
 /** Width/height of thumbnails already seen, so badges sit on the picture itself. */
-const ratios = new Map<string, number>();
+const ratios = new WeakMap<Item, number>();
 
 type Box = { x0: number; y0: number; x1: number; y1: number };
 
@@ -61,6 +64,7 @@ const Cell = memo(function Cell(props: {
   id: string;
   /** The photo shown. */
   item: Item;
+  overscan: boolean;
   /** Folded stack: how many frames it holds. Opened stack: this frame's place in it. */
   stack: StackKind | null;
   stackKey: string;
@@ -110,16 +114,16 @@ const Cell = memo(function Cell(props: {
 }) {
   const { id, item, rating, flag, selected, size, square } = props;
   const folded = !!props.stack && !props.stackOpen;
-  const seen = ratios.has(item.id);
-  const [ratio, setRatio] = useState(ratios.get(item.id) ?? 0);
+  const seen = ratios.has(item);
+  const [ratio, setRatio] = useState(ratios.get(item) ?? 0);
   const [asked, setAsked] = useState(seen);
   const [ready, setReady] = useState(seen);
   const hold = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number; fired: boolean } | null>(null);
   useEffect(() => {
     if (asked) return;
-    const timer = setTimeout(() => setAsked(true), SETTLE_MS);
+    const timer = setTimeout(() => setAsked(true), props.overscan ? OVERSCAN_DELAY_MS : SETTLE_MS);
     return () => clearTimeout(timer);
-  }, [asked]);
+  }, [asked, props.overscan]);
   useEffect(() => () => clearTimeout(hold.current?.timer), []);
 
   const tags = props.tags ? props.tags.split("\n").map((line) => line.split("\t")) : [];
@@ -175,7 +179,7 @@ const Cell = memo(function Cell(props: {
             style={turned}
             onLoad={(e) => {
               const r = e.currentTarget.naturalWidth / Math.max(1, e.currentTarget.naturalHeight);
-              ratios.set(item.id, r);
+              ratios.set(item, r);
               setRatio(r);
               setReady(true);
             }}
@@ -350,6 +354,7 @@ export function Library() {
       gridAspect: st.settings.gridAspect,
       libInspector: st.settings.libInspector,
       selection: st.selection,
+      hiddenCount: st.hiddenSelection.length,
       cursor: st.cursor,
       thumb: st.settings.thumb,
       fileNames: st.settings.fileNames,
@@ -504,28 +509,47 @@ export function Library() {
   const pitch = size + GAP;
   const rows = Math.ceil(items.length / cols);
   const first = Math.max(0, row - OVERSCAN_ROWS);
-  const last = Math.min(rows, row + Math.ceil(box.height / pitch) + 1 + OVERSCAN_ROWS);
+  const viewportEnd = row + Math.ceil(box.height / pitch) + 1;
+  const last = Math.min(rows, viewportEnd + OVERSCAN_ROWS);
   const shown = items.slice(first * cols, last * cols);
 
-  // Scrolling finds the thumbnails ready: warm outward from the visible viewport
-  // first so cold large folders feel instant wherever the user jumps.
-  const order = useMemo(() => items.map((e) => e.item.id).join("\n"), [items]);
+  // Cells in the overscan already request their own images. Only warm neighbours
+  // beyond those rows. A jump, a hidden tab or opening the viewer cancels old work.
   const edge = thumbEdge(size);
-  const warmAnchor = useRef(0);
-  warmAnchor.current = first * cols;
   useEffect(() => {
-    if (s.loading || !order) return;
-    const timer = setTimeout(() => {
-      const list = order.split("\n");
-      const start = Math.min(list.length, Math.max(0, warmAnchor.current));
-      const prioritized = start > 0 ? [...list.slice(start), ...list.slice(0, start).reverse()] : list;
-      void api.warmThumbs(prioritized, edge).catch(() => {});
-    }, WARM_DELAY_MS);
-    return () => {
-      clearTimeout(timer);
-      void api.warmThumbs([], edge).catch(() => {});
+    if (s.loading || s.viewing || !box.height || !items.length || (first === 0 && last === rows)) return;
+    const page = Math.ceil(box.height / pitch) * cols;
+    const budget = Math.min(page * 2, mobile ? 24 : edge > 512 ? 32 : 64);
+    let timer: number | undefined;
+    let active = false;
+    const stop = () => {
+      window.clearTimeout(timer);
+      if (active) void api.warmThumbs([], edge).catch(() => {});
+      active = false;
     };
-  }, [order, edge, s.loading]);
+    const schedule = () => {
+      stop();
+      if (document.hidden) return;
+      timer = window.setTimeout(() => {
+        const paths: string[] = [];
+        let ahead = last * cols;
+        let behind = Math.min(first * cols, items.length) - 1;
+        while (paths.length < budget && (ahead < items.length || behind >= 0)) {
+          if (ahead < items.length) paths.push(items[ahead++].item.id);
+          if (behind >= 0 && paths.length < budget) paths.push(items[behind--].item.id);
+        }
+        if (!paths.length) return;
+        active = true;
+        void api.warmThumbs(paths, edge).catch(() => {});
+      }, WARM_DELAY_MS);
+    };
+    schedule();
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      document.removeEventListener("visibilitychange", schedule);
+      stop();
+    };
+  }, [items, first, last, rows, cols, edge, pitch, box.height, mobile, s.loading, s.viewing]);
 
   const rowAt = useCallback((top: number) => Math.max(0, Math.floor((top - lead - pad) / pitch)), [pad, pitch, lead]);
   useLayoutEffect(() => setRow(rowAt(scroller.current?.scrollTop ?? 0)), [rowAt, items]);
@@ -549,7 +573,9 @@ export function Library() {
   // A new folder, filter or order starts ranges afresh.
   useEffect(() => {
     anchor.current = { id: null, base: [] };
-  }, [s.folder, s.subfolder, s.filter, s.starFilter, s.hdrOnly, s.tagFilter]);
+    clearTimeout(collapse.current);
+    pressed.current = null;
+  }, [s.folder, s.subfolder, s.filter, s.starFilter, s.hdrOnly, s.tagFilter, s.typeFilter, s.cameraFilter, s.lensFilter, s.focalFilter, s.query]);
   useEffect(() => setSelecting(false), [s.folder]);
   /** The cell under a point of the window, and how far down it the point is. */
   const cellAt = (at: { clientX: number; clientY: number }) => {
@@ -693,7 +719,7 @@ export function Library() {
     const st = useStore.getState();
     anchor.current = { id: null, base: [] };
     setSelecting(false);
-    st.select([], st.cursor);
+    st.deselectAll();
   }, []);
   const selectAll = useCallback(() => {
     const st = useStore.getState();
@@ -842,7 +868,7 @@ export function Library() {
         setTimeout(() => (dragged.current = false), 0);
         anchor.current = { id: nearest, base: st.selection };
         if (nearest) st.select(st.selection, nearest);
-      } else if (!onCell && !additive && st.selection.length) clearSelection();
+      } else if (!onCell && !additive && (st.selection.length || st.hiddenSelection.length)) clearSelection();
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
@@ -914,11 +940,11 @@ export function Library() {
         e.preventDefault();
         return st.setSubfolder(parentDir(st.subfolder));
       }
-      if (e.key === "Escape" && (st.selection.length > 0 || selecting)) {
+      if (e.key === "Escape" && (st.selection.length > 0 || st.hiddenSelection.length > 0 || selecting)) {
         e.preventDefault();
         setSelecting(false);
         anchor.current = { id: null, base: [] };
-        return st.select([], st.cursor);
+        return st.deselectAll();
       }
       const action = actionFor(st.settings.keys, e);
       if (action === "delete") {
@@ -1847,6 +1873,7 @@ export function Library() {
                   <Icon name="x" size={11} />
                 </button>
               ))}
+              {s.hiddenCount > 0 && <span className="filter-hidden-count">{t.hiddenSelected(s.hiddenCount)}</span>}
               {activeChips.length > 1 && (
                 <button className="filter-pill-reset" onClick={act.clearFilters}>
                   {t.resetFilters}
@@ -1910,6 +1937,7 @@ export function Library() {
               return (
                 <Cell
                   key={entry.id}
+                  overscan={i < row * cols || i >= viewportEnd * cols}
                   id={entry.id}
                   item={item}
                   stack={stack?.kind ?? null}

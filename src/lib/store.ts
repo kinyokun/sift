@@ -174,6 +174,7 @@ export type Settings = {
   lang: "auto" | "zh" | "en";
   theme: ThemeMode;
   gridAspect: GridAspect;
+  keepSelectionOnFilter: boolean;
   /** Keep the quick photo inspector open on the right of the library grid on desktop. */
   libInspector: boolean;
   pair: boolean;
@@ -288,6 +289,7 @@ const defaults: Settings = {
   lang: "auto",
   theme: "auto",
   gridAspect: "fit",
+  keepSelectionOnFilter: true,
   libInspector: false,
   pair: true,
   preferRaw: false,
@@ -442,6 +444,8 @@ type State = {
   expanded: string[];
   /** Grid cells that are selected: a collapsed stack counts as one, by its first frame. */
   selection: string[];
+  /** Individual photos temporarily hidden by filters. Never a target of a grid action. */
+  hiddenSelection: string[];
   cursor: string | null;
   /** Ids shown in the viewer, frozen when it opens so marking never reshuffles them.
    * `compare` holds the photos it opened comparing, if it did. */
@@ -500,6 +504,7 @@ type State = {
   /** Gives the photos renamed last their names back. */
   undoRename: () => Promise<void>;
   select: (ids: string[], cursor?: string | null) => void;
+  deselectAll: () => void;
   /** Opens a stack in the grid, or folds it up again. */
   toggleStack: (key: string) => void;
   /** Opens the viewer on a photo, or comparing several (in grid order). */
@@ -798,9 +803,17 @@ export function visibleItems(s: Shown): Item[] {
   return visibleEntries(s).flatMap((e) => e.members);
 }
 
+// Several tools ask about the same selection on every scroll. Reuse the index until the grid changes.
+const gridIndex = new WeakMap<Entry[], Map<string, Entry>>();
+
 /** The photos behind grid cells: a folded stack stands for all its frames. */
 export function framesOf(entries: Entry[], ids: string[]): Item[] {
-  const by = new Map(entries.map((e) => [e.id, e]));
+  if (!ids.length) return [];
+  let by = gridIndex.get(entries);
+  if (!by) {
+    by = new Map(entries.map((e) => [e.id, e]));
+    gridIndex.set(entries, by);
+  }
   return ids.flatMap((id) => by.get(id)?.members ?? []);
 }
 
@@ -1273,6 +1286,7 @@ export const useStore = create<State>((set, get) => {
       rawClip: fresh(rawClip),
       viewer: shown,
       selection: kept.length ? kept : selection.length && at ? [at] : [],
+      hiddenSelection: get().hiddenSelection.filter((id) => now.has(id)),
       cursor: at,
     });
     return { added, removed, changed, lost: !!viewer && !now.has(viewer.ids[viewer.index]) };
@@ -1388,6 +1402,7 @@ export const useStore = create<State>((set, get) => {
       stackOf: rekey(s.stackOf, to),
       expanded: s.expanded.map(p),
       selection: s.selection.map(p),
+      hiddenSelection: s.hiddenSelection.map(p),
       cursor: s.cursor && p(s.cursor),
       viewer: s.viewer && { ...s.viewer, ids: s.viewer.ids.map(p), ...(s.viewer.compare ? { compare: s.viewer.compare.map(p) } : {}) },
     });
@@ -1409,9 +1424,50 @@ export const useStore = create<State>((set, get) => {
     if (!visibleItems(get()).some((it) => it.id === item.id))
       set({ filter: "all", starFilter: [], hdrOnly: false, cameraFilter: null, lensFilter: null, focalFilter: null, typeFilter: "all", tagFilter: [], subfolder: get().tree ? item.dir : null, query: "" });
     const cell = cellOf(item.id);
-    set({ selection: [], cursor: cell });
+    set({ selection: [], hiddenSelection: [], cursor: cell });
     get().openViewer(item.id);
     return true;
+  };
+
+  /** Store only visible cell IDs in selection: shortcuts, export and the command palette all use it.
+   * Remember actual frame IDs across filters, since a folded stack can change its first frame. */
+  const filterGrid = (patch: Partial<Pick<State, "filter" | "starFilter" | "hdrOnly" | "cameraFilter" | "lensFilter" | "focalFilter" | "typeFilter" | "query" | "subfolder" | "tagFilter">>, focusFirst = false) => {
+    const s = get();
+    if (!s.settings.keepSelectionOnFilter || (!s.selection.length && !s.hiddenSelection.length)) {
+      const cursor = focusFirst ? visibleEntries({ ...s, ...patch })[0]?.id ?? null : null;
+      set({ ...patch, selection: [], hiddenSelection: [], cursor });
+      return;
+    }
+
+    const wanted = new Set([...s.hiddenSelection, ...s.selection]);
+    if (s.settings.stacks && s.stacks.length && s.selection.length) {
+      for (const frame of framesOf(visibleEntries(s), s.selection)) wanted.add(frame.id);
+    }
+    const cells = visibleEntries({ ...s, ...patch });
+    const visible = new Map<string, string>();
+    const expanded = new Set(s.expanded);
+    for (const cell of cells) {
+      if (!cell.stack || cell.stack.open) {
+        if (wanted.has(cell.id)) visible.set(cell.id, cell.id);
+        continue;
+      }
+      const picked = cell.members.filter((m) => wanted.has(m.id));
+      if (!picked.length) continue;
+      // A newly revealed, unselected frame must not become a delete/export target.
+      const partial = picked.length < cell.members.length;
+      if (partial) expanded.add(cell.stack.key);
+      for (const m of picked) visible.set(m.id, partial ? m.id : cell.id);
+    }
+    // The map was filled in grid order. Each selected folded stack contributes one cell.
+    const ids = [...new Set(visible.values())];
+    const hiddenSelection = [...wanted].filter((id) => !visible.has(id) && s.itemById.has(id));
+    set({
+      ...patch,
+      selection: ids,
+      hiddenSelection,
+      expanded: expanded.size === s.expanded.length ? s.expanded : [...expanded],
+      cursor: (s.cursor && visible.get(s.cursor)) ?? ids.at(-1) ?? null,
+    });
   };
 
   /** After stacks fold or open, selection and cursor move to the cells their photos are in now. */
@@ -1467,6 +1523,7 @@ export const useStore = create<State>((set, get) => {
     stackOf: {},
     expanded: [],
     selection: [],
+    hiddenSelection: [],
     cursor: null,
     viewer: null,
     sheet: null,
@@ -1524,7 +1581,7 @@ export const useStore = create<State>((set, get) => {
       const settings = { ...get().settings, ...patch };
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
       if ("theme" in patch) applyTheme(settings.theme);
-      set({ settings });
+      set({ settings, ...(!settings.keepSelectionOnFilter && { hiddenSelection: [] }) });
       if ("stacks" in patch) settle();
     },
 
@@ -1578,6 +1635,7 @@ export const useStore = create<State>((set, get) => {
         stackOf: {},
         expanded: [],
         selection: [],
+        hiddenSelection: [],
         cursor: null,
         viewer: null,
       });
@@ -1646,6 +1704,7 @@ export const useStore = create<State>((set, get) => {
             starFilter: parseStarFilter(saved),
             hdrOnly: saved?.hdrOnly ?? false,
             selection: [],
+            hiddenSelection: [],
             cursor: at?.id ?? null,
             ...patch,
           });
@@ -1719,6 +1778,7 @@ export const useStore = create<State>((set, get) => {
         expanded: [],
         viewer: null,
         selection: [],
+        hiddenSelection: [],
         cursor: null,
         renamed: null,
       });
@@ -1754,6 +1814,7 @@ export const useStore = create<State>((set, get) => {
           stackOf: {},
           viewer: null,
           selection: [],
+          hiddenSelection: [],
           cursor: keep?.id ?? null,
           ...(layout ? layout() : undefined),
         });
@@ -1769,9 +1830,12 @@ export const useStore = create<State>((set, get) => {
 
     setSubfolder: (wanted) => {
       const subfolder = get().tree ? wanted ?? "" : wanted;
-      set({ subfolder, selection: [], cursor: null });
-      const first = visibleEntries(get())[0];
-      if (first) set({ cursor: first.id });
+      // In flat mode the sidebar narrows a single grid. Tree navigation opens a different folder.
+      if (!get().tree) filterGrid({ subfolder }, true);
+      else {
+        const first = visibleEntries({ ...get(), subfolder })[0];
+        set({ subfolder, selection: [], hiddenSelection: [], cursor: first?.id ?? null });
+      }
       save();
     },
 
@@ -1781,47 +1845,47 @@ export const useStore = create<State>((set, get) => {
       if (!folder || !deep) return;
       const tree = treeFor(deep);
       // Into the tree a folder narrowed to stays the one shown; out of it every photo is.
-      set({ tree, subfolder: tree ? nearestFolder(items, subfolder ?? "") : null, selection: [], cursor: null });
+      set({ tree, subfolder: tree ? nearestFolder(items, subfolder ?? "") : null, selection: [], hiddenSelection: [], cursor: null });
       const first = visibleEntries(get())[0];
       if (first) set({ cursor: first.id });
       save();
     },
 
     setFilter: (filter) => {
-      set({ filter, selection: [], cursor: null });
+      filterGrid({ filter });
       save();
     },
     setStarFilter: (stars) => {
-      set({ starFilter: normalizeStarFilter(stars), selection: [], cursor: null });
+      filterGrid({ starFilter: normalizeStarFilter(stars) });
       save();
     },
     toggleStarFilter: (star) => {
       const cur = get().starFilter;
       const next = cur.includes(star) ? cur.filter((n) => n !== star) : normalizeStarFilter([...cur, star]);
-      set({ starFilter: next, selection: [], cursor: null });
+      filterGrid({ starFilter: next });
       save();
     },
     setHdrOnly: (hdrOnly) => {
-      set({ hdrOnly, selection: [], cursor: null });
+      filterGrid({ hdrOnly });
       save();
     },
     setCameraFilter: (cameraFilter) => {
-      set({ cameraFilter, selection: [], cursor: null });
+      filterGrid({ cameraFilter });
     },
     setLensFilter: (lensFilter) => {
-      set({ lensFilter, selection: [], cursor: null });
+      filterGrid({ lensFilter });
     },
     setFocalFilter: (focalFilter) => {
-      set({ focalFilter, selection: [], cursor: null });
+      filterGrid({ focalFilter });
     },
     setTypeFilter: (typeFilter) => {
-      set({ typeFilter, selection: [], cursor: null });
+      filterGrid({ typeFilter });
     },
     setQuery: (query) => {
-      set({ query, selection: [], cursor: null });
+      filterGrid({ query });
     },
     clearFilters: () => {
-      set({
+      filterGrid({
         filter: "all",
         starFilter: [],
         hdrOnly: false,
@@ -1833,11 +1897,7 @@ export const useStore = create<State>((set, get) => {
         subfolder: get().tree ? get().subfolder : null,
         tagFilter: [],
         query: "",
-        selection: [],
-        cursor: null,
-      });
-      const first = visibleEntries(get())[0];
-      if (first) set({ cursor: first.id });
+      }, true);
       save();
     },
     removeRecent: (path) => {
@@ -1902,6 +1962,10 @@ export const useStore = create<State>((set, get) => {
       set({ renamed: null });
       takeMoves(renamed.moves.map(([from, to]) => [to, from]));
       get().notify(`renameUndone:${renamed.count}`);
+    },
+    deselectAll: () => {
+      set({ selection: [], hiddenSelection: [] });
+      save();
     },
     select: (ids, cursor) => {
       set({ selection: ids, cursor: cursor === undefined ? ids[ids.length - 1] ?? null : cursor });
@@ -2128,7 +2192,7 @@ export const useStore = create<State>((set, get) => {
     },
 
     setTagFilter: (tagFilter) => {
-      set({ tagFilter, selection: [], cursor: null });
+      filterGrid({ tagFilter });
       save();
     },
 

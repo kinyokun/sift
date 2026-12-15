@@ -39,8 +39,7 @@ export function typedNumber(text: string): number | null {
 
 /** A slider whose value also stands in a field to type it in: Enter or leaving the field sets it, Escape puts it
  * back, ↑ and ↓ step. The field shows the value times `scale` (a share as a percentage), to `digits` decimals,
- * followed by `unit`; a number typed in is held to the slider's range but not to its steps. `onStart` and `onEnd`
- * bracket a drag of the slider and a visit to the field, the changes made in one go. */
+ * followed by `unit`; a number typed in is held to the slider's range but not to its steps. */
 export function NumberSlider(props: {
   label: string;
   value: number;
@@ -52,8 +51,6 @@ export function NumberSlider(props: {
   digits?: number;
   unit?: string;
   className?: string;
-  onStart?: () => void;
-  onEnd?: () => void;
   onDoubleClick?: () => void;
 }) {
   const scale = props.scale ?? 1;
@@ -79,8 +76,6 @@ export function NumberSlider(props: {
         step={props.step}
         value={props.value}
         aria-label={props.label}
-        onPointerDown={props.onStart}
-        onPointerUp={props.onEnd}
         onDoubleClick={props.onDoubleClick}
         onChange={(e) => props.onChange(Number(e.target.value))}
       />
@@ -94,10 +89,7 @@ export function NumberSlider(props: {
           aria-label={props.label}
           aria-invalid={bad}
           data-own-escape=""
-          onFocus={(e) => {
-            e.currentTarget.select();
-            props.onStart?.();
-          }}
+          onFocus={(e) => e.currentTarget.select()}
           onChange={(e) => {
             setText(e.target.value);
             setBad(false);
@@ -125,7 +117,6 @@ export function NumberSlider(props: {
             dropping.current = false;
             setText(null);
             setBad(false);
-            props.onEnd?.();
           }}
         />
         {props.unit && <span>{props.unit}</span>}
