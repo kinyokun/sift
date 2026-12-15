@@ -1,7 +1,14 @@
+pub mod briefs;
 pub mod commands;
+pub mod handoff;
+pub mod menu;
+pub mod opened;
+pub mod photos;
 pub mod protocol;
+pub mod results;
 pub mod state;
 pub mod transfer;
+pub mod update;
 
 use state::AppState;
 use std::path::PathBuf;
@@ -34,50 +41,128 @@ fn transfer_stop(state: State<AppState>) {
     }
 }
 
+/// Gives the keyboard back to the page whenever the window may have taken it.
+/// Leaving full screen makes tao hand it to its own view, which wry has taken
+/// out of the window, so no key reaches the page until a click (tao 0.37 still
+/// does). Tao queues that on the main queue before it reports the resize; this
+/// goes in the queue behind it, as run straight away it loses now and then.
+#[cfg(target_os = "macos")]
+fn keep_keys_on_webview(window: &tauri::WebviewWindow) {
+    let webview: tauri::Webview = window.as_ref().clone();
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Focused(true) | tauri::WindowEvent::Resized(_)) {
+            let webview = webview.clone();
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                let _ = webview.set_focus();
+            });
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Opening a photo from Explorer or a file manager starts the program again; the copy already
+    // running shows it instead. (macOS hands it to the running app itself: `RunEvent::Opened`.)
+    #[cfg(any(windows, target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+        opened::receive(app, opened::from_args(args.into_iter().skip(1), std::path::Path::new(&cwd)));
+    }));
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_opener::init());
+    #[cfg(desktop)]
+    let builder = update::attach(builder);
+    builder
         .setup(|app| {
             let cache = app.path().app_cache_dir()?;
             let data = app.path().app_data_dir()?;
             std::fs::create_dir_all(&cache)?;
             std::fs::create_dir_all(&data)?;
+            let prune_dir = cache.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                state::prune_cache(&prune_dir, state::DEFAULT_CACHE_CAP);
+            });
             app.manage(AppState::new(cache, data));
+            menu::restore(app.handle());
+            #[cfg(desktop)]
+            if let Ok(cwd) = std::env::current_dir() {
+                opened::receive(app.handle(), opened::from_args(std::env::args().skip(1), &cwd));
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                keep_keys_on_webview(&window);
+            }
+            #[cfg(desktop)]
+            update::startup(app.handle());
+            #[cfg(all(desktop, debug_assertions))]
+            update::unattended(app.handle());
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("sift", |ctx, request, responder| {
+            let uri = request.uri().clone();
             let app = ctx.app_handle().clone();
+            // Serve hot in-memory LRU hits immediately without spawning a blocking task.
+            if let Some(hit) = protocol::mem_hit(&app.state::<AppState>(), &uri) {
+                responder.respond(hit);
+                return;
+            }
             tauri::async_runtime::spawn(async move {
-                let slots = app.state::<AppState>().image_slots.clone();
-                let _permit = slots.acquire_owned().await;
-                let uri = request.uri().clone();
+                let fast_app = app.clone();
+                let fast_uri = uri.clone();
+                if let Ok(Some(hit)) = tauri::async_runtime::spawn_blocking(move || protocol::fast_hit(&fast_app.state::<AppState>(), &fast_uri)).await {
+                    responder.respond(hit);
+                    return;
+                }
+                let priority = protocol::priority_of(&uri);
+                let Some(_permit) = app.state::<AppState>().images.acquire(priority).await else {
+                    responder.respond(protocol::busy_response());
+                    return;
+                };
                 let worker = app.clone();
                 let response = tauri::async_runtime::spawn_blocking(move || protocol::respond(&worker.state::<AppState>(), &uri)).await;
-                if let Ok(response) = response {
-                    responder.respond(response);
-                }
+                responder.respond(response.unwrap_or_else(|_| protocol::busy_response()));
             });
         })
         .invoke_handler(tauri::generate_handler![
             commands::scan_folder,
+            commands::folder_changes,
             commands::read_meta,
             commands::read_briefs,
+            commands::kept_briefs,
+            commands::warm_thumbs,
+            commands::group_shots,
+            commands::live_photo_pace,
+            commands::save_live_photo,
             commands::set_rating,
+            commands::sync_xmp_flag,
+            commands::sync_xmp_tags,
+            commands::sync_xmp_exposure,
+            commands::sync_xmp_curve,
+            commands::delete_photos,
+            commands::unlock_photos,
             commands::locate_eyes,
             commands::develop_raw,
             commands::cancel_task,
             commands::export_files,
             commands::export_names,
+            commands::rename_photos,
+            commands::undo_rename,
             commands::list_looks,
             commands::save_camera_look,
+            commands::raw_clip_stats,
             commands::import_looks,
             commands::remove_look,
+            commands::remove_looks,
+            commands::add_preset_looks,
             commands::histogram,
             commands::export_framed,
-            commands::preview_framed,
+            commands::preview_export,
+            commands::set_watermark,
+            commands::watermark,
+            commands::read_svg,
             commands::find_raws,
             commands::load_session,
             commands::save_session,
@@ -87,9 +172,35 @@ pub fn run() {
             commands::clear_cache,
             commands::list_albums,
             commands::import_files,
+            commands::save_to_photos,
+            commands::apple_photos_albums,
+            commands::apple_photos_open,
+            commands::apple_photos_open_settings,
+            update::update_check,
+            update::update_download,
+            update::update_install,
+            update::update_cancel,
+            update::update_discard,
             transfer_start,
             transfer_stop,
+            menu::set_menu_language,
+            handoff::open_with,
+            handoff::drag_out,
+            handoff::copy_image,
+            opened::take_opened,
+            opened::open_target,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Sift");
+        .build(tauri::generate_context!())
+        .expect("error while building Sift")
+        .run(|app, event| {
+            #[cfg(desktop)]
+            if let tauri::RunEvent::Exit = event {
+                update::on_exit(app);
+            }
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                opened::receive(app, urls.iter().filter_map(|url| url.to_file_path().ok()).collect());
+            }
+            let _ = (app, event);
+        });
 }

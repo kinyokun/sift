@@ -48,7 +48,12 @@ impl Src {
     pub fn open(path: &Path) -> io::Result<Src> {
         let f = File::open(path)?;
         let len = f.metadata()?.len();
-        Ok(Src::File { f, len, blocks: Mutex::new(Vec::new()) })
+        Ok(Src::file(f, len))
+    }
+
+    /// A file opened already, `len` bytes long.
+    pub fn file(f: File, len: u64) -> Src {
+        Src::File { f, len, blocks: Mutex::new(Vec::new()) }
     }
 
     pub fn mem(data: Vec<u8>) -> Src {
@@ -64,6 +69,14 @@ impl Src {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Whether the file read is locked ([`crate::lock`]).
+    pub fn locked(&self) -> bool {
+        match self {
+            Src::File { f, .. } => f.metadata().is_ok_and(|m| crate::lock::is_locked(&m)),
+            Src::Mem(_) => false,
+        }
     }
 
     /// Reads up to `n` bytes at `off`; the result is shorter at end of file.

@@ -1,24 +1,46 @@
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AfBox } from "../lib/api";
+import { fitCrop, moveCrop, resizeCrop } from "../lib/turn";
 
-/** Crop rectangle in normalised image coordinates. */
-export type Crop = { x: number; y: number; w: number; h: number };
+/** Crop rectangle in normalised image coordinates, and how far (degrees clockwise) the photo is straightened under it. */
+export type Crop = { x: number; y: number; w: number; h: number; angle?: number };
 
 /** Guide modes that have more than one orientation. */
 export const ROTATABLE_GUIDES = [3, 5];
 export const GUIDE_MODES = 7;
 
-export const CROP_RATIOS: { id: string; ratio: number | null }[] = [
-  { id: "original", ratio: 0 },
-  { id: "1:1", ratio: 1 },
-  { id: "4:5", ratio: 4 / 5 },
-  { id: "3:4", ratio: 3 / 4 },
-  { id: "2:3", ratio: 2 / 3 },
-  { id: "9:16", ratio: 9 / 16 },
-  { id: "3:2", ratio: 3 / 2 },
-  { id: "16:9", ratio: 16 / 9 },
-  { id: "free", ratio: null },
-];
+/** The crop shapes offered in the menu: "original" keeps the photo's own, "free" any. */
+export const CROP_RATIOS = ["original", "1:1", "4:5", "3:4", "2:3", "9:16", "3:2", "16:9", "free"];
+
+/** The pixel aspect ratio of a crop shape: 0 for the photo's own, null for any, else width over height. */
+export function ratioOf(id: string): number | null {
+  if (id === "original") return 0;
+  const m = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/.exec(id);
+  return m ? Number(m[1]) / Number(m[2]) : null;
+}
+
+/** A typed-in ratio as a crop shape ("16:9"): two numbers with ":", "x", "×", "/" or a space
+ * between them, or one for so many to 1. Null for anything else or a shape too extreme to use. */
+export function parseRatio(text: string): string | null {
+  const parts = text.trim().split(/\s*[:x×*/：\s]\s*/i).filter(Boolean);
+  if (parts.length < 1 || parts.length > 2 || parts.some((p) => !/^\d*\.?\d+$/.test(p))) return null;
+  const [w, h] = [Number(parts[0]), Number(parts[1] ?? 1)];
+  if (!(w > 0 && h > 0) || w / h > 20 || h / w > 20) return null;
+  return `${w}:${h}`;
+}
+
+/** The same shape on its side; a free crop has none. */
+export function swapRatio(id: string, imageW: number, imageH: number): string | null {
+  if (id === "free") return null;
+  if (id === "original") {
+    const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
+    const [w, h] = [Math.round(imageW), Math.round(imageH)];
+    const d = gcd(w, h) || 1;
+    return `${h / d}:${w / d}`;
+  }
+  const [w, h] = id.split(":");
+  return `${h}:${w}`;
+}
 
 /** Largest centred crop with the given pixel aspect ratio. */
 export function centeredCrop(imageW: number, imageH: number, ratio: number | null): Crop {
@@ -108,6 +130,35 @@ function Guides(props: { mode: number; flip: number; x: number; y: number; w: nu
   );
 }
 
+/** Where the true horizon runs, drawn through the middle of what is shown, against marks of
+ * the frame's own level. It turns green once the photo is straightened to it. The figures sit
+ * by the right-hand mark, clear of a focus area in the middle. */
+function Level(props: { horizon: number; pitch: number | null; x: number; y: number; w: number; h: number }) {
+  const { horizon, pitch, x, y, w, h } = props;
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const r = Math.max(40, Math.min(w, h) * 0.3);
+  const tick = Math.min(28, r / 3);
+  const flat = Math.abs(horizon) < 0.25;
+  const label = `${Math.abs(horizon).toFixed(1)}°${pitch == null ? "" : `   ${pitch >= 0 ? "▲" : "▼"} ${Math.abs(pitch).toFixed(1)}°`}`;
+  const shapes = (
+    <>
+      <line x1={cx - r - 8 - tick} y1={cy} x2={cx - r - 8} y2={cy} />
+      <line x1={cx + r + 8} y1={cy} x2={cx + r + 8 + tick} y2={cy} />
+      <line x1={cx - r} y1={cy} x2={cx + r} y2={cy} transform={`rotate(${horizon} ${cx} ${cy})`} />
+      <circle cx={cx} cy={cy} r={3} />
+    </>
+  );
+  return (
+    <g className={`level ${flat ? "flat" : ""}`}>
+      <g className="shadow">{shapes}</g>
+      <g>{shapes}</g>
+      <text x={cx + r + 8 + tick} y={cy - 10} textAnchor="end" fontSize={12}>
+        {label}
+      </text>
+    </g>
+  );
+}
 type Props = {
   /** Size of the photo on screen, in CSS pixels. The overlay is drawn in
    * screen space so lines keep their width at any zoom level. */
@@ -120,20 +171,41 @@ type Props = {
   guides: number;
   flip: number;
   crop: Crop | null;
+  /** The photo is straightened by this many degrees: the crop stays on it. */
+  angle: number;
   cropRatio: number | null;
   onCrop: (crop: Crop) => void;
+  /** Degrees clockwise the true horizon runs on screen, and the camera's pitch; null hides the level. */
+  level?: { horizon: number; pitch: number | null } | null;
   style?: React.CSSProperties;
 };
 
 export function Overlay(props: Props) {
-  const { width: W, height: H, crop } = props;
-  const drag = useRef<{ kind: string; startX: number; startY: number; base: Crop } | null>(null);
+  const { width: W, height: H } = props;
+  const drag = useRef<{ kind: string; startX: number; startY: number; base: Crop; at: Crop; frame: number } | null>(null);
+  // While a drag lasts the crop lives here, drawn at most once a frame, and goes up to the viewer
+  // when it ends: the viewer and everything in it are not drawn again on every pointer move.
+  const [dragged, setDragged] = useState<Crop | null>(null);
+  const crop = dragged ?? props.crop;
+  useEffect(() => () => cancelAnimationFrame(drag.current?.frame ?? 0), []);
 
   const begin = (kind: string) => (e: React.PointerEvent) => {
     if (!crop || e.button !== 0) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { kind, startX: e.clientX, startY: e.clientY, base: crop };
+    // From a crop that fits, so the drag has somewhere to start from.
+    const base = fitCrop(crop, props.angle, { w: W, h: H });
+    drag.current = { kind, startX: e.clientX, startY: e.clientY, base, at: base, frame: 0 };
+  };
+  const show = (next: Crop) => {
+    const d = drag.current;
+    if (!d) return;
+    d.at = next;
+    if (!d.frame) d.frame = requestAnimationFrame(() => {
+      if (drag.current !== d) return;
+      d.frame = 0;
+      setDragged(d.at);
+    });
   };
   const move = (e: React.PointerEvent) => {
     const d = drag.current;
@@ -142,33 +214,31 @@ export function Overlay(props: Props) {
     const dx = (e.clientX - d.startX) / W;
     const dy = (e.clientY - d.startY) / H;
     const b = d.base;
+    const size = { w: W, h: H };
+    // Where the pointer asks for, worked out afresh from where the drag began, so going on past
+    // an edge holds the crop there and never pulls it back.
     if (d.kind === "move") {
-      props.onCrop({ ...b, x: Math.min(1 - b.w, Math.max(0, b.x + dx)), y: Math.min(1 - b.h, Math.max(0, b.y + dy)) });
+      show(moveCrop(b, b.x + dx, b.y + dy, props.angle, size));
       return;
     }
     // Resize from a corner; the opposite corner stays put.
     const left = d.kind.includes("w");
     const top = d.kind.includes("n");
-    const ax = left ? b.x + b.w : b.x;
-    const ay = top ? b.y + b.h : b.y;
-    const px = Math.min(1, Math.max(0, (left ? b.x : b.x + b.w) + dx));
-    const py = Math.min(1, Math.max(0, (top ? b.y : b.y + b.h) + dy));
-    let w = Math.max(MIN_CROP, Math.abs(px - ax));
-    let h = Math.max(MIN_CROP, Math.abs(py - ay));
+    const anchor: [number, number] = [left ? b.x + b.w : b.x, top ? b.y + b.h : b.y];
+    const to: [number, number] = [(left ? b.x : b.x + b.w) + dx, (top ? b.y : b.y + b.h) + dy];
     const ratio = props.cropRatio === 0 ? W / H : props.cropRatio;
-    if (ratio) {
-      // Normalised aspect: pixel ratio adjusted for the image's own shape.
-      const r = ratio / (W / H);
-      const maxW = left ? ax : 1 - ax;
-      const maxH = top ? ay : 1 - ay;
-      w = Math.min(Math.max(w, h * r), maxW, maxH * r);
-      h = w / r;
-    }
-    props.onCrop({ x: left ? ax - w : ax, y: top ? ay - h : ay, w, h });
+    // Normalised aspect: pixel ratio adjusted for the image's own shape.
+    const next = resizeCrop(b, anchor, to, [left ? -1 : 1, top ? -1 : 1], ratio ? ratio / (W / H) : null, Math.min(MIN_CROP, b.w, b.h), props.angle, size);
+    if (next) show(next);
   };
   const end = (e: React.PointerEvent) => {
-    if (drag.current) e.stopPropagation();
+    const d = drag.current;
+    if (!d) return;
+    e.stopPropagation();
+    cancelAnimationFrame(d.frame);
     drag.current = null;
+    if (d.at !== d.base) props.onCrop(d.at);
+    setDragged(null);
   };
 
   const region = crop ? { x: crop.x * W, y: crop.y * H, w: crop.w * W, h: crop.h * H } : { x: 0, y: 0, w: W, h: H };
@@ -188,6 +258,7 @@ export function Overlay(props: Props) {
         <path className="crop-mask" fillRule="evenodd" d={`M0 0H${W}V${H}H0Z M${region.x} ${region.y}h${region.w}v${region.h}h${-region.w}Z`} />
       )}
       {props.guides > 0 && <Guides mode={props.guides} flip={props.flip} {...region} />}
+      {props.level && <Level {...props.level} {...region} />}
       {props.af?.map((b, i) => {
         // Small areas (pinpoint AF, or any area on a zoomed-out photo) are
         // drawn at a minimum size around their centre so they stay visible.

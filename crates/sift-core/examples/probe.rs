@@ -56,6 +56,32 @@ fn main() {
         std::fs::write(&args[2], np3).expect("write");
         return;
     }
+    if args.first().map(String::as_str) == Some("--nikon-ev") {
+        // probe --nikon-ev <engine root> <nef> <outdir> <edge> : test Nikon SDK linear RAW EV (-2, -1, 0, +1, +2)
+        use sift_core::nikon::{Base, Engine, Recipe};
+        let engine = Engine::new(Path::new(&args[1]).to_path_buf());
+        let (nef, out, edge) = (Path::new(&args[2]), Path::new(&args[3]), args[4].parse::<u32>().unwrap());
+        std::fs::create_dir_all(out).unwrap();
+        for ev in [-2.0f64, -1.0, 0.0, 1.0, 2.0] {
+            let mut recipe = Recipe::base(Base::AsShot);
+            recipe.ev = ev;
+            let t = std::time::Instant::now();
+            let rendered = engine.render(nef, &recipe, edge).expect("nikon ev render");
+            let img = rendered.image;
+            let hist = sift_core::histogram::of(&img, None);
+            let mean: f64 = img.as_raw().iter().map(|&b| b as f64).sum::<f64>() / img.as_raw().len() as f64;
+            println!(
+                "ev={ev:+4.1}  {}x{}  {:.2}s  mean={mean:6.2}  shadows={:.2}%  highlights={:.2}%",
+                img.width(),
+                img.height(),
+                t.elapsed().as_secs_f32(),
+                hist.shadows * 100.0,
+                hist.highlights * 100.0
+            );
+            std::fs::write(out.join(format!("ev_{ev:+.1}.jpg")), sift_core::preview::encode_jpeg(&img, 90).unwrap()).unwrap();
+        }
+        return;
+    }
     if args.first().map(String::as_str) == Some("--nikon") {
         // probe --nikon <engine root> <nef> <outdir> <edge> [looks.NP3...] : develop with Nikon's renderer
         use sift_core::nikon::{Base, Engine, Recipe};
@@ -109,6 +135,56 @@ fn main() {
                 Err(e) => println!("{a}: ERROR {e}"),
             }
         }
+        return;
+    }
+    if args.first().map(String::as_str) == Some("--live") {
+        // probe --live <dir> <jpg|heic> <key> frames...
+        // A Live Photo of the frames, encoded by the system (macOS, Windows); TURN=<quarter turns> turns them.
+        use sift_core::live::Still;
+        let dir = PathBuf::from(&args[1]);
+        std::fs::create_dir_all(&dir).unwrap();
+        let format = if args[2].eq_ignore_ascii_case("heic") { Still::Heic } else { Still::Jpeg };
+        let key: usize = args[3].parse().expect("key");
+        let frames: Vec<PathBuf> = args[4..].iter().map(PathBuf::from).collect();
+        let taken: Vec<Option<i64>> = frames.iter().map(|f| sift_core::stack::read(f).ok().and_then(|h| h.time_ms)).collect();
+        let stem = format!("{}_live", frames[key.min(frames.len() - 1)].file_stem().unwrap().to_string_lossy());
+        let t = Instant::now();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let turn = std::env::var("TURN").ok().and_then(|t| t.parse().ok()).unwrap_or(0);
+        match sift_core::live::export(&frames, &taken, key, turn, format, &dir, &stem, &cancel, &|_, _| None, |_| {}) {
+            Ok((still, movie)) => println!("{} + {} in {:.2}s", still.display(), movie.display(), t.elapsed().as_secs_f64()),
+            Err(e) => println!("ERROR {e}"),
+        }
+        return;
+    }
+    if args.first().map(String::as_str) == Some("--live-portable") {
+        // probe --live-portable <dir> <jpg|heic> <movie> <cover> <seconds> [identifier]
+        // A Live Photo of a movie that is already encoded (H.264), made without the system.
+        use sift_core::live::Still;
+        let dir = PathBuf::from(&args[1]);
+        std::fs::create_dir_all(&dir).unwrap();
+        let format = if args[2].eq_ignore_ascii_case("heic") { Still::Heic } else { Still::Jpeg };
+        let (movie, cover) = (PathBuf::from(&args[3]), PathBuf::from(&args[4]));
+        let moment: f64 = args[5].parse().expect("seconds");
+        let id = args.get(6).cloned().unwrap_or_else(|| sift_core::live::identifier(&cover));
+        let stem = format!("{}_live", cover.file_stem().unwrap().to_string_lossy());
+        let t = Instant::now();
+        match sift_core::live::from_movie(&movie, &cover, &id, moment, format, &dir, &stem) {
+            Ok((still, movie)) => println!("{} + {} ({id}) in {:.2}s, read back as a pair: {}", still.display(), movie.display(), t.elapsed().as_secs_f64(), sift_core::live::movie_of(&still, &movie).is_some()),
+            Err(e) => println!("ERROR {e}"),
+        }
+        return;
+    }
+    if args.first().map(String::as_str) == Some("--stacks") {
+        // Bursts and pixel-shift series among the given files.
+        let files = &args[1..];
+        let hints: Vec<_> = files.iter().map(|a| sift_core::stack::read(Path::new(a)).unwrap_or_default()).collect();
+        let name = |i: usize| Path::new(&files[i]).file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let stacks = sift_core::stack::group(&hints);
+        for s in &stacks {
+            println!("{:?} x{}: {} .. {}", s.kind, s.members.len(), name(s.members[0]), name(*s.members.last().unwrap()));
+        }
+        println!("{} files, {} stacks, {} files in them", files.len(), stacks.len(), stacks.iter().map(|s| s.members.len()).sum::<usize>());
         return;
     }
     if args.first().map(String::as_str) == Some("--ratings") {
@@ -196,10 +272,69 @@ fn main() {
         }
         return;
     }
+    if args.first().map(String::as_str) == Some("--tone") {
+        // probe --tone <dir> <ev> <curve x,y,...|-> <edge> files...: developed again from linear RAW data.
+        let curve = sift_core::curve::Curve::parse(&args[3]);
+        let (ev, edge): (f32, u32) = (args[2].parse().expect("ev"), args[4].parse().expect("edge"));
+        std::fs::create_dir_all(&args[1]).unwrap();
+        for a in &args[5..] {
+            let t = Instant::now();
+            let linear = sift_core::develop::Linear::decode(Path::new(a)).expect("decode");
+            let decoded = t.elapsed().as_secs_f64() * 1000.0;
+            let small = linear.shrunk(edge);
+            let t = Instant::now();
+            let img = small.develop(ev, curve.as_ref()).expect("develop");
+            println!("{a}: decoded {decoded:.0}ms, developed {:.0}ms {}x{}", t.elapsed().as_secs_f64() * 1000.0, img.width(), img.height());
+            let stem = Path::new(a).file_stem().unwrap().to_string_lossy().to_string();
+            std::fs::write(Path::new(&args[1]).join(format!("{stem}.tone.jpg")), sift_core::preview::encode_jpeg(&img, 92).unwrap()).unwrap();
+        }
+        return;
+    }
     if args.first().map(String::as_str) == Some("--rate") {
         let rating: u8 = args[1].parse().expect("rating 0-5");
         for a in &args[2..] {
             println!("{a}: {:?}", sift_core::rating::write(Path::new(a), rating));
+        }
+        return;
+    }
+    if args.first().map(String::as_str) == Some("--heif") {
+        // probe --heif <dir> files...
+        // What the index of each HEIF says, then the bundled decoder against the system's (Apple platforms).
+        let dir = PathBuf::from(&args[1]);
+        std::fs::create_dir_all(&dir).unwrap();
+        for a in &args[2..] {
+            let path = Path::new(a);
+            let stem = path.file_stem().unwrap().to_string_lossy().to_string();
+            let src = sift_core::io::Src::open(path).unwrap();
+            let p = sift_core::container::parse(&src);
+            let previews: Vec<String> = p.previews.iter().map(|j| format!("{}x{}", j.width, j.height)).collect();
+            println!("{stem}: {:?} {:?} previews {previews:?} xmp {} exif {}", p.format, p.heif, p.xmp.is_some(), p.ifd0.is_some());
+            let t = Instant::now();
+            let ours = sift_core::heif::bundled(path, u32::MAX);
+            let took = t.elapsed().as_secs_f64() * 1000.0;
+            match &ours {
+                Ok(img) => {
+                    println!("  bundled {}x{} in {took:.0}ms", img.width(), img.height());
+                    img.save(dir.join(format!("{stem}.bundled.png"))).unwrap();
+                }
+                Err(e) => println!("  bundled ERROR {e}"),
+            }
+            #[cfg(target_vendor = "apple")]
+            {
+                let t = Instant::now();
+                match sift_core::apple::pixels(path, u32::MAX) {
+                    Ok(theirs) => {
+                        println!("  system {}x{} in {:.0}ms", theirs.width(), theirs.height(), t.elapsed().as_secs_f64() * 1000.0);
+                        theirs.save(dir.join(format!("{stem}.system.png"))).unwrap();
+                        if let Some(ours) = ours.as_ref().ok().filter(|o| o.dimensions() == theirs.dimensions()) {
+                            let squares: f64 = ours.iter().zip(theirs.iter()).map(|(a, b)| (*a as f64 - *b as f64).powi(2)).sum();
+                            let mean: f64 = ours.iter().zip(theirs.iter()).map(|(a, b)| *a as f64 - *b as f64).sum::<f64>() / ours.len() as f64;
+                            println!("  bundled against system: {:.1} dB, mean difference {mean:+.2}", 10.0 * (255.0f64 * 255.0 * ours.len() as f64 / squares.max(1e-9)).log10());
+                        }
+                    }
+                    Err(e) => println!("  system ERROR {e}"),
+                }
+            }
         }
         return;
     }

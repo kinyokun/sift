@@ -1,30 +1,84 @@
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { api, isRawPath, type CropBox, type CopyReport, type ExportKind, type FrameOptions, type FrameStyle, type Item, type Progress, type Rename } from "../lib/api";
+import { useEffect, useMemo, useState, type PointerEvent } from "react";
+import { api, isRawPath, type CropBox, type CopyReport, type ExportKind, type FrameOptions, type FrameStyle, type Item, type Output, type Progress, type Rename, type TagFolder } from "../lib/api";
 import { useT } from "../lib/i18n";
-import { cropOf, flagOf, folderName, lookOf, useStore, visibleItems } from "../lib/store";
-import { Row, Segmented, Sheet, Toggle } from "../ui/controls";
+import { cropOf, curveOf, exposureOf, flagOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries } from "../lib/store";
+import { TagDot } from "../components/Tags";
+import { IconButton, NumberSlider, Row, Segmented, Sheet, Toggle } from "../ui/controls";
+import { MarkPanel, markReady, photoArea, pickPicture, savedMarks, toWatermark, usePictures, type MarkPreset } from "./Watermark";
 
 const LAST_DEST_KEY = "sift.exportDest";
 const LAST_RENAME_KEY = "sift.exportRename";
 const DEFAULT_TEMPLATE = "{date}_{seq}";
-const SIZES = [0, 4096, 2560, 2048];
+/** An export sorted by tag has a rule of its own, remembered apart from the plain one. */
+const LAST_TAG_RENAME_KEY = "sift.exportRenameTag";
+const DEFAULT_TAG_TEMPLATE = "{tag}_{seq}";
+/** What stands for "photos without a tag" among the tags to export. */
+const UNTAGGED = "";
+const SIZES = [0, 4096, 3000, 2560, 2048, 1600, 1080];
+const OUTPUT_KEY = "sift.exportOutput";
+/** How pictures come out, remembered between exports, with the watermarks kept and the one chosen; they stay
+ * while watermarking is off. */
+type Saved = { size: number; quality: number; strip: boolean; marks: MarkPreset[]; markId: string; marked: boolean };
 
-type Scope = "picked" | "selection" | "shown";
+function savedOutput(): Saved {
+  let raw: Record<string, unknown> = {};
+  try {
+    raw = JSON.parse(localStorage.getItem(OUTPUT_KEY) || "{}");
+  } catch {}
+  const { mark: _, ...rest } = raw;
+  return { size: 0, quality: 93, strip: false, marked: false, ...rest, ...savedMarks(raw) } as Saved;
+}
 
-/** Photos an action applies to: picks first, then a multi-selection, then everything shown. */
-export function useScopes(): { scopes: Record<Scope, Item[]>; initial: Scope } {
+type Scope = "current" | "picked" | "selection" | "shown";
+
+/** Photos an action applies to: with `viewed`, the photo on screen in the viewer first; then what is selected,
+ * then picks, then everything shown. */
+export function useScopes(viewed = false): { scopes: Record<Scope, Item[]>; initial: Scope } {
   const s = useStore();
   return useMemo(() => {
-    const shown = visibleItems(s);
+    const cells = visibleEntries(s);
+    const shown = cells.flatMap((e) => e.members);
     const picked = s.items.filter((it) => flagOf(s.flags, it) === 1);
-    const chosen = new Set(s.selection);
-    const selection = s.selection.length > 1 ? s.items.filter((it) => chosen.has(it.id)) : [];
-    const initial: Scope = picked.length ? "picked" : selection.length ? "selection" : "shown";
-    return { scopes: { picked, selection, shown }, initial };
-  }, [s.items, s.flags, s.selection, s.filter, s.minStars, s.ratings]);
+    // A folded stack that is selected stands for all of its frames.
+    const selection = framesOf(cells, s.selection);
+    const shownPhoto = viewed && s.viewer ? s.itemById.get(s.viewer.ids[s.viewer.index]) : undefined;
+    const current = shownPhoto ? [shownPhoto] : [];
+    const initial: Scope = current.length ? "current" : selection.length ? "selection" : picked.length ? "picked" : "shown";
+    return { scopes: { current, picked, selection, shown }, initial };
+  }, [
+    viewed,
+    s.viewer,
+    s.itemById,
+    s.items,
+    s.flags,
+    s.selection,
+    s.filter,
+    s.starFilter,
+    s.hdrOnly,
+    s.hdr,
+    s.typeFilter,
+    s.cameraFilter,
+    s.cameras,
+    s.lensFilter,
+    s.lenses,
+    s.focalFilter,
+    s.focals,
+    s.subfolder,
+    s.query,
+    s.ratings,
+    s.stacks,
+    s.expanded,
+    s.settings.stacks,
+    s.settings.sortBy,
+    s.settings.sortDesc,
+    s.tagged,
+    s.tagFilter,
+    s.order,
+    s.dates,
+  ]);
 }
 
 function useProgress(): Progress | null {
@@ -84,15 +138,33 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
   const t = useT();
   const folder = useStore((s) => s.folder)!;
   const mobile = useStore((s) => !!s.info?.mobile);
-  const { scopes, initial } = useScopes();
+  const { scopes, initial } = useScopes(true);
   const [scope, setScope] = useState<Scope>(initial);
   const [mode, setMode] = useState<"copy" | "frame">(mobile ? "frame" : "copy");
   const [dest, setDest] = useState(() => (mobile ? `${folder}/Export` : localStorage.getItem(LAST_DEST_KEY) || ""));
   const [options, setOptions] = useState<FrameOptions>({ style: "bar", dark: false, camera: true, lens: true, params: true, date: true, caption: "" });
-  const [maxEdge, setMaxEdge] = useState(0);
+  const [saved, setSaved] = useState(savedOutput);
+  // Changes build on the latest settings: a picture chosen in a dialog lands after other changes.
+  const keep = (patch: Partial<Saved> | ((s: Saved) => Partial<Saved>)) =>
+    setSaved((s) => {
+      const next = { ...s, ...(typeof patch === "function" ? patch(s) : patch) };
+      localStorage.setItem(OUTPUT_KEY, JSON.stringify(next));
+      return next;
+    });
+  const mark = saved.marks.find((m) => m.id === saved.markId) ?? saved.marks[0];
+  const pictures = usePictures(saved.marks.filter((m) => m.kind === "picture").map((m) => m.picture));
+  const marked = saved.marked && markReady(mark, pictures);
+  const output: Output = { size: saved.size, quality: saved.quality, strip: saved.strip, watermark: marked ? toWatermark(mark) : null };
   const [kind, setKind] = useState<ExportKind>("all");
   const [renaming, setRenaming] = useState(false);
-  const [template, setTemplate] = useState(() => localStorage.getItem(LAST_RENAME_KEY) || DEFAULT_TEMPLATE);
+  const [plainTemplate, setPlainTemplate] = useState(() => localStorage.getItem(LAST_RENAME_KEY) || DEFAULT_TEMPLATE);
+  const [tagTemplate, setTagTemplate] = useState(() => localStorage.getItem(LAST_TAG_RENAME_KEY) || DEFAULT_TAG_TEMPLATE);
+  const tags = useStore((s) => s.tags);
+  const tagged = useStore((s) => s.tagged);
+  const [byTag, setByTag] = useState(false);
+  /** Tags that get no folder. Photos without a tag get one of their own unless it is put here too. */
+  const [left, setLeft] = useState<string[]>([]);
+  const [template, setTemplate] = byTag ? [tagTemplate, setTagTemplate] : [plainTemplate, setPlainTemplate];
   const [start, setStart] = useState(1);
   const [example, setExample] = useState("");
   const [busy, setBusy] = useState(false);
@@ -100,63 +172,95 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
   const [preview, setPreview] = useState<string | null>(null);
   const progress = useProgress();
   const items = scopes[scope];
-  const sample = items[0]?.id;
+  const [sampleAt, setSampleAt] = useState(0);
+  const sampleItem = items[Math.min(sampleAt, items.length - 1)];
+  const sample = sampleItem?.id;
   const rename: Rename | null = renaming && template.trim() ? { template: template.trim(), start: Math.max(0, start) } : null;
-  // Files of each shot that the chosen type keeps.
-  const shots = useMemo(
-    () =>
-      items
-        .map((it) => (mode === "frame" ? [it.id] : it.paths.filter((p) => kind === "all" || (kind === "raw") === isRawPath(p))))
-        .filter((shot) => shot.length > 0),
-    [items, kind, mode],
-  );
+  // The photos that have a file of the chosen type, and those files.
+  const kept = useMemo(() => (mode === "frame" ? items : items.filter((it) => kind === "all" || it.paths.some((p) => (kind === "raw") === isRawPath(p)))), [items, kind, mode]);
+  const shots = useMemo(() => kept.map((it) => (mode === "frame" ? [it.id] : it.paths.filter((p) => kind === "all" || (kind === "raw") === isRawPath(p)))), [kept, kind, mode]);
+  // Sorted by tag: the photos of every tag, by their place in `kept`; a photo with two tags is in both.
+  const groups = useMemo(() => {
+    const of = kept.map((it) => tagsOf(tagged, it));
+    const listed = (carries: (ids: string[]) => boolean) => of.flatMap((ids, i) => (carries(ids) ? [i] : []));
+    return [
+      ...tags.map((tag) => ({ id: tag.id, name: tag.name, color: tag.color as number | null, shots: listed((ids) => ids.includes(tag.id)) })),
+      { id: UNTAGGED, name: t.untagged, color: null, shots: listed((ids) => !ids.some((id) => tags.some((tag) => tag.id === id))) },
+    ].filter((g) => g.shots.length > 0);
+  }, [kept, tags, tagged, t]);
+  const folders: TagFolder[] = byTag ? groups.filter((g) => !left.includes(g.id)).map((g) => ({ tag: g.name, shots: g.shots })) : [];
+  const untaggedLeft = byTag && left.includes(UNTAGGED) ? (groups.find((g) => g.id === UNTAGGED)?.shots.length ?? 0) : 0;
+  const ready = shots.length > 0 && (!byTag || folders.length > 0);
   const hasRaw = items.some((it) => it.paths.some(isRawPath));
-  // Looks chosen while culling are applied on export.
+  // Looks, RAW exposure and tone curves chosen while culling are applied on export.
   const chosen = useStore((s) => s.looks);
+  const savedExposures = useStore((s) => s.exposures);
+  const savedCurves = useStore((s) => s.curves);
   const cropped = useStore((s) => s.crops);
+  const turned = useStore((s) => s.turns);
   const looks: Record<string, string> = {};
+  const exposures: Record<string, number> = {};
+  const curves: Record<string, string> = {};
   const sources: Record<string, string> = {};
   const crops: Record<string, CropBox> = {};
+  const turns: Record<string, number> = {};
   let styled = 0;
   for (const it of items) {
     const look = lookOf(chosen, it);
+    const ev = exposureOf(savedExposures, it);
+    const curve = curveOf(savedCurves, it);
     const crop = cropOf(cropped, it);
-    if (look || crop) styled++;
+    const turn = turnOf(turned, it);
+    if (look || ev || curve || crop || turn) styled++;
     for (const p of it.paths) {
       if (look) looks[p] = look;
+      if (ev) exposures[p] = ev;
+      if (curve) curves[p] = curve;
       if (crop) crops[p] = crop;
+      if (turn) turns[p] = turn;
     }
-    if (look) sources[it.id] = it.paths.find(isRawPath) ?? it.id;
+    if (look || ev || curve) sources[it.id] = it.paths.find(isRawPath) ?? it.id;
   }
   // The copy job gets every file of a shot; a look is rendered from its RAW even when only JPEGs are wanted.
-  const wanted = items.map((it) => it.paths).filter((paths) => kind === "all" || paths.some((p) => (kind === "raw") === isRawPath(p)));
+  // The movie of a Live Photo goes with its still.
+  const wanted = kept.map((it) => (it.live && !it.paths.includes(it.live) && kind !== "raw" ? [...it.paths, it.live] : it.paths));
 
-  // Show what the first and last file will be called.
+  // Show what the first and last file will be called; sorted by tag, those of the first folder.
+  const first = folders[0];
+  const named = useMemo(() => (first ? first.shots.map((i) => shots[i]) : shots), [first?.tag, first?.shots.join(), shots]);
   useEffect(() => {
-    if (!rename || !shots.length) return setExample("");
+    if (!rename || !named.length) return setExample("");
     let stale = false;
-    const ends = shots.length > 1 ? [shots[0], shots[shots.length - 1]] : [shots[0]];
+    const rule = first ? { ...rename, tag: first.tag } : rename;
+    const ends = named.length > 1 ? [named[0], named[named.length - 1]] : [named[0]];
     const timer = setTimeout(async () => {
-      const names = await api.exportNames(ends, rename).catch(() => []);
+      const names = await api.exportNames(ends, rule).catch(() => []);
       if (stale || !names.length) return;
       // The preview numbers two shots; the real last number depends on the count.
-      const last = shots.length > 1 ? await api.exportNames(shots, rename).then((all) => all[all.length - 1]).catch(() => "") : "";
+      const last = named.length > 1 ? await api.exportNames(named, rule).then((all) => all[all.length - 1]).catch(() => "") : "";
       if (!stale) setExample(last ? `${names[0]}  …  ${last}` : names[0]);
     }, 200);
     return () => {
       stale = true;
       clearTimeout(timer);
     };
-  }, [renaming, template, start, shots]);
+  }, [renaming, template, start, named]);
 
-  // Live preview of the frame on the first photo.
+  // Live preview of a photo with its frame or watermark.
+  const previewing = mode === "frame" || (saved.marked && kind !== "raw");
+  const sampleTurn = sampleItem ? turnOf(turned, sampleItem) : 0;
+  const sampleCrop = sampleItem ? cropOf(cropped, sampleItem) : null;
+  const sampleLook = sampleItem ? lookOf(chosen, sampleItem) : null;
+  const sampleEv = sampleItem ? exposureOf(savedExposures, sampleItem) : 0;
+  const sampleCurve = sampleItem ? curveOf(savedCurves, sampleItem) : null;
+  const samplePath = sampleItem && (sampleLook || sampleEv || sampleCurve) ? (sampleItem.paths.find(isRawPath) ?? sampleItem.id) : sample;
   useEffect(() => {
-    if (mode !== "frame" || !sample) return;
+    if (!previewing || !samplePath) return;
     let url: string | null = null;
     let stale = false;
     const timer = setTimeout(async () => {
       try {
-        const bytes = await api.previewFramed(sample, options);
+        const bytes = await api.previewExport(samplePath, mode === "frame" ? options : null, output, sampleTurn, sampleCrop, sampleLook, sampleEv, sampleCurve);
         if (stale) return;
         url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
         setPreview(url);
@@ -169,18 +273,52 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
       clearTimeout(timer);
       if (url) URL.revokeObjectURL(url);
     };
-  }, [mode, sample, JSON.stringify(options)]);
+  }, [previewing, mode, samplePath, JSON.stringify(options), JSON.stringify(output.watermark), sampleTurn, JSON.stringify(sampleCrop), sampleLook, sampleEv, sampleCurve]);
+
+  const setMark = (patch: Partial<MarkPreset>, more: Partial<Saved> = {}) => {
+    const id = mark.id;
+    keep((s) => ({ marks: s.marks.map((m) => (m.id === id ? { ...m, ...patch } : m)), ...more }));
+  };
+  const chooseMark = async () => {
+    try {
+      const kept = await pickPicture(t.watermarkPictures);
+      if (kept) setMark({ kind: "picture", picture: kept.id, backdrop: kept.backdrop, knockout: kept.backdrop }, { marked: true });
+    } catch (e) {
+      useStore.getState().notify(String(e));
+    }
+  };
+  const addMark = () => {
+    const made = { ...mark, id: Math.random().toString(36).slice(2, 10) };
+    keep((s) => ({ marks: [...s.marks, made], markId: made.id }));
+  };
+  const removeMark = () =>
+    keep((s) => {
+      const at = s.marks.findIndex((m) => m.id === mark.id);
+      const rest = s.marks.filter((m) => m.id !== mark.id);
+      return { marks: rest, markId: rest[Math.max(0, at - 1)].id };
+    });
+  // A click or drag on the preview puts the watermark there.
+  const placing = saved.marked && !mark.tile && kind !== "raw";
+  const placeAt = (e: PointerEvent<HTMLImageElement>) => {
+    if (!placing || (e.type === "pointermove" && !e.buttons)) return;
+    const img = e.currentTarget;
+    if (e.type === "pointerdown") img.setPointerCapture(e.pointerId);
+    const box = img.getBoundingClientRect();
+    const [x, y, w, h] = photoArea(mode === "frame" ? options.style : null, img.naturalWidth, img.naturalHeight);
+    const share = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 1000) / 1000;
+    setMark({ at: [share(((e.clientX - box.left) / box.width - x) / w), share(((e.clientY - box.top) / box.height - y) / h)] });
+  };
 
   const run = async () => {
     setBusy(true);
     setReport(null);
     try {
       if (!mobile) localStorage.setItem(LAST_DEST_KEY, dest);
-      if (rename) localStorage.setItem(LAST_RENAME_KEY, rename.template);
+      if (rename) localStorage.setItem(byTag ? LAST_TAG_RENAME_KEY : LAST_RENAME_KEY, rename.template);
       const result =
         mode === "copy"
-          ? await api.exportFiles(wanted, dest, kind, rename, looks, crops)
-          : await api.exportFramed(shots.map((shot) => shot[0]), dest, options, maxEdge, rename, looks, sources, crops);
+          ? await api.exportFiles(wanted, dest, kind, rename, looks, crops, folders, turns, output, exposures, curves)
+          : await api.exportFramed(shots.map((shot) => shot[0]), dest, options, output.size, rename, looks, sources, crops, folders, turns, output, exposures, curves);
       setReport(result);
     } catch (e) {
       useStore.getState().notify(String(e));
@@ -191,6 +329,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
 
   const scopeOptions = (
     [
+      ["current", t.scopeCurrent],
       ["picked", t.scopePicked(scopes.picked.length)],
       ["selection", t.scopeSelection(scopes.selection.length)],
       ["shown", t.scopeShown(scopes.shown.length)],
@@ -210,7 +349,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
     <Sheet
       title={t.exportTitle}
       onClose={onClose}
-      wide={mode === "frame"}
+      wide={previewing}
       footer={
         busy ? (
           <>
@@ -219,10 +358,15 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
           </>
         ) : (
           <>
+            {!report && ready && (
+              <span className="export-summary">
+                {t.exportSummary(kept.length, mode === "frame" ? t.modeFrame : kind === "raw" ? t.kindRaw : kind === "jpeg" ? t.kindJpeg : t.modeCopy)}
+              </span>
+            )}
             <span className="spacer" />
             <button onClick={onClose}>{report ? t.done : t.cancel}</button>
             {!report && (
-              <button className="primary" disabled={!shots.length || !dest} onClick={run}>
+              <button className="primary" disabled={!ready || !dest} onClick={run}>
                 {t.start}
               </button>
             )}
@@ -233,7 +377,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
       {report ? (
         <Report report={report} dest={dest} />
       ) : (
-        <div className={mode === "frame" ? "split" : ""}>
+        <div className={previewing ? "split" : ""}>
           <div className="form">
             <Segmented value={scope} options={scopeOptions} onChange={setScope} />
             {!mobile && (
@@ -261,7 +405,35 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
                   />
                 </Row>
               )}
-              <Row label={t.renameFiles} hint={renaming ? example && `${t.renameExample}: ${example}` : undefined}>
+              {tags.length > 0 && (
+                <Row label={t.exportByTag} hint={byTag ? t.exportByTagHint : undefined}>
+                  <Toggle
+                    checked={byTag}
+                    onChange={(on) => {
+                      setByTag(on);
+                      // Files in a tag's folder are named after the tag unless that is turned off again.
+                      if (on) setRenaming(true);
+                    }}
+                  />
+                </Row>
+              )}
+              {byTag && groups.length > 0 && (
+                <div className="row chips tag-folders">
+                  {groups.map((g) => (
+                    <button
+                      key={g.id}
+                      className={left.includes(g.id) ? "" : "on"}
+                      aria-pressed={!left.includes(g.id)}
+                      onClick={() => setLeft(left.includes(g.id) ? left.filter((id) => id !== g.id) : [...left, g.id])}
+                    >
+                      {g.color !== null && <TagDot color={g.color} />}
+                      {g.name}
+                      <i>{g.shots.length}</i>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <Row label={t.renameFiles} hint={renaming ? example && `${t.renameExample}: ${first ? `${first.tag}/` : ""}${example}` : undefined}>
                 <Toggle checked={renaming} onChange={setRenaming} />
               </Row>
               {renaming && (
@@ -271,55 +443,111 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
                     {t.renameStart}
                     <input className="text number" type="number" min={0} value={start} onChange={(e) => setStart(Number(e.target.value) || 0)} />
                   </label>
+                  <div className="chips rename-presets">
+                    {(byTag ? ["{tag}_{seq}", "{tag}_{date}_{seq}", "{date}_{seq}", "{name}"] : ["{date}_{seq}", "{camera}_{seq}", "{name}_{seq}"]).map((preset) => (
+                      <button key={preset} className={template === preset ? "on" : ""} onClick={() => setTemplate(preset)}>
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="note">
+                    {t.renameHint}
+                    {byTag && t.renameHintTag}
+                  </p>
                 </div>
-              )}
-              {mode === "frame" && (
-                <>
-                  <Row label={t.frameStyle}>
-                    <Segmented
-                      value={options.style}
-                      options={(["bar", "border", "glass"] as FrameStyle[]).map((v) => ({
-                        value: v,
-                        label: v === "bar" ? t.styleBar : v === "border" ? t.styleBorder : t.styleGlass,
-                      }))}
-                      onChange={(style) => set({ style })}
-                    />
-                  </Row>
-                  {options.style !== "glass" && (
-                    <Row label={t.dark}>
-                      <Toggle checked={options.dark} onChange={(dark) => set({ dark })} />
-                    </Row>
-                  )}
-                  <Row label={t.outputSize}>
-                    <select value={maxEdge} onChange={(e) => setMaxEdge(Number(e.target.value))}>
-                      {SIZES.map((n) => (
-                        <option key={n} value={n}>
-                          {n ? `${n} px` : t.sizeOriginal}
-                        </option>
-                      ))}
-                    </select>
-                  </Row>
-                </>
               )}
             </div>
             {mode === "frame" && (
-              <>
-                <div className="chips">
+              <div className="group">
+                <Row label={t.frameStyle}>
+                  <Segmented
+                    value={options.style}
+                    options={(["bar", "border", "glass"] as FrameStyle[]).map((v) => ({
+                      value: v,
+                      label: v === "bar" ? t.styleBar : v === "border" ? t.styleBorder : t.styleGlass,
+                    }))}
+                    onChange={(style) => set({ style })}
+                  />
+                </Row>
+                {options.style !== "glass" && (
+                  <Row label={t.dark}>
+                    <Toggle checked={options.dark} onChange={(dark) => set({ dark })} />
+                  </Row>
+                )}
+                <div className="row chips">
                   {fields.map(([key, label]) => (
-                    <button key={key} className={options[key] ? "on" : ""} onClick={() => set({ [key]: !options[key] })}>
+                    <button key={key} className={options[key] ? "on" : ""} aria-pressed={!!options[key]} onClick={() => set({ [key]: !options[key] })}>
                       {label}
                     </button>
                   ))}
                 </div>
-                <input className="text" placeholder={t.caption} value={options.caption} onChange={(e) => set({ caption: e.target.value })} />
-              </>
+                <div className="row">
+                  <input className="text" placeholder={t.caption} value={options.caption} onChange={(e) => set({ caption: e.target.value })} aria-label={t.caption} />
+                </div>
+              </div>
             )}
-            {renaming && <p className="note">{t.renameHint}</p>}
-            {styled > 0 && kind !== "raw" && <p className="note">{t.lookOnExport}</p>}
+            {(mode === "frame" || kind !== "raw") && (
+              <div className="group">
+                <Row label={t.outputSize}>
+                  <select value={saved.size} onChange={(e) => keep({ size: Number(e.target.value) })}>
+                    {SIZES.map((n) => (
+                      <option key={n} value={n}>
+                        {n ? `${n} px` : t.sizeOriginal}
+                      </option>
+                    ))}
+                  </select>
+                </Row>
+                <Row label={t.quality}>
+                  <NumberSlider label={t.quality} min={50} max={100} step={1} value={saved.quality} onChange={(quality) => keep({ quality: Math.round(quality) })} />
+                </Row>
+                <Row label={t.stripMeta} hint={t.stripHint}>
+                  <Toggle checked={saved.strip} onChange={(strip) => keep({ strip })} />
+                </Row>
+                <Row label={t.watermark}>
+                  <Toggle
+                    checked={saved.marked}
+                    onChange={(on) => {
+                      keep({ marked: on });
+                      if (on && mark.kind === "picture" && !pictures[mark.picture]) void chooseMark();
+                    }}
+                  />
+                </Row>
+              </div>
+            )}
+            {saved.marked && (mode === "frame" || kind !== "raw") && (
+              <div className="group watermark">
+                <MarkPanel
+                  marks={saved.marks}
+                  mark={mark}
+                  pictures={pictures}
+                  onChange={setMark}
+                  onChoose={(markId) => keep({ markId })}
+                  onAdd={addMark}
+                  onRemove={removeMark}
+                  onPick={chooseMark}
+                />
+              </div>
+            )}
+            {untaggedLeft > 0 && <p className="note">{t.exportUntaggedLeft(untaggedLeft)}</p>}
+            {byTag && shots.length > 0 && !folders.length && <p className="note bad">{t.exportNoTagged}</p>}
+            {mode === "copy" && kind !== "raw" && (styled > 0 || saved.size > 0 || saved.marked) && <p className="note">{t.rendersNote}</p>}
             {!items.length && <p className="note">{t.nothingToExport}</p>}
             {items.length > 0 && !shots.length && <p className="note bad">{t.nothingOfKind}</p>}
           </div>
-          {mode === "frame" && <div className="frame-preview">{preview && <img src={preview} alt="" />}</div>}
+          {previewing && (
+            <div className="frame-preview">
+              {preview && <img src={preview} alt="" draggable={false} className={placing ? "placing" : ""} onPointerDown={placeAt} onPointerMove={placeAt} />}
+              {items.length > 1 && (
+                <div className="preview-nav">
+                  <IconButton icon="back" size={16} label={t.previewPrev} onClick={() => setSampleAt((i) => (Math.min(i, items.length - 1) + items.length - 1) % items.length)} />
+                  <span>
+                    {Math.min(sampleAt, items.length - 1) + 1} / {items.length}
+                  </span>
+                  <IconButton icon="forward" size={16} label={t.previewNext} onClick={() => setSampleAt((i) => (Math.min(i, items.length - 1) + 1) % items.length)} />
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </Sheet>
@@ -391,33 +619,104 @@ export function FindRawSheet({ onClose }: { onClose: () => void }) {
   );
 }
 
+type TransferScope = Scope | "tag";
+
 export function TransferSheet({ onClose }: { onClose: () => void }) {
   const t = useT();
   const folder = useStore((s) => s.folder)!;
+  const allItems = useStore((s) => s.items);
+  const tags = useStore((s) => s.tags);
+  const tagged = useStore((s) => s.tagged);
+  const activeTagFilter = useStore((s) => s.tagFilter);
   const { scopes, initial } = useScopes();
+
+  const tagCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const it of allItems) for (const tid of tagsOf(tagged, it)) counts.set(tid, (counts.get(tid) ?? 0) + 1);
+    return counts;
+  }, [allItems, tagged]);
+
+  const [scope, setScope] = useState<TransferScope>(initial);
+  const [chosenTags, setChosenTags] = useState<string[]>(() => {
+    if (activeTagFilter.length) return activeTagFilter;
+    const first = tags.find((tag) => (tagCounts.get(tag.id) ?? 0) > 0) ?? tags[0];
+    return first ? [first.id] : [];
+  });
   const [info, setInfo] = useState<Awaited<ReturnType<typeof api.transferStart>> | null>(null);
   const [received, setReceived] = useState(0);
   const [error, setError] = useState("");
-  const files = useRef(scopes[initial].flatMap((it) => it.paths));
+
+  const selectedItems = useMemo(() => {
+    if (scope === "tag") {
+      if (!chosenTags.length) return [];
+      const wanted = new Set(chosenTags);
+      return allItems.filter((it) => tagsOf(tagged, it).some((tid) => wanted.has(tid)));
+    }
+    return scopes[scope];
+  }, [scope, chosenTags, allItems, tagged, scopes]);
+
+  const files = useMemo(
+    () => selectedItems.flatMap((it) => (it.live && !it.paths.includes(it.live) ? [...it.paths, it.live] : it.paths)),
+    [selectedItems],
+  );
+  const filesKey = useMemo(() => files.join("\n"), [files]);
 
   useEffect(() => {
-    let closed = false;
-    api
-      .transferStart(folder, files.current)
-      .then((i) => !closed && setInfo(i))
-      .catch((e) => setError(String(e)));
     const off = listen("transfer-received", () => setReceived((n) => n + 1));
     return () => {
-      closed = true;
       api.transferStop();
       off.then((f) => f());
     };
-  }, [folder]);
+  }, []);
+
+  useEffect(() => {
+    let stale = false;
+    setError("");
+    api
+      .transferStart(folder, files)
+      .then((i) => !stale && setInfo(i))
+      .catch((e) => !stale && setError(String(e)));
+    return () => {
+      stale = true;
+    };
+  }, [folder, filesKey]);
+
+  const scopeOptions = (
+    [
+      ["picked", t.scopePicked(scopes.picked.length)],
+      ["selection", t.scopeSelection(scopes.selection.length)],
+      ["shown", t.scopeShown(scopes.shown.length)],
+      ...(tags.length > 0 ? [["tag", t.scopeByTag]] : []),
+    ] as [TransferScope, string][]
+  )
+    .filter(([id]) => id === "shown" || id === "tag" || scopes[id].length > 0)
+    .map(([value, label]) => ({ value, label }));
+
+  const toggleTag = (id: string) =>
+    setChosenTags((prev) => (prev.includes(id) ? prev.filter((tid) => tid !== id) : [...prev, id]));
 
   return (
     <Sheet title={t.transferTitle} onClose={onClose} footer={<><span className="spacer" /><button className="primary" onClick={onClose}>{t.done}</button></>}>
       <div className="transfer">
         <p className="note lead">{t.transferIntro}</p>
+        <div className="transfer-scope">
+          <Segmented value={scope} options={scopeOptions} onChange={setScope} />
+          {scope === "tag" && tags.length > 0 && (
+            <div className="chips transfer-tags">
+              {tags.map((tag) => {
+                const on = chosenTags.includes(tag.id);
+                return (
+                  <button key={tag.id} className={on ? "on" : ""} aria-pressed={on} onClick={() => toggleTag(tag.id)}>
+                    <TagDot color={tag.color} />
+                    {tag.name}
+                    <i>{tagCounts.get(tag.id) ?? 0}</i>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {scope === "tag" && chosenTags.length === 0 && <p className="note">{t.transferNoTagSelected}</p>}
+        </div>
         {error && <p className="note bad">{error}</p>}
         {info && (
           <>
@@ -440,6 +739,99 @@ export function TransferSheet({ onClose }: { onClose: () => void }) {
             )}
           </>
         )}
+      </div>
+    </Sheet>
+  );
+}
+
+const IN_PLACE_KEY = "sift.renameInPlace";
+
+/** Renames photos where they are, numbered in the order the grid shows them. */
+export function RenameSheet({ onClose }: { onClose: () => void }) {
+  const t = useT();
+  const { scopes, initial } = useScopes();
+  const [scope, setScope] = useState<Scope>(initial);
+  const [template, setTemplate] = useState(() => localStorage.getItem(IN_PLACE_KEY) || DEFAULT_TEMPLATE);
+  const [start, setStart] = useState(1);
+  const [example, setExample] = useState("");
+  const [busy, setBusy] = useState(false);
+  const reading = useStore((s) => s.loading || !!s.reading);
+  const items = scopes[scope];
+  const shots = useMemo(() => items.map((it) => it.paths), [items]);
+  const rule: Rename | null = template.trim() ? { template: template.trim(), start: Math.max(0, start) } : null;
+
+  useEffect(() => {
+    if (!rule || !shots.length) return setExample("");
+    let stale = false;
+    const timer = setTimeout(async () => {
+      const names = await api.exportNames(shots.length > 1 ? [shots[0], shots[shots.length - 1]] : shots, rule).catch(() => []);
+      if (stale || !names.length) return;
+      // Numbers are as wide as the last one needs.
+      const last = shots.length > 1 ? await api.exportNames(shots, rule).then((all) => all[all.length - 1]).catch(() => "") : "";
+      if (!stale) setExample(`${items[0].name} → ${names[0]}${last ? `  …  ${last}` : ""}`);
+    }, 200);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [template, start, shots]);
+
+  const run = async () => {
+    if (!rule) return;
+    setBusy(true);
+    localStorage.setItem(IN_PLACE_KEY, rule.template);
+    const done = await useStore.getState().renamePhotos(items.map((it) => it.id), rule);
+    setBusy(false);
+    if (done) onClose();
+  };
+
+  const scopeOptions = (
+    [
+      ["picked", t.scopePicked(scopes.picked.length)],
+      ["selection", t.scopeSelection(scopes.selection.length)],
+      ["shown", t.scopeShown(scopes.shown.length)],
+    ] as [Scope, string][]
+  )
+    .filter(([id]) => scopes[id].length > 0 || id === "shown")
+    .map(([value, label]) => ({ value, label }));
+
+  return (
+    <Sheet
+      title={t.renameTitle}
+      onClose={onClose}
+      footer={
+        <>
+          <span className="spacer" />
+          <button onClick={onClose}>{t.cancel}</button>
+          <button className="primary" disabled={!rule || !items.length || busy || reading} onClick={run}>
+            {t.renameCount(items.length)}
+          </button>
+        </>
+      }
+    >
+      <div className="form">
+        <p className="note lead">{t.renameIntro}</p>
+        <Segmented value={scope} options={scopeOptions} onChange={setScope} />
+        <div className="group">
+          <div className="row rename">
+            <input className="text" value={template} spellCheck={false} onChange={(e) => setTemplate(e.target.value)} aria-label={t.renameFiles} />
+            <label>
+              {t.renameStart}
+              <input className="text number" type="number" min={0} value={start} onChange={(e) => setStart(Number(e.target.value) || 0)} />
+            </label>
+            <div className="chips rename-presets">
+              {["{date}_{seq}", "{camera}_{seq}", "{name}_{seq}"].map((preset) => (
+                <button key={preset} className={template === preset ? "on" : ""} onClick={() => setTemplate(preset)}>
+                  {preset}
+                </button>
+              ))}
+            </div>
+            <p className="note">{t.renameHint}</p>
+            {example && <p className="note">{`${t.renameExample}: ${example}`}</p>}
+          </div>
+        </div>
+        {reading && <p className="note">{t.renameWaitReading}</p>}
+        {!items.length && <p className="note">{t.nothingToExport}</p>}
       </div>
     </Sheet>
   );

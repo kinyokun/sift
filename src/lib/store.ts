@@ -1,25 +1,231 @@
+import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
-import { api, fileName, type AppInfo, type CropBox, type Item, type LookInfo, type Meta, type Session } from "./api";
-import { DEFAULT_KEYS, resolveKeys, type Action } from "./shortcuts";
+import {
+  api,
+  isRawPath,
+  NO_LOOK,
+  shotKey,
+  type AppInfo,
+  type CropBox,
+  type Brief,
+  fileName,
+  type Hdr,
+  type Item,
+  type LookInfo,
+  type Meta,
+  type RawClipStats,
+  type Rename,
+  type Session,
+  type SessionChanges,
+  type Stack,
+  type StackKind,
+  type Tag,
+  type UpdateOffer,
+  type UpdateProgress,
+} from "./api";
+import { encodeCurve, isLinear, parseCurve } from "./curve";
+import { nearestFolder } from "./folders";
+import { DEFAULT_KEYS, OLD_DEFAULT_KEYS, resolveKeys, type Action } from "./shortcuts";
+import { quarter, turnRect } from "./turn";
 
 export type FlagFilter = "all" | "picked" | "unflagged" | "rejected";
-export type SortBy = "name" | "time" | "rating" | "size";
-export type SheetName = "export" | "findraw" | "transfer" | "settings" | "help";
+/** Focal length bands (in mm) for EXIF sidebar filtering. */
+export type FocalBand = "wide" | "standard" | "midtele" | "tele";
+/** File type filter in the library sidebar. */
+export type TypeFilter = "all" | "raw" | "jpg" | "live" | "locked";
+/** Legacy sentinel kept for reading older saved sessions that stored `minStars = -1`. */
+export const UNRATED = -1;
+
+function normalizeStarFilter(stars: number[]): number[] {
+  return [...new Set(stars.filter((n) => Number.isInteger(n) && n >= 0 && n <= 5))].sort((a, b) => a - b);
+}
+
+function parseStarFilter(saved?: Pick<Session, "starFilter" | "minStars"> | null): number[] {
+  if (Array.isArray(saved?.starFilter)) return normalizeStarFilter(saved.starFilter);
+  if (saved?.minStars === UNRATED) return [0];
+  if (typeof saved?.minStars === "number" && saved.minStars >= 1 && saved.minStars <= 5) {
+    return Array.from({ length: 6 - saved.minStars }, (_, i) => saved.minStars! + i);
+  }
+  return [];
+}
+
+export function focalBandOf(mm: number | undefined): FocalBand | null {
+  if (!mm || !Number.isFinite(mm) || mm <= 0) return null;
+  if (mm < 35) return "wide";
+  if (mm < 70) return "standard";
+  if (mm < 135) return "midtele";
+  return "tele";
+}
+/** "custom": the order the photos were dragged into in the grid (`State.order`). */
+export type SortBy = "name" | "time" | "rating" | "size" | "custom";
+export type SheetName = "export" | "rename" | "findraw" | "transfer" | "settings" | "help" | "keys" | "update" | "changelog" | "delete" | "unlock" | "photos" | "looks";
+/** What the user keeps about a look of the library. `source` is where it came from when that was not a file:
+ * a photo's own Picture Control, or one of the camera's presets. `used`: when it was last put on a photo (ms). */
+export type LookMeta = { group?: string; note?: string; pinned?: boolean; starred?: boolean; used?: number; source?: "photo" | "preset" };
+/** Order of the looks in the library, the picker and the look wall; pinned looks come first whatever it is. */
+export type LookSort = "name" | "added" | "used" | "kind";
+export type SettingsTab = "general" | "inspector" | "keys" | "looks" | "about";
+
+/** Cards shown in the right-hand Photo Inspector, reorderable and toggleable in Settings. */
+export type InspectorCardId = "histogram" | "exposure" | "tags" | "camera" | "recipe" | "file" | "crop";
+
+/** Individual info rows/controls inside Inspector cards that can be toggled on/off. */
+export type InspectorFieldId =
+  | "rawClip"
+  | "camera"
+  | "lens"
+  | "shooting"
+  | "shutter"
+  | "focus"
+  | "cropMode"
+  | "stab"
+  | "dr"
+  | "wb"
+  | "hdr"
+  | "look"
+  | "af"
+  | "level"
+  | "temp"
+  | "taken"
+  | "gps"
+  | "dim"
+  | "size"
+  | "rawFormat"
+  | "serial"
+  | "firmware"
+  | "author"
+  | "location";
+
+export type InspectorLayout = {
+  order: InspectorCardId[];
+  hiddenCards: InspectorCardId[];
+  hiddenFields: InspectorFieldId[];
+};
+
+export const INSPECTOR_CARD_IDS: InspectorCardId[] = ["histogram", "exposure", "tags", "camera", "recipe", "file", "crop"];
+
+export const INSPECTOR_CARD_FIELDS: Partial<Record<InspectorCardId, InspectorFieldId[]>> = {
+  histogram: ["rawClip"],
+  camera: ["camera", "lens", "shooting", "shutter", "focus", "cropMode", "stab", "dr", "wb", "hdr", "look", "af", "level", "temp"],
+  file: ["taken", "gps", "dim", "size", "rawFormat", "serial", "firmware", "author", "location"],
+};
+
+const ALL_INSPECTOR_FIELDS = new Set<InspectorFieldId>(
+  Object.values(INSPECTOR_CARD_FIELDS).flat() as InspectorFieldId[],
+);
+
+export const DEFAULT_INSPECTOR_LAYOUT: InspectorLayout = {
+  order: [...INSPECTOR_CARD_IDS],
+  hiddenCards: [],
+  hiddenFields: [],
+};
+
+export function normalizeInspectorLayout(raw?: Partial<InspectorLayout> | null): InspectorLayout {
+  const validCards = new Set<InspectorCardId>(INSPECTOR_CARD_IDS);
+  const savedOrder = Array.isArray(raw?.order) ? raw.order.filter((id): id is InspectorCardId => validCards.has(id as InspectorCardId)) : [];
+  const order = [...new Set([...savedOrder, ...INSPECTOR_CARD_IDS])];
+  const hiddenCards = Array.isArray(raw?.hiddenCards)
+    ? [...new Set(raw.hiddenCards.filter((id): id is InspectorCardId => validCards.has(id as InspectorCardId)))]
+    : [];
+  const hiddenFields = Array.isArray(raw?.hiddenFields)
+    ? [...new Set(raw.hiddenFields.filter((id): id is InspectorFieldId => ALL_INSPECTOR_FIELDS.has(id as InspectorFieldId)))]
+    : [];
+  return { order, hiddenCards, hiddenFields };
+}
+
+/** What the delete sheet asks about: photos by id. `forGood`: they would not go into a trash. `why`: the
+ * trash did not take them, and this is what the system said. `busy` while they are being deleted. */
+/** `kept`: locked photos that were asked about too, and stay. */
+export type DeleteRequest = { ids: string[]; forGood: boolean; why?: string; busy?: boolean; kept?: number };
+
+/** Where the updater stands. `offer` is kept for as long as a newer release is known;
+ * "failed" without one means the check failed, with one the download or installation.
+ * "ready": downloaded, to be put in place on quitting or with a restart. `restart`: restart as
+ * soon as the download is done, as asked; otherwise a finished download is offered. */
+export type UpdateState = {
+  phase: "idle" | "checking" | "current" | "available" | "downloading" | "ready" | "installing" | "failed";
+  offer: UpdateOffer | null;
+  progress: UpdateProgress | null;
+  error: string | null;
+  restart?: boolean;
+};
+
+/** The scroll wheel in the viewer zooms, goes to the photo after or before, or moves a
+ * zoomed photo the way a trackpad scrolls (a sideways swipe then turns the page). */
+export type WheelMode = "zoom" | "turn" | "pan";
+export type ThemeMode = "auto" | "light" | "dark";
+export type GridAspect = "fit" | "square";
+/** "tree": the folders inside the opened one are browsed one at a time; "flat": their photos are shown together. */
+export type FolderView = "tree" | "flat";
+
+/** Applies explicit theme override on the root element (`auto` follows system color scheme). */
+export function applyTheme(theme: ThemeMode) {
+  if (typeof document === "undefined") return;
+  if (theme === "auto") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+}
+
+/** A Mac is used with a trackpad more often than with a wheel. */
+export function wheelModeOf(settings: Settings, platform: string | undefined): WheelMode {
+  return settings.wheel ?? (platform === "macos" ? "pan" : "zoom");
+}
 
 export type Settings = {
   lang: "auto" | "zh" | "en";
+  theme: ThemeMode;
+  gridAspect: GridAspect;
+  /** Keep the quick photo inspector open on the right of the library grid on desktop. */
+  libInspector: boolean;
   pair: boolean;
   /** For RAW+JPEG pairs, show the RAW's embedded preview instead of the JPEG. */
   preferRaw: boolean;
+  /** How the folders inside the opened one are shown (desktop; phones open albums one at a time). */
+  folderView: FolderView;
+  /** Show a burst or a pixel-shift series as one cell in the grid. */
+  stacks: boolean;
+  /** Write the still of a Live Photo as HEIC instead of JPEG. */
+  liveHeif: boolean;
+  /** Develop the frames of a Live Photo from their RAW files (slower) instead of using the pictures they show. */
+  liveRaw: boolean;
   autoDevelop: boolean;
   /** Move to the next photo after rating or flagging in the viewer. */
   autoAdvance: boolean;
+  /** Keep the library sidebar expanded on desktop. */
+  sidebar: boolean;
+  /** Width of the library sidebar in pixels on desktop. */
+  sidebarWidth: number;
+  /** Show the filmstrip ribbon in the viewer on desktop. */
+  filmstrip: boolean;
   /** Keep the info sidebar open in the viewer. */
   infoPinned: boolean;
   /** Mark blown highlights and crushed shadows on the photo in the viewer. */
   clipping: boolean;
-  wheelZoom: boolean | null;
+  /** Show HDR photos in HDR on a screen that can; off, they are shown as ordinary pictures. */
+  showHdr: boolean;
+  /** Show the camera's level over the photo in the viewer. */
+  level: boolean;
+  /** Show the camera's focus points over the photo in the viewer. */
+  focusPoints: boolean;
+  /** Crop ratios typed in lately, as "W:H", newest first. */
+  cropRatios: string[];
+  /** What the scroll wheel does in the viewer; unset, what suits the platform (`wheelModeOf`). */
+  wheel: WheelMode | null;
+  /** What a double click on the photo does in the viewer. */
+  doubleClick: "zoom" | "back";
+  /** Pictures smaller than the window are enlarged to fill it; off, they are shown at their own size. */
+  upscale: boolean;
+  /** How long the slideshow stays on each photo. */
+  slideshowSeconds: number;
   thumb: number;
+  /** Write each photo's file name under it in the grid. */
+  fileNames: boolean;
+  /** Width of a tile on the look wall. */
+  wallTile: number;
+  /** Groups, notes, pins and stars of the looks in the library, by look id. */
+  lookMeta: Record<string, LookMeta>;
+  /** The groups looks can be put in, in the order they were made. */
+  lookGroups: string[];
+  lookSort: LookSort;
   /** Order of the grid and of the viewer opened from it. */
   sortBy: SortBy;
   sortDesc: boolean;
@@ -28,101 +234,335 @@ export type Settings = {
   keysVersion: number;
   onboarded: boolean;
   recents: string[];
+  /** Keep flags, tags, looks, crops and turns in a `.sift.json` beside the photos too, so another computer
+   * opening the same folder finds them (`results.rs`). */
+  folderResults: boolean;
+  /** Sync picks/rejects to `xmp:Label` and tags to `dc:subject` (RAW always writes `.xmp` sidecar). */
+  xmpSync: boolean;
+  /** Look for a newer release at launch and every few hours, and download it in the background
+   * (builds that update themselves). */
+  checkUpdates: boolean;
+  /** The release the user chose not to be asked about again. */
+  skippedUpdate: string | null;
+  /** Names of the tags made lately, newest first, offered again in other folders. */
+  tagNames: string[];
+  /** The program photos are edited in (an `.app` or `.exe`); unset, it is asked for the first time. */
+  editor: string | null;
+  /** Hand the editor the RAW of a pair rather than its JPEG. */
+  editorRaw: boolean;
+  /** Custom card order & field visibility for the right-hand Photo Inspector. */
+  inspector: InspectorLayout;
 };
 
 const SETTINGS_KEY = "sift.settings";
 const MAX_RECENTS = 6;
-const KEYS_VERSION = 4;
+const KEYS_VERSION = 10;
+/** The colours a tag can have; a tag keeps its place in this list. */
+export const TAG_COLORS = ["#ff453a", "#ff9f0a", "#ffd60a", "#30d158", "#64d2ff", "#0a84ff", "#bf5af2", "#ff6eb4"];
+const MAX_TAG_NAME = 40;
+const MAX_TAG_NAMES = 12;
+const NO_TAGS: string[] = [];
+/** The folder is listed again this often to see whether photos came or went; a slow
+ * listing (a network share) is repeated less often, so it takes a twentieth of the time at most. */
+const WATCH_MS = 4000;
+/** A file written less than this long ago is looked at again, in case it was still being copied. */
+const UNSETTLED_MS = 15000;
 /** Progress is written this long after the last change. */
 const SAVE_DELAY_MS = 250;
+/** A folder opened is shown once what it is sorted and stacked by has been read, so the grid is laid out once;
+ * a folder that takes, or by the pace of its first photos will take, longer than this to read is shown before,
+ * and laid out again once at the end. */
+/** Show the grid quickly instead of staring at a spinner on large/NAS folders while briefs stream in. */
+const LAYOUT_PATIENCE_MS = 900;
+/** Files asked about in one call while a folder is read, between which the count on screen moves on. */
+const BRIEF_BATCH = 120;
+/** Wait briefly after opening a cached folder before background XMP re-checks so visible thumbnails go first. */
+const BG_XMP_REFRESH_DELAY_MS = 2500;
+/** The update check waits this long after launch, so reopening the last folder goes first. */
+const UPDATE_CHECK_DELAY_MS = 3000;
+/** While the app stays open, updates are looked for again this often. */
+const UPDATE_CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
+const NO_UPDATE: UpdateState = { phase: "idle", offer: null, progress: null, error: null };
 
 const defaults: Settings = {
   lang: "auto",
+  theme: "auto",
+  gridAspect: "fit",
+  libInspector: false,
   pair: true,
   preferRaw: false,
+  folderView: "tree",
+  stacks: true,
+  liveHeif: false,
+  liveRaw: false,
   autoDevelop: true,
   autoAdvance: false,
+  sidebar: true,
+  sidebarWidth: 232,
+  filmstrip: true,
   infoPinned: true,
   clipping: false,
-  wheelZoom: null,
+  showHdr: true,
+  level: false,
+  focusPoints: true,
+  cropRatios: [],
+  wheel: null,
+  doubleClick: "zoom",
+  upscale: false,
+  slideshowSeconds: 3,
   thumb: 184,
+  fileNames: false,
+  wallTile: 230,
+  lookMeta: {},
+  lookGroups: [],
+  lookSort: "name",
   sortBy: "name",
   sortDesc: false,
   keys: { ...DEFAULT_KEYS },
   keysVersion: KEYS_VERSION,
   onboarded: false,
   recents: [],
+  folderResults: true,
+  xmpSync: true,
+  checkUpdates: true,
+  skippedUpdate: null,
+  tagNames: [],
+  editor: null,
+  editorRaw: true,
+  inspector: DEFAULT_INSPECTOR_LAYOUT,
 };
 
 function loadSettings(): Settings {
   try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
     let keys = { ...DEFAULT_KEYS };
-    // Version 4 only added actions; bindings saved under version 3 carry over.
-    if (saved.keysVersion === KEYS_VERSION || saved.keysVersion === 3) keys = resolveKeys(saved.keys || {});
-    else if (saved.keysVersion === 2) {
-      // Version 2 put "original" on the letter O, which reads like the 0 of
-      // "clear rating". Move it unless the user had already changed it; every
-      // other customised binding is kept.
-      const { original, ...rest } = saved.keys || {};
-      keys = resolveKeys(original === "O" ? rest : { ...rest, original });
+    if (saved.keysVersion === KEYS_VERSION) keys = resolveKeys(saved.keys || {});
+    else if (saved.keysVersion >= 2 && saved.keysVersion < KEYS_VERSION) {
+      // Versions 4 to 9 only added actions. Version 10 laid the defaults out for the left hand:
+      // a binding still at its old default takes the new one, every one the user chose stays.
+      // Version 2 had "original" on the letter O, which reads like the 0 of "clear rating".
+      const old = saved.keysVersion === 2 ? { ...OLD_DEFAULT_KEYS, original: "O" } : OLD_DEFAULT_KEYS;
+      const kept = Object.entries(saved.keys || {}).filter(([a, k]) => old[a as Action] !== k);
+      keys = resolveKeys(Object.fromEntries(kept));
     }
-    return { ...defaults, ...saved, keys, keysVersion: KEYS_VERSION };
+    // Up to 0.4.2 the wheel either zoomed or did not. Up to 0.13.1 the photos of subfolders were listed
+    // with the folder's own or not at all (`subfolders`); every folder now opens as a tree.
+    const { wheelZoom, subfolders: _subfolders, ...rest } = saved;
+    const wheel = typeof wheelZoom === "boolean" ? (wheelZoom ? "zoom" : "pan") : null;
+    const sidebarWidth = typeof rest.sidebarWidth === "number" ? Math.max(180, Math.min(360, Math.round(rest.sidebarWidth))) : defaults.sidebarWidth;
+    const inspector = normalizeInspectorLayout(rest.inspector);
+    const loaded: Settings = { ...defaults, wheel, ...rest, sidebarWidth, inspector, keys, keysVersion: KEYS_VERSION };
+    applyTheme(loaded.theme);
+    return loaded;
   } catch {
+    applyTheme(defaults.theme);
     return defaults;
   }
 }
 
 type Toast = { id: number; text: string };
+export type HudTone = "neutral" | "pick" | "reject" | "gold" | "tint";
+export type HudEvent = { id: number; icon?: string; label: string; tone?: HudTone; stars?: number };
 
 type State = {
   info: AppInfo | null;
   settings: Settings;
   folder: string | null;
+  /** The photos of the folders inside `folder` are listed too (everywhere but on phones). */
+  deep: boolean;
+  /** The folder is browsed as a tree: `subfolder` is then never `null` but the folder shown. */
+  tree: boolean;
+  /** Only the photos of this folder inside `folder` are shown ("" is `folder` itself); `null` shows all. */
+  subfolder: string | null;
   items: Item[];
+  /** O(1) lookup index kept in lockstep with `items`. */
+  itemById: Map<string, Item>;
   loading: boolean;
+  /** While a folder is opened: how many of its photos have been read. */
+  reading: { done: number; total: number } | null;
   ratings: Record<string, number>;
   /** Capture time of each photo ("YYYY-MM-DD HH:MM:SS"), where the file records one. */
   dates: Record<string, string>;
-  /** File name -> 1 picked, -1 rejected. Every file of a shot carries the flag. */
+  /** The HDR photos, and what kind of HDR each is. */
+  hdr: Record<string, Hdr>;
+  /** Camera body name per photo id, for EXIF sidebar filtering (disambiguated by serial when multiple identical bodies exist). */
+  cameras: Record<string, string>;
+  /** Undisambiguated camera body name per photo id. */
+  rawCameras: Record<string, string>;
+  /** Body serial number per photo id, used to distinguish multiple identical bodies in one shoot. */
+  serials: Record<string, string>;
+  /** Lens model name per photo id, for EXIF sidebar filtering. */
+  lenses: Record<string, string>;
+  /** Focal length (mm) per photo id, for EXIF sidebar filtering. */
+  focals: Record<string, number>;
+  /** File name (below a subfolder: its path from the opened folder) -> 1 picked, -1 rejected. Every file of a shot carries the flag. */
   flags: Record<string, number>;
   metas: Record<string, Meta>;
+  /** On-demand RAW linear sensor clipping diagnostics per photo id. */
+  rawClip: Record<string, RawClipStats | "loading" | "error">;
   /** File name -> look chosen for that photo; saved with the folder's progress. */
   looks: Record<string, string>;
+  /** File name -> saved RAW exposure compensation in EV (-5..+5); saved with the folder's progress and used on export. */
+  exposures: Record<string, number>;
+  /** File name -> saved tone curve (`x,y,x,y,…`, see `curve.ts`); saved with the folder's progress and used on export. */
+  curves: Record<string, string>;
   /** File name -> confirmed crop; saved with the folder's progress and used on export. */
   crops: Record<string, CropBox>;
+  /** File name -> quarter turns clockwise the photo was given (absent: as the camera says); saved with the
+   * folder's progress and used on export. */
+  turns: Record<string, number>;
   /** Looks imported into the app. */
   library: LookInfo[];
+  /** The tags of this folder, in the order they were made; saved with its progress. */
+  tags: Tag[];
+  /** File name -> ids of the tags the photo carries. Every file of a shot carries them. */
+  tagged: Record<string, string[]>;
+  /** The order the photos were arranged in by hand, by the name of one of their files ([shotKey]); saved with
+   * the folder's progress. Photos not in it come after the rest, by name. */
+  order: string[];
+  /** Only photos with one of these tags are shown; empty shows all. */
+  tagFilter: string[];
   filter: FlagFilter;
-  minStars: number;
+  /** Exact star ratings to show (0 = unrated, 1..5); empty shows every rating. */
+  starFilter: number[];
+  /** Only HDR photos are shown. */
+  hdrOnly: boolean;
+  /** EXIF quick filters in the library sidebar. */
+  cameraFilter: string | null;
+  lensFilter: string | null;
+  focalFilter: FocalBand | null;
+  typeFilter: TypeFilter;
+  /** Instant filename/subfolder search filter in the library grid. */
+  query: string;
+  /** Bursts and pixel-shift series of the folder, known once every file has been read. */
+  stacks: Stack[];
+  /** Photo id -> its stack and its place in it. */
+  stackOf: Record<string, [number, number]>;
+  /** Stacks opened in the grid, by the id of their first photo. */
+  expanded: string[];
+  /** Grid cells that are selected: a collapsed stack counts as one, by its first frame. */
   selection: string[];
   cursor: string | null;
-  /** Ids shown in the viewer, frozen when it opens so marking never reshuffles them. */
-  viewer: { ids: string[]; index: number } | null;
+  /** Ids shown in the viewer, frozen when it opens so marking never reshuffles them.
+   * `compare` holds the photos it opened comparing, if it did. */
+  viewer: { ids: string[]; index: number; compare?: string[] } | null;
   sheet: SheetName | null;
+  settingsTab: SettingsTab;
+  /** The photos the delete sheet is asking about. */
+  doomed: DeleteRequest | null;
+  /** The locked photos the unlock sheet is asking about. */
+  unlocking: { ids: string[]; busy?: boolean } | null;
   toast: Toast | null;
+  hud: HudEvent | null;
+  paletteOpen: boolean;
+  update: UpdateState;
+  /** The last photos renamed in this folder, and the files that moved for them, for taking it back. */
+  renamed: { count: number; moves: [string, string][] } | null;
 
   init: () => Promise<void>;
   setSettings: (patch: Partial<Settings>) => void;
-  openFolder: (path: string) => Promise<void>;
+  /** Opens a folder; with `file` (a path in it) straight into the viewer on that photo. */
+  openFolder: (path: string, file?: string) => Promise<void>;
+  /** Opens what the system or the user handed over: a folder, or a photo in the viewer among the rest of its folder. */
+  openPath: (path: string) => Promise<void>;
   closeFolder: () => void;
   reload: () => Promise<void>;
+  /** Lists the folder again: photos that appeared are added, ones that are gone leave the grid and the
+   * viewer, and everything else on screen stays as it is. `manual` says what was found even when nothing changed. */
+  refresh: (manual?: boolean) => Promise<void>;
+  setSubfolder: (subfolder: string | null) => void;
+  /** Switches between the folder tree and every photo of the subfolders together. */
+  setFolderView: (view: FolderView) => void;
   setFilter: (filter: FlagFilter) => void;
-  setMinStars: (n: number) => void;
+  setStarFilter: (stars: number[]) => void;
+  toggleStarFilter: (star: number) => void;
+  setHdrOnly: (on: boolean) => void;
+  setCameraFilter: (camera: string | null) => void;
+  setLensFilter: (lens: string | null) => void;
+  setFocalFilter: (focal: FocalBand | null) => void;
+  setTypeFilter: (type: TypeFilter) => void;
+  setQuery: (query: string) => void;
+  /** Resets every active grid filter at once. */
+  clearFilters: () => void;
+  /** Removes one folder from the recent list. */
+  removeRecent: (path: string) => void;
+  /** Clears the entire recent folder list. */
+  clearRecents: () => void;
+  /** Sorts the grid. The first time a folder is put in an order of its own, it starts from the order shown. */
+  setSort: (by: SortBy) => void;
+  /** Moves grid cells (with every frame of a folded stack) in the order of their own to before the cell at
+   * `to` of the grid as it is shown; `to` past the last cell moves them to the end. */
+  moveCells: (cells: string[], to: number) => void;
+  /** Forgets the order of their own the photos were given. */
+  clearOrder: () => void;
+  /** Renames photos where they are, by id in the order they are numbered in; says whether it was done. */
+  renamePhotos: (ids: string[], rule: Rename) => Promise<boolean>;
+  /** Gives the photos renamed last their names back. */
+  undoRename: () => Promise<void>;
   select: (ids: string[], cursor?: string | null) => void;
-  openViewer: (id: string) => void;
+  /** Opens a stack in the grid, or folds it up again. */
+  toggleStack: (key: string) => void;
+  /** Opens the viewer on a photo, or comparing several (in grid order). */
+  openViewer: (id: string, compare?: string[]) => void;
   closeViewer: () => void;
   setViewerIndex: (index: number) => void;
   rate: (ids: string[], rating: number) => Promise<void>;
   flag: (ids: string[], value: number) => void;
+  /** Deletes photos, by id. One goes into the system's trash at once; several are asked about first (`ask`
+   * says so either way), and so is everything where there is no trash to take it back out of. */
+  deletePhotos: (ids: string[], ask?: boolean) => void;
+  /** Deletes what the delete sheet asked about. */
+  confirmDelete: () => Promise<void>;
+  cancelDelete: () => void;
+  /** Asks about unlocking the locked ones of these photos, by id. */
+  unlockPhotos: (ids: string[]) => void;
+  /** Unlocks what the unlock sheet asked about. */
+  confirmUnlock: () => Promise<void>;
+  cancelUnlock: () => void;
+  /** Makes a tag, or finds the one of that name; resolves to its id, `null` for a name with nothing in it. */
+  addTag: (name: string) => string | null;
+  /** False when the name is empty or another tag has it. */
+  renameTag: (id: string, name: string) => boolean;
+  /** Gives a tag the next colour. */
+  recolorTag: (id: string) => void;
+  /** Deletes a tag and takes it off every photo. */
+  removeTag: (id: string) => void;
+  /** Puts a tag on photos or takes it off; left open, it goes on unless all of them have it. Says which it did. */
+  tag: (ids: string[], tagId: string, on?: boolean) => boolean;
+  setTagFilter: (tagFilter: string[]) => void;
   /** Assigns a look to photos; `null` goes back to the photo as shot. */
   setLook: (ids: string[], look: string | null) => void;
+  /** Saves RAW exposure compensation in EV (-5..+5) for photos; `0` resets to as shot. */
+  setExposure: (ids: string[], ev: number) => void;
+  /** Saves a tone curve for photos; `null` (or the straight line) takes it off. */
+  setCurve: (ids: string[], curve: string | null) => void;
   setLibrary: (library: LookInfo[]) => void;
   /** Confirms a crop for photos; `null` restores the full frame. */
   setCrop: (ids: string[], crop: CropBox | null) => void;
+  /** Turns photos by quarter turns (clockwise for positive `by`); their crops turn with them. */
+  turn: (ids: string[], by: number) => void;
   loadMeta: (id: string) => Promise<Meta | null>;
+  checkRawClip: (id: string) => Promise<void>;
   setSheet: (sheet: SheetName | null) => void;
+  openSettings: (tab?: SettingsTab) => void;
+  setPaletteOpen: (open: boolean) => void;
   notify: (text: string) => void;
+  flashHud: (event: Omit<HudEvent, "id">) => void;
+  /** Saves photos to the system photo library (iOS), Live Photos as Live Photos. */
+  saveToPhotos: (items: Item[]) => Promise<void>;
+  /** Looks for a newer release, and with automatic updates on downloads it in the background. A check
+   * made by itself asks nothing about a skipped release and keeps quiet when it fails; one the user
+   * asked for (`manual`) always shows what it found. */
+  checkUpdate: (manual?: boolean) => Promise<void>;
+  /** Downloads the release on offer; once done it is offered with a restart, or put in place on quitting. */
+  downloadUpdate: () => Promise<void>;
+  /** Puts the release on offer in place, downloading it first if need be; the app restarts. */
+  installUpdate: () => Promise<void>;
+  /** The update sheet was put aside: a download goes on without restarting at the end. */
+  updateLater: () => void;
+  cancelUpdate: () => void;
+  /** Stops asking about the release on offer, and drops it if it was downloaded. */
+  skipUpdate: () => void;
 };
 
 export function folderName(path: string): string {
@@ -132,17 +572,44 @@ export function folderName(path: string): string {
 /** The confirmed crop of a shot, if any. */
 export function cropOf(crops: Record<string, CropBox>, item: Item): CropBox | null {
   for (const p of item.paths) {
-    const c = crops[fileName(p)];
+    const c = crops[shotKey(item.dir, p)];
     if (c) return c;
   }
   return null;
 }
 
+/** How many quarter turns clockwise a shot was given, 0 to 3. */
+export function turnOf(turns: Record<string, number>, item: Item): number {
+  for (const p of item.paths) {
+    const q = turns[shotKey(item.dir, p)];
+    if (q) return quarter(q);
+  }
+  return 0;
+}
+
 /** The look chosen for a shot, if any. */
 export function lookOf(looks: Record<string, string>, item: Item): string | null {
   for (const p of item.paths) {
-    const l = looks[fileName(p)];
+    const l = looks[shotKey(item.dir, p)];
     if (l) return l;
+  }
+  return null;
+}
+
+/** The saved exposure compensation (EV) for a shot, or 0 if untouched. */
+export function exposureOf(exposures: Record<string, number>, item: Item): number {
+  for (const p of item.paths) {
+    const ev = exposures[shotKey(item.dir, p)];
+    if (typeof ev === "number" && Number.isFinite(ev) && Math.abs(ev) >= 0.05) return Math.round(ev * 10) / 10;
+  }
+  return 0;
+}
+
+/** The saved tone curve of a shot (`x,y,x,y,…`), or null. */
+export function curveOf(curves: Record<string, string>, item: Item): string | null {
+  for (const p of item.paths) {
+    const c = curves[shotKey(item.dir, p)];
+    if (c) return c;
   }
   return null;
 }
@@ -150,11 +617,24 @@ export function lookOf(looks: Record<string, string>, item: Item): string | null
 /** The flag of a shot: any of its files may carry it. */
 export function flagOf(flags: Record<string, number>, item: Item): number {
   for (const p of item.paths) {
-    const f = flags[fileName(p)];
+    const f = flags[shotKey(item.dir, p)];
     if (f) return f;
   }
   return 0;
 }
+
+/** The tags a shot carries, by id: any of its files may hold them. */
+export function tagsOf(tagged: Record<string, string[]>, item: Item): string[] {
+  for (const p of item.paths) {
+    const ids = tagged[shotKey(item.dir, p)];
+    if (ids?.length) return ids;
+  }
+  return NO_TAGS;
+}
+
+const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+/** A tag's name as it is kept: one line, no spaces around it, short enough for a file name. */
+const tagName = (name: string) => name.replace(/\s+/g, " ").trim().slice(0, MAX_TAG_NAME).trim();
 
 const two = (n: number) => String(n).padStart(2, "0");
 
@@ -166,45 +646,340 @@ export function takenAt(dates: Record<string, string>, item: Item): string {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
 }
 
-/** The photos that pass the filters, in the chosen order. Scans arrive sorted by name. */
-export function visibleItems(s: Pick<State, "items" | "filter" | "minStars" | "flags" | "ratings" | "dates"> & { settings: Pick<Settings, "sortBy" | "sortDesc"> }): Item[] {
+/** One cell of the grid: a photo, or a folded stack of them. */
+export type Entry = {
+  /** What selection and the cursor go by: the first frame shown. */
+  id: string;
+  /** The frame that stands for the stack. */
+  item: Item;
+  /** Every frame the cell covers, in shooting order. */
+  members: Item[];
+  /** Set when the photo belongs to a stack with more than one frame on show.
+   * `index` is its place among them (from 1) once the stack is opened. */
+  stack: { key: string; kind: StackKind; index: number; total: number; open: boolean } | null;
+};
+
+type Shown = Pick<State, "items" | "filter" | "starFilter" | "hdr" | "hdrOnly" | "flags" | "ratings" | "dates" | "stacks" | "stackOf" | "expanded" | "tagged" | "tagFilter" | "order"> & {
+  subfolder?: string | null;
+  query?: string;
+  cameras?: Record<string, string>;
+  lenses?: Record<string, string>;
+  focals?: Record<string, number>;
+  cameraFilter?: string | null;
+  lensFilter?: string | null;
+  focalFilter?: FocalBand | null;
+  typeFilter?: TypeFilter;
+  settings: Pick<Settings, "sortBy" | "sortDesc" | "stacks">;
+};
+
+/** The frame a folded stack shows: a pick, else the best rated, else the first that is not rejected. */
+function coverOf(members: Item[], s: Pick<State, "flags" | "ratings">): Item {
+  const picked = members.find((m) => flagOf(s.flags, m) === 1);
+  if (picked) return picked;
+  let best: Item | null = null;
+  for (const m of members) if ((s.ratings[m.id] || 0) > (best ? s.ratings[best.id] || 0 : 0)) best = m;
+  return best ?? members.find((m) => flagOf(s.flags, m) !== -1) ?? members[0];
+}
+
+/** Distinguishes multiple identical camera models in the same folder using the last 4 chars of body serial. */
+function disambiguateCameras(rawCameras: Record<string, string>, serials: Record<string, string>): Record<string, string> {
+  const byModel = new Map<string, Set<string>>();
+  for (const [id, cam] of Object.entries(rawCameras)) {
+    const sn = serials[id];
+    if (!sn) continue;
+    let set = byModel.get(cam);
+    if (!set) {
+      set = new Set();
+      byModel.set(cam, set);
+    }
+    set.add(sn);
+  }
+  const multi = new Set<string>();
+  for (const [cam, set] of byModel) {
+    if (set.size >= 2) multi.add(cam);
+  }
+  if (!multi.size) return rawCameras;
+  const out: Record<string, string> = {};
+  for (const [id, cam] of Object.entries(rawCameras)) {
+    const sn = serials[id];
+    out[id] = multi.has(cam) && sn ? `${cam} · #${sn.slice(-4)}` : cam;
+  }
+  return out;
+}
+
+/** The cells of the grid: the photos that pass the filters, stacks folded, in the chosen order. */
+export function visibleEntries(s: Shown): Entry[] {
+  const q = s.query?.trim().toLowerCase() ?? "";
   const shown = s.items.filter((it) => {
+    if (s.subfolder != null && it.dir !== s.subfolder) return false;
+    if (q && !it.name.toLowerCase().includes(q) && !it.dir.toLowerCase().includes(q)) return false;
     const flag = flagOf(s.flags, it);
     if (s.filter === "picked" && flag !== 1) return false;
     if (s.filter === "rejected" && flag !== -1) return false;
     if (s.filter === "unflagged" && flag !== 0) return false;
-    return (s.ratings[it.id] || 0) >= s.minStars;
+    if (s.tagFilter.length && !tagsOf(s.tagged, it).some((id) => s.tagFilter.includes(id))) return false;
+    if (s.hdrOnly && !s.hdr[it.id]) return false;
+    if (s.typeFilter === "raw" && !it.raw) return false;
+    if (s.typeFilter === "jpg" && it.raw) return false;
+    if (s.typeFilter === "live" && !it.live) return false;
+    if (s.typeFilter === "locked" && !it.locked) return false;
+    if (s.cameraFilter && s.cameras?.[it.id] !== s.cameraFilter) return false;
+    if (s.lensFilter && s.lenses?.[it.id] !== s.lensFilter) return false;
+    if (s.focalFilter && focalBandOf(s.focals?.[it.id]) !== s.focalFilter) return false;
+    const stars = s.ratings[it.id] || 0;
+    return s.starFilter.length === 0 || s.starFilter.includes(stars);
   });
+  const single = (it: Item): Entry => ({ id: it.id, item: it, members: [it], stack: null });
+  let entries: Entry[];
+  if (!s.settings.stacks || !s.stacks.length) entries = shown.map(single);
+  else {
+    // A stack is as large as the number of its frames that pass the filters.
+    const frames = new Map<number, Item[]>();
+    for (const it of shown) {
+      const at = s.stackOf[it.id];
+      if (!at) continue;
+      const list = frames.get(at[0]);
+      if (list) list.push(it);
+      else frames.set(at[0], [it]);
+    }
+    const open = new Set(s.expanded);
+    const placed = new Set<number>();
+    entries = [];
+    for (const it of shown) {
+      const at = s.stackOf[it.id];
+      const members = at && frames.get(at[0]);
+      if (!at || !members || members.length < 2) {
+        entries.push(single(it));
+        continue;
+      }
+      // The whole stack goes where the first of its frames is.
+      if (placed.has(at[0])) continue;
+      placed.add(at[0]);
+      members.sort((x, y) => s.stackOf[x.id][1] - s.stackOf[y.id][1]);
+      const { kind, ids } = s.stacks[at[0]];
+      const stack = { key: ids[0], kind, total: members.length };
+      if (open.has(stack.key)) members.forEach((m, i) => entries.push({ ...single(m), stack: { ...stack, index: i + 1, open: true } }));
+      else entries.push({ id: members[0].id, item: coverOf(members, s), members, stack: { ...stack, index: 0, open: false } });
+    }
+  }
   const { sortBy, sortDesc } = s.settings;
-  if (sortBy === "name") return sortDesc ? shown.reverse() : shown;
+  if (sortBy === "name") return sortDesc ? entries.reverse() : entries;
+  if (sortBy === "custom") {
+    // A stack goes where the first of its frames was put; dragging is always into the order shown, so it has no reverse.
+    const rank = rankOf(s.order);
+    return entries
+      .map((e) => ({ e, k: Math.min(...e.members.map(rank)) }))
+      .sort((a, b) => (a.k < b.k ? -1 : a.k > b.k ? 1 : 0))
+      .map((x) => x.e);
+  }
   const key: (it: Item) => string | number =
     sortBy === "time" ? (it) => takenAt(s.dates, it) : sortBy === "rating" ? (it) => s.ratings[it.id] || 0 : (it) => it.size;
   const sign = sortDesc ? -1 : 1;
   // Array.sort is stable, so equal photos stay in name order either way.
-  return shown
-    .map((it) => ({ it, k: key(it) }))
+  return entries
+    .map((e) => ({ e, k: key(e.item) }))
     .sort((a, b) => (a.k < b.k ? -sign : a.k > b.k ? sign : 0))
-    .map((x) => x.it);
+    .map((x) => x.e);
+}
+
+/** A photo's place in an order of its own, by any of its files; one that is not in it comes last. */
+function rankOf(order: string[]): (it: Item) => number {
+  const at = new Map(order.map((key, i) => [key, i]));
+  return (it) => it.paths.reduce((best, p) => Math.min(best, at.get(shotKey(it.dir, p)) ?? Infinity), Infinity);
+}
+
+/** Every photo of the folder in the order shown, whatever the filters hide and with stacks open. */
+function allInOrder(s: State): Item[] {
+  return visibleItems({ ...s, filter: "all", starFilter: [], hdrOnly: false, tagFilter: [], subfolder: null, query: "", cameraFilter: null, lensFilter: null, focalFilter: null, typeFilter: "all", settings: { ...s.settings, stacks: false } });
+}
+
+/** Every photo that passes the filters, in grid order; the frames of a stack stay together. Scans arrive sorted by name. */
+export function visibleItems(s: Shown): Item[] {
+  return visibleEntries(s).flatMap((e) => e.members);
+}
+
+/** The photos behind grid cells: a folded stack stands for all its frames. */
+export function framesOf(entries: Entry[], ids: string[]): Item[] {
+  const by = new Map(entries.map((e) => [e.id, e]));
+  return ids.flatMap((id) => by.get(id)?.members ?? []);
+}
+
+/** `now` with `patch` put in (`null` takes a key out), where a key is still as it was in `was`. */
+function patched<T>(now: Record<string, T>, patch: Record<string, T | null> | undefined, was: Record<string, T> = now): Record<string, T> {
+  if (!patch) return now;
+  const next = { ...now };
+  for (const [key, value] of Object.entries(patch)) {
+    if (JSON.stringify(now[key] ?? null) !== JSON.stringify(was[key] ?? null)) continue;
+    if (value == null) delete next[key];
+    else next[key] = value;
+  }
+  return next;
+}
+
+/** `tags` with those added or recoloured elsewhere. */
+function withTags(tags: Tag[], changed: Tag[] | undefined): Tag[] {
+  let out = tags;
+  for (const tag of changed ?? []) out = out.some((t) => t.id === tag.id) ? out.map((t) => (t.id === tag.id ? tag : t)) : [...out, tag];
+  return out;
 }
 
 let toastSeq = 0;
+let hudSeq = 0;
+let hudTimer: ReturnType<typeof setTimeout> | undefined;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
+/** An update was found while another sheet was open; it is offered when that one closes. */
+let offerWaiting = false;
+
+type Get = () => State;
+
+/** Shows the update sheet, without taking the place of a sheet in use other than Settings. */
+function offerUpdate(get: Get) {
+  const { sheet } = get();
+  if (!sheet || sheet === "settings") get().setSheet("update");
+  else offerWaiting = sheet !== "update";
+}
+
 const pendingMeta = new Map<string, Promise<Meta | null>>();
+/** The first reading of the folder that is open, while it runs. */
+let reading: Promise<void> | null = null;
+/** What the listing of the open folder looked like when its photos were last read. `unsettled`: a file
+ * was written moments before, so it may still be growing (a copy in progress) and is looked at again. */
+let seen: { folder: string; deep: boolean; stamp: string; unsettled: boolean } | null = null;
+let nextWatch = 0;
+let watching = false;
+/** Refreshes run one after the other: the second finds what the first has already picked up. */
+let refreshing: Promise<void> = Promise.resolve();
+/** XMP metadata writes (ratings, pick/reject labels, tag subjects) are serialized in one queue
+ * so concurrent actions on the same photo never race on the file or its `.xmp` sidecar. */
+let metadataWrites: Promise<unknown> = Promise.resolve();
+/** Photos whose flag or tags were explicitly edited in the current session, so background brief
+ * refreshes do not re-import stale values from disk before XMP writes finish. */
+const flagTouched = new Set<string>();
+const tagTouched = new Set<string>();
+const indexOf = (items: Item[]): Map<string, Item> => new Map(items.map((it) => [it.id, it]));
+/** A file changed this recently may not be whole yet. A share's clock can run ahead, hence both ways. */
+const unsettled = (items: Item[]) => items.some((it) => Math.abs(Date.now() - it.mtime) < UNSETTLED_MS);
 
 export const useStore = create<State>((set, get) => {
-  /** The photo being looked at, as a file name that survives re-scans. */
+  /** The photo being looked at, by the name its flags are kept under, which survives re-scans. */
   const position = (): string | null => {
-    const { viewer, cursor, items } = get();
+    const { viewer, cursor, itemById } = get();
     const id = viewer ? viewer.ids[viewer.index] : cursor;
-    return items.find((it) => it.id === id)?.name ?? null;
+    const item = id ? itemById.get(id) : undefined;
+    return item ? shotKey(item.dir, item.id) : null;
+  };
+
+  /** Writes pick/reject to `xmp:Label` on the serialized metadata queue when XMP sync is enabled. */
+  const syncFlagXmp = (ids: string[], value: number) => {
+    if (!get().settings.xmpSync) return;
+    const { itemById } = get();
+    const pathsList = ids.map((id) => itemById.get(id)?.paths).filter((p): p is string[] => !!p?.length);
+    if (!pathsList.length) return;
+    metadataWrites = metadataWrites
+      .then(async () => {
+        for (const paths of pathsList) await api.syncXmpFlag(paths, value).catch(() => {});
+      })
+      .catch(() => {});
+  };
+
+  /** Writes current tag names to `dc:subject` on the serialized metadata queue when XMP sync is enabled. */
+  const syncTagsXmp = (ids: string[]) => {
+    if (!get().settings.xmpSync || !ids.length) return;
+    metadataWrites = metadataWrites
+      .then(async () => {
+        const { itemById, tags, tagged } = get();
+        const byTagId = new Map(tags.map((t) => [t.id, t.name]));
+        for (const id of ids) {
+          const item = itemById.get(id);
+          if (!item) continue;
+          const names = tagsOf(tagged, item)
+            .map((tid) => byTagId.get(tid))
+            .filter((n): n is string => !!n);
+          await api.syncXmpTags(item.paths, names).catch(() => {});
+        }
+      })
+      .catch(() => {});
+  };
+
+  /** The folders the photos are in, when results are kept beside them; on phones the library is the app's own. */
+  const resultDirs = (items: Item[]): string[] | null =>
+    get().settings.folderResults && !get().info?.mobile ? [...new Set(items.map((it) => it.dir ?? ""))] : null;
+
+  /** Takes in what the results files beside the photos had, for what was not changed here since `sent` was saved. */
+  const takeResults = (folder: string, sent: Partial<Session>, changes: SessionChanges) => {
+    const s = get();
+    if (s.folder !== folder) return;
+    set({
+      flags: patched(s.flags, changes.flags, sent.flags),
+      looks: patched(s.looks, changes.looks, sent.looks),
+      exposures: patched(s.exposures, changes.exposures, sent.exposures),
+      curves: patched(s.curves, changes.curves, sent.curves),
+      crops: patched(s.crops, changes.crops, sent.crops),
+      turns: patched(s.turns, changes.turns, sent.turns),
+      tagged: patched(s.tagged, changes.tagged, sent.tagged),
+      tags: withTags(s.tags, changes.tags),
+      // The order comes whole: take it only while ours has not changed since it was sent.
+      ...(changes.order && s.order.join("\u0001") === (sent.order ?? []).join("\u0001") ? { order: changes.order } : {}),
+    });
+  };
+
+  /** Lists `folder` the way the settings say, with the folders inside it. */
+  const scanFolder = async (folder: string): Promise<{ items: Item[]; deep: boolean }> => {
+    const { pair, preferRaw } = get().settings;
+    // On phones the folders inside the library are the albums, each opened on its own.
+    const deep = !get().info?.mobile;
+    const items = await api.scanFolder(folder, pair, preferRaw, deep);
+    // Record the folder's baseline stamp asynchronously so opening a NAS folder never waits
+    // for a second full directory listing before showing the grid.
+    seen = { folder, deep, stamp: "", unsettled: unsettled(items) };
+    void api.folderChanges(folder, deep).then(
+      (c) => {
+        if (seen && seen.folder === folder && seen.deep === deep) seen.stamp = c.stamp;
+      },
+      () => {},
+    );
+    return { items, deep };
+  };
+
+  /** Whether a folder listed with `deep` is browsed as a tree. */
+  const treeFor = (deep: boolean) => deep && get().settings.folderView === "tree";
+  /** The folder to show of `items` when `wanted` was: in a tree the nearest one still there, else
+   * `wanted` while some photo is in it. */
+  const folderFor = (items: Item[], wanted: string | null | undefined, tree: boolean): string | null =>
+    tree ? nearestFolder(items, wanted ?? "") : wanted != null && items.some((it) => it.dir === wanted) ? wanted : null;
+
+  /** Looks whether photos came or went, and picks the changes up. */
+  const watch = async () => {
+    const { folder, deep, loading } = get();
+    if (!folder || loading || watching || document.hidden || Date.now() < nextWatch) return;
+    watching = true;
+    try {
+      const began = Date.now();
+      const { stamp, results } = await api.folderChanges(folder, deep);
+      nextWatch = Date.now() + Math.max(WATCH_MS, (Date.now() - began) * 20);
+      if (results) saveNow();
+      const known = seen && seen.folder === folder && seen.deep === deep ? seen.stamp : null;
+      if (known === "") {
+        if (seen && seen.folder === folder && seen.deep === deep) seen.stamp = stamp;
+      } else if (get().folder === folder && (stamp !== known || seen?.unsettled)) {
+        await get().refresh();
+      }
+    } catch {
+      nextWatch = Date.now() + WATCH_MS;
+    } finally {
+      watching = false;
+    }
   };
 
   const saveNow = () => {
     clearTimeout(saveTimer);
-    const { folder, flags, looks, crops, viewer, filter, minStars, loading } = get();
+    const { folder, flags, looks, exposures, curves, crops, turns, viewer, filter, starFilter, hdrOnly, loading, subfolder, tags, tagged, tagFilter, order } = get();
     if (!folder || loading) return;
-    const session: Session = { flags, looks, crops, cursor: position(), viewer: !!viewer, filter, minStars };
-    api.saveSession(folder, session).catch(() => {});
+    const session: Session = { flags, looks, exposures, curves, crops, turns, cursor: position(), viewer: !!viewer, filter, starFilter, hdrOnly, subfolder, tags, tagged, tagFilter, order };
+    api
+      .saveSession(folder, session, resultDirs(get().items))
+      .then((changes) => changes && takeResults(folder, session, changes))
+      .catch(() => {});
   };
 
   /** Saves progress shortly after a change; a crash loses at most this window. */
@@ -213,58 +988,530 @@ export const useStore = create<State>((set, get) => {
     saveTimer = setTimeout(saveNow, SAVE_DELAY_MS);
   };
 
-  const readRatings = async (path: string, items: Item[]) => {
-    // Ratings and capture times live in the files; read them in the background in batches.
-    const BATCH = 200;
-    for (let i = 0; i < items.length; i += BATCH) {
-      const part = items.slice(i, i + BATCH);
-      const values = await api.readBriefs(part.map((it) => it.id));
-      if (get().folder !== path) return;
-      const ratings = { ...get().ratings };
-      const dates = { ...get().dates };
-      part.forEach((it, k) => {
-        if (values[k]?.rating) ratings[it.id] = values[k].rating;
-        if (values[k]?.date) dates[it.id] = values[k].date;
-      });
-      set({ ratings, dates });
+  /** Puts a downloaded release in place; the app restarts, so progress is written first. */
+  const restartIntoUpdate = async (offer: UpdateOffer) => {
+    saveNow();
+    set({ update: { ...NO_UPDATE, phase: "installing", offer } });
+    try {
+      await api.updateInstall();
+    } catch (e) {
+      set({ update: { ...NO_UPDATE, phase: "failed", offer, error: String(e) } });
     }
+  };
+
+  /** Keeps a tag's name to offer it in the folders opened later, newest first. */
+  const remember = (name: string) => {
+    const { settings, setSettings } = get();
+    setSettings({ tagNames: [name, ...settings.tagNames.filter((n) => !sameName(n, name))].slice(0, MAX_TAG_NAMES) });
+  };
+
+  /** Reads ratings, capture times and what is HDR from the files, in batches (`onBatch` hears how many of how
+   * many are done), and resolves to what to set then, all at once, `null` when that changes nothing: the grid is
+   * sorted once, not batch by batch. Photos `known` has a brief for are not read. `again` is for photos read
+   * before: stars that are no longer there are taken away, and a file that cannot be read is passed over.
+   * `null` when the folder was left meanwhile. */
+  const briefsOf = async (
+    path: string,
+    items: Item[],
+    {
+      again = false,
+      background = false,
+      known,
+      onBatch,
+    }: { again?: boolean; background?: boolean; known?: (Brief | null)[]; onBatch?: (done: number, total: number) => void } = {},
+  ) => {
+    const before = get().ratings;
+    const values: (Brief | null | undefined)[] = items.map((_, k) => known?.[k]);
+    const unread = items.flatMap((_, k) => (values[k] ? [] : [k]));
+    for (let i = 0; i < unread.length; i += BRIEF_BATCH) {
+      const part = unread.slice(i, i + BRIEF_BATCH);
+      const ids = part.map((k) => items[k].id);
+      const got = await (again ? api.readBriefs(ids, true, background).catch(() => []) : api.readBriefs(ids, false, background));
+      if (get().folder !== path) return null;
+      part.forEach((k, j) => (values[k] = got[j]));
+      onBatch?.(i + part.length, unread.length);
+    }
+    return (seed?: { flags: Record<string, number>; tags: Tag[]; tagged: Record<string, string[]> }): Partial<State> | null => {
+      const cur = get();
+      const ratings = { ...cur.ratings };
+      const dates = { ...cur.dates };
+      const hdr = { ...cur.hdr };
+      const rawCameras = { ...cur.rawCameras };
+      const serials = { ...cur.serials };
+      const lenses = { ...cur.lenses };
+      const focals = { ...cur.focals };
+      const flags = { ...(seed?.flags ?? cur.flags) };
+      let tags = [...(seed?.tags ?? cur.tags)];
+      const tagged = { ...(seed?.tagged ?? cur.tagged) };
+      let changed = false;
+      let flagsChanged = false;
+      let tagsChanged = false;
+      let taggedChanged = false;
+      const motionPhotoIds = new Set<string>();
+      const put = <T>(map: Record<string, T>, id: string, value: T | undefined) => {
+        if (map[id] === value) return;
+        changed = true;
+        if (value === undefined) delete map[id];
+        else map[id] = value;
+      };
+      const ensureTag = (rawName: string): string | null => {
+        const clean = tagName(rawName);
+        if (!clean) return null;
+        const existing = tags.find((t) => sameName(t.name, clean));
+        if (existing) return existing.id;
+        const number = tags.reduce((max, t) => Math.max(max, Number(t.id.slice(1)) || 0), 0) + 1;
+        const free = TAG_COLORS.findIndex((_, i) => !tags.some((t) => t.color === i));
+        const tag: Tag = { id: `t${number}`, name: clean, color: free >= 0 ? free : tags.length % TAG_COLORS.length };
+        tags = [...tags, tag];
+        tagsChanged = true;
+        return tag.id;
+      };
+      items.forEach((it, k) => {
+        const value = values[k];
+        if (!value) return;
+        // Stars given while the files were being read are the newer ones.
+        if (ratings[it.id] === before[it.id]) {
+          if (value.rating) put(ratings, it.id, value.rating);
+          else if (again) put(ratings, it.id, undefined);
+        }
+        if (value.date) put(dates, it.id, value.date);
+        put(hdr, it.id, value.hdr ?? undefined);
+        put(rawCameras, it.id, value.camera ?? undefined);
+        put(serials, it.id, value.serial ?? undefined);
+        put(lenses, it.id, value.lens ?? undefined);
+        put(focals, it.id, value.focal ?? undefined);
+        if (value.motion_photo && !it.live) motionPhotoIds.add(it.id);
+        // Import standard XMP `xmp:Label` when bidirectional sync is on and photo has no flag yet in Sift.
+        if (cur.settings.xmpSync && value.flag && !flagTouched.has(it.id) && flagOf(flags, it) === 0) {
+          for (const p of it.paths) flags[shotKey(it.dir, p)] = value.flag;
+          flagsChanged = true;
+        }
+        // Import standard XMP `dc:subject` keywords into session tags when bidirectional sync is on.
+        if (cur.settings.xmpSync && value.subjects?.length && !tagTouched.has(it.id)) {
+          const existingIds = tagsOf(tagged, it);
+          const merged = [...existingIds];
+          let addedAny = false;
+          for (const subj of value.subjects) {
+            const tid = ensureTag(subj);
+            if (tid && !merged.includes(tid)) {
+              merged.push(tid);
+              addedAny = true;
+            }
+          }
+          if (addedAny) {
+            for (const p of it.paths) tagged[shotKey(it.dir, p)] = merged;
+            taggedChanged = true;
+          }
+        }
+      });
+      if (!changed && !flagsChanged && !tagsChanged && !taggedChanged && motionPhotoIds.size === 0) return null;
+      const cameras = changed ? disambiguateCameras(rawCameras, serials) : cur.cameras;
+      let livePatch: { items: Item[]; itemById: Map<string, Item> } | undefined;
+      if (motionPhotoIds.size > 0) {
+        const baseItems = cur.items.length ? cur.items : items;
+        let updatedAny = false;
+        const nextItems = baseItems.map((it) => {
+          if (motionPhotoIds.has(it.id) && !it.live) {
+            updatedAny = true;
+            return { ...it, live: it.id };
+          }
+          return it;
+        });
+        if (updatedAny) livePatch = { items: nextItems, itemById: indexOf(nextItems) };
+      }
+      return {
+        ...(changed ? { ratings, dates, hdr, rawCameras, serials, cameras, lenses, focals } : {}),
+        ...(flagsChanged ? { flags } : {}),
+        ...(tagsChanged ? { tags } : {}),
+        ...(taggedChanged ? { tagged } : {}),
+        ...(livePatch ?? {}),
+      };
+    };
+  };
+
+  /** Reads and takes over the briefs of `items`; false when the folder was left meanwhile. */
+  const readBriefs = async (path: string, items: Item[], again = false, background = false): Promise<boolean> => {
+    const briefs = await briefsOf(path, items, { again, background });
+    if (!briefs) return false;
+    const changed = briefs();
+    if (changed) set(changed);
+    return true;
+  };
+
+  /** The bursts and pixel-shift series among `items`, as state to set; `null` when the folder was left meanwhile. */
+  const stacksOf = async (path: string, items: Item[]) => {
+    // A Live Photo made from a burst is a photo of its own, not one more frame of it.
+    const stacks = await api.groupShots(items.filter((it) => !it.live).map((it) => it.id)).catch(() => []);
+    if (get().folder !== path) return null;
+    const stackOf: Record<string, [number, number]> = {};
+    stacks.forEach((st, k) => st.ids.forEach((id, i) => (stackOf[id] = [k, i])));
+    return { stacks, stackOf };
+  };
+
+  /** Finds the bursts and pixel-shift series among `items`. */
+  const group = async (path: string, items: Item[]) => {
+    const found = await stacksOf(path, items);
+    if (!found) return;
+    set(found);
+    settle();
+  };
+
+  /** Reads ratings, capture times and stacks of a folder that has just been listed, and resolves to what to set
+   * then, all in one go. Every file has been read by the time the stacks are asked for, so they cost no second pass. */
+  type XmpSeed = { flags: Record<string, number>; tags: Tag[]; tagged: Record<string, string[]> };
+  const layoutOf = async (path: string, items: Item[], known: (Brief | null)[], onBatch?: (done: number, total: number) => void) => {
+    const briefs = await briefsOf(path, items, { known, onBatch });
+    if (!briefs) return null;
+    const stacks = await stacksOf(path, items);
+    return stacks && ((seed?: XmpSeed) => ({ ...briefs(seed), ...stacks }));
+  };
+
+  /** Reads how the photos of a folder just listed are laid out and calls `show` with it, so the grid is laid out
+   * once. What was read from them before is taken as it is, and their stars are read again once they are shown.
+   * A folder that takes longer than `LAYOUT_PATIENCE_MS` is shown without it then, and laid out once more at the
+   * end. `onBatch` hears how many of how many photos have been read until the folder is shown. */
+  const present = (
+    path: string,
+    items: Item[],
+    show: (layout?: (seed?: XmpSeed) => Partial<State>) => void,
+    onBatch?: (done: number, total: number) => void,
+    patience = LAYOUT_PATIENCE_MS,
+  ) => {
+    let shown = false;
+    const early = () => {
+      if (shown || get().folder !== path) return;
+      shown = true;
+      show();
+    };
+    const start = Date.now();
+    const waited = setTimeout(early, patience);
+    const run = (async () => {
+      const known = await api.keptBriefs(items.map((it) => it.id)).catch((): (Brief | null)[] => []);
+      if (get().folder !== path) return;
+      const layout = await layoutOf(path, items, known, (done, total) => {
+        if (shown) return;
+        if (done < total && ((Date.now() - start) / done) * total > patience) return early();
+        onBatch?.(done, total);
+      });
+      if (!layout) return;
+      if (!shown) {
+        shown = true;
+        show(layout);
+      } else {
+        set(layout());
+        settle();
+      }
+      // Stars and XMP sidecars may have been edited elsewhere without changing the image mtime.
+      // Defer briefly and throttle to gentle background concurrency so initial visible thumbnails
+      // over NAS SMB get 100% priority.
+      const kept = items.filter((_, k) => known[k]);
+      if (kept.length) {
+        setTimeout(() => {
+          if (get().folder === path) void readBriefs(path, kept, false, true).catch(() => {});
+        }, BG_XMP_REFRESH_DELAY_MS);
+      }
+    })().finally(() => {
+      clearTimeout(waited);
+      if (reading === run) reading = null;
+    });
+    reading = run;
+    return run;
+  };
+
+  /** Takes over a new list of the folder's photos: what is known about the ones that are gone or were written
+   * again is dropped, and cursor, selection and viewer move to the nearest photo that is still there. `lost`
+   * says the photo on screen in the viewer was among the ones that went. */
+  const adopt = (items: Item[]) => {
+    const old = get().items;
+    const before = new Map(old.map((it) => [it.id, it]));
+    const now = new Set(items.map((it) => it.id));
+    const added = items.filter((it) => !before.has(it.id));
+    const removed = old.filter((it) => !now.has(it.id));
+    // Saved again by another program, or its RAW or movie came or went.
+    const changed = items.filter((it) => {
+      const was = before.get(it.id);
+      return (
+        was &&
+        (was.mtime !== it.mtime || was.size !== it.size || was.paths.length !== it.paths.length || (was.live ?? null) !== (it.live ?? null) || !!was.locked !== !!it.locked)
+      );
+    });
+    if (!added.length && !removed.length && !changed.length) return { added, removed, changed, lost: false };
+    const stale = new Set([...removed, ...changed].map((it) => it.id));
+    const fresh = <T,>(known: Record<string, T>) => Object.fromEntries(Object.entries(known).filter(([id]) => !stale.has(id)));
+    // A photo that is gone hands its place to the next one that is still there, else the one before.
+    const heir = (id: string, order: string[]) => {
+      const i = order.indexOf(id);
+      return now.has(id) ? id : (order.slice(i + 1).find((x) => now.has(x)) ?? order.slice(0, Math.max(i, 0)).reverse().find((x) => now.has(x)) ?? null);
+    };
+    const { viewer, selection, cursor, ratings, dates, hdr, rawCameras, serials, lenses, focals, metas, rawClip } = get();
+    const order = visibleEntries(get()).map((e) => e.id);
+    const at = cursor && heir(cursor, order);
+    const kept = selection.filter((id) => now.has(id));
+    let shown = viewer;
+    if (viewer) {
+      const current = heir(viewer.ids[viewer.index], viewer.ids);
+      const ids = viewer.ids.filter((id) => now.has(id));
+      const compare = viewer.compare?.filter((id) => now.has(id));
+      shown = current ? { ids, index: ids.indexOf(current), ...(compare && compare.length > 1 ? { compare } : {}) } : null;
+    }
+    const narrowed = folderFor(items, get().subfolder, get().tree);
+    const nextRawCameras = fresh(rawCameras);
+    const nextSerials = fresh(serials);
+    set({
+      items,
+      itemById: indexOf(items),
+      subfolder: narrowed,
+      ratings: fresh(ratings),
+      dates: fresh(dates),
+      hdr: fresh(hdr),
+      rawCameras: nextRawCameras,
+      serials: nextSerials,
+      cameras: disambiguateCameras(nextRawCameras, nextSerials),
+      lenses: fresh(lenses),
+      focals: fresh(focals),
+      metas: fresh(metas),
+      rawClip: fresh(rawClip),
+      viewer: shown,
+      selection: kept.length ? kept : selection.length && at ? [at] : [],
+      cursor: at,
+    });
+    return { added, removed, changed, lost: !!viewer && !now.has(viewer.ids[viewer.index]) };
+  };
+
+  /** Lists the open folder again and takes over what is different. */
+  const relist = async (manual: boolean) => {
+    const folder = get().folder;
+    if (!folder || get().loading) return;
+    // The first reading of the folder ends with stacks made from its own list of photos.
+    await reading;
+    if (get().folder !== folder) return;
+    const { settings, deep } = get();
+    let items: Item[];
+    let stamp: string;
+    try {
+      const changes = await api.folderChanges(folder, deep);
+      stamp = changes.stamp;
+      if (changes.results) saveNow();
+      items = await api.scanFolder(folder, settings.pair, settings.preferRaw, deep);
+      if (get().folder !== folder) return;
+    } catch (e) {
+      // A share that dropped off for a moment says nothing about the photos.
+      if (manual) get().notify(String(e));
+      return;
+    }
+    const { added, removed, changed, lost } = adopt(items);
+    const reread = [...added, ...changed];
+    seen = { folder, deep, stamp, unsettled: unsettled(reread) };
+    const same = !reread.length && !removed.length;
+    // Photos arriving from a card come in over many looks at the folder; only a refresh that was asked for reports.
+    if (manual) get().notify(same ? "refreshedSame" : `refreshed:${added.length},${removed.length}`);
+    else if (lost) get().notify("photoGone");
+    if (reread.length && !(await readBriefs(folder, reread, true))) return;
+    if (!same) await group(folder, get().items);
+    // A refresh that was asked for also reads the stars of the photos that look the same: another program may
+    // have given some since, and Nikon's keeps them in a file of its own, which the listing says nothing about.
+    // Nothing waits for it.
+    const known = new Set(reread.map((it) => it.id));
+    if (manual) void readBriefs(folder, items.filter((it) => !known.has(it.id)), true);
+  };
+
+  /** Deletes photos and takes them out of what is shown. What the trash does not take is asked about again.
+   * `kept` locked photos were left out already, and are told about with the rest. */
+  const erase = async (ids: string[], forGood: boolean, kept = 0) => {
+    const { folder, items } = get();
+    const wanted = new Set(ids);
+    const shots = items.filter((it) => wanted.has(it.id));
+    if (!folder || !shots.length) return;
+    // A Live Photo's movie goes with its still.
+    const files = shots.map((it) => (it.live ? [...it.paths, it.live] : it.paths));
+    const done = await api.deletePhotos(files, forGood).catch((e) => ({ failed: shots.map((_, i) => i), reason: String(e), locked: [] as number[] }));
+    if (get().folder !== folder) return;
+    const stuck = new Set(done.failed.map((i) => shots[i]?.id));
+    // Locked since the folder was listed.
+    const locked = new Set((done.locked ?? []).map((i) => shots[i]?.id));
+    kept += locked.size;
+    if (locked.size) set({ items: get().items.map((it) => (locked.has(it.id) ? { ...it, locked: true } : it)) });
+    const gone = new Set(shots.filter((it) => !stuck.has(it.id) && !locked.has(it.id)).map((it) => it.id));
+    if (gone.size) {
+      // In turn with the refreshes: one that listed the folder before the photos went would bring them back.
+      const run = refreshing.then(() => void (get().folder === folder && adopt(get().items.filter((it) => !gone.has(it.id)))));
+      refreshing = run.catch(() => {});
+      await run;
+      if (get().folder !== folder) return;
+      void group(folder, get().items);
+    }
+    if (!stuck.size) get().notify(gone.size ? `deleted:${gone.size},${forGood ? 1 : 0},${kept}` : `lockedKept:${kept}`);
+    else if (forGood) get().notify(`deleteFailed:${stuck.size},${done.reason ?? ""}`);
+    else {
+      // A network share has no trash, for one. Finder asks the same question then.
+      set({ doomed: { ids: [...stuck] as string[], forGood: true, why: done.reason ?? "" } });
+      get().setSheet("delete");
+    }
+  };
+
+  /** Takes in files that were renamed (`moves`: from, to): every photo, and what is known and kept about it, under its new name. */
+  const takeMoves = (moves: [string, string][]) => {
+    const to = new Map(moves);
+    const p = (path: string) => to.get(path) ?? path;
+    const s = get();
+    // The names flags, looks, crops, turns, tags and the order are kept under.
+    const keys = new Map<string, string>();
+    const items = s.items.map((it) => {
+      if (!it.paths.some((x) => to.has(x))) return it;
+      for (const x of it.paths) keys.set(shotKey(it.dir, x), shotKey(it.dir, p(x)));
+      const id = p(it.id);
+      return { ...it, id, name: fileName(id), paths: it.paths.map(p), live: it.live && p(it.live) };
+    });
+    const rekey = <T,>(rec: Record<string, T>, names: Map<string, string>) => Object.fromEntries(Object.entries(rec).map(([k, v]) => [names.get(k) ?? k, v]));
+    set({
+      items,
+      itemById: indexOf(items),
+      flags: rekey(s.flags, keys),
+      looks: rekey(s.looks, keys),
+      exposures: rekey(s.exposures, keys),
+      curves: rekey(s.curves, keys),
+      crops: rekey(s.crops, keys),
+      turns: rekey(s.turns, keys),
+      tagged: rekey(s.tagged, keys),
+      order: s.order.map((k) => keys.get(k) ?? k),
+      ratings: rekey(s.ratings, to),
+      dates: rekey(s.dates, to),
+      hdr: rekey(s.hdr, to),
+      rawCameras: rekey(s.rawCameras, to),
+      serials: rekey(s.serials, to),
+      cameras: rekey(s.cameras, to),
+      lenses: rekey(s.lenses, to),
+      focals: rekey(s.focals, to),
+      metas: rekey(s.metas, to),
+      rawClip: rekey(s.rawClip, to),
+      stacks: s.stacks.map((st) => ({ ...st, ids: st.ids.map(p), ...(st.copies ? { copies: Object.fromEntries(Object.entries(st.copies).map(([a, b]) => [p(a), p(b)])) } : {}) })),
+      stackOf: rekey(s.stackOf, to),
+      expanded: s.expanded.map(p),
+      selection: s.selection.map(p),
+      cursor: s.cursor && p(s.cursor),
+      viewer: s.viewer && { ...s.viewer, ids: s.viewer.ids.map(p), ...(s.viewer.compare ? { compare: s.viewer.compare.map(p) } : {}) },
+    });
+    save();
+    // The listing puts them in name order, and finds whatever else changed.
+    void get().refresh();
+  };
+  /** The grid cell a photo is in. */
+  const cellOf = (id: string): string => visibleEntries(get()).find((e) => e.members.some((m) => m.id === id))?.id ?? id;
+
+  /** Opens the viewer on the photo at `file`, letting go of the filters that hide it; false when the folder has no such photo. */
+  const showFile = (file: string): boolean => {
+    const { items } = get();
+    const lower = file.toLowerCase();
+    // A RAW opened from outside is shown as the pair it belongs to; Windows and macOS do not mind the case of a name.
+    const item = items.find((it) => it.paths.includes(file)) ?? items.find((it) => it.paths.some((p) => p.toLowerCase() === lower));
+    if (!item) return false;
+    if (get().tree) set({ subfolder: item.dir });
+    if (!visibleItems(get()).some((it) => it.id === item.id))
+      set({ filter: "all", starFilter: [], hdrOnly: false, cameraFilter: null, lensFilter: null, focalFilter: null, typeFilter: "all", tagFilter: [], subfolder: get().tree ? item.dir : null, query: "" });
+    const cell = cellOf(item.id);
+    set({ selection: [], cursor: cell });
+    get().openViewer(item.id);
+    return true;
+  };
+
+  /** After stacks fold or open, selection and cursor move to the cells their photos are in now. */
+  const settle = () => {
+    const { selection, cursor, viewer } = get();
+    if (viewer || (!selection.length && !cursor)) return;
+    const cells = new Map<string, string>();
+    for (const e of visibleEntries(get())) for (const m of e.members) cells.set(m.id, e.id);
+    set({ selection: [...new Set(selection.map((id) => cells.get(id) ?? id))], cursor: cursor ? cells.get(cursor) ?? cursor : null });
   };
 
   return {
     info: null,
     settings: loadSettings(),
     folder: null,
+    deep: false,
+    tree: false,
+    subfolder: null,
     items: [],
+    itemById: new Map(),
     loading: false,
+    reading: null,
     ratings: {},
     dates: {},
+    hdr: {},
+    cameras: {},
+    rawCameras: {},
+    serials: {},
+    lenses: {},
+    focals: {},
     flags: {},
     metas: {},
+    rawClip: {},
     looks: {},
+    exposures: {},
+    curves: {},
     crops: {},
+    turns: {},
     library: [],
+    tags: [],
+    tagged: {},
+    order: [],
+    tagFilter: [],
     filter: "all",
-    minStars: 0,
+    starFilter: [],
+    hdrOnly: false,
+    cameraFilter: null,
+    lensFilter: null,
+    focalFilter: null,
+    typeFilter: "all",
+    query: "",
+    stacks: [],
+    stackOf: {},
+    expanded: [],
     selection: [],
     cursor: null,
     viewer: null,
     sheet: null,
+    settingsTab: "general",
+    doomed: null,
+    unlocking: null,
     toast: null,
+    hud: null,
+    paletteOpen: false,
+    update: NO_UPDATE,
+    renamed: null,
 
     init: async () => {
+      applyTheme(get().settings.theme);
       const info = await api.appInfo();
       set({ info });
+      if (info.updater) {
+        const auto = () => get().settings.checkUpdates && get().checkUpdate();
+        setTimeout(auto, UPDATE_CHECK_DELAY_MS);
+        setInterval(auto, UPDATE_CHECK_EVERY_MS);
+      }
       document.documentElement.dataset.platform = info.platform;
       document.documentElement.dataset.mobile = String(info.mobile);
       api.listLooks().then((library) => set({ library })).catch(() => {});
       window.addEventListener("pagehide", saveNow);
       document.addEventListener("visibilitychange", () => document.hidden && saveNow());
+      // Coming back to the window is when photos have most likely been copied in or deleted.
+      const look = () => ((nextWatch = 0), void watch());
+      window.addEventListener("focus", look);
+      document.addEventListener("visibilitychange", () => !document.hidden && look());
+      setInterval(watch, 1000);
+      // Photos opened from Finder or Explorer while Sift is running.
+      listen("opened", async () => {
+        const [path] = await api.takeOpened().catch((): string[] => []);
+        if (path) await get().openPath(path);
+      }).catch(() => {});
       if (info.dev_open) {
         await get().openFolder(info.dev_open);
         const item = get().items[info.dev_view ?? -1];
         if (item) get().openViewer(item.id);
         return;
       }
+      // The photo that Sift was opened with comes before the last folder.
+      const [opened] = await api.takeOpened().catch((): string[] => []);
+      if (opened) return get().openPath(opened);
       // Pick up where the last run stopped (also after a crash or power cut).
       const last = await api.lastSession().catch(() => null);
       if (last) {
@@ -276,85 +1523,411 @@ export const useStore = create<State>((set, get) => {
     setSettings: (patch) => {
       const settings = { ...get().settings, ...patch };
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+      if ("theme" in patch) applyTheme(settings.theme);
       set({ settings });
+      if ("stacks" in patch) settle();
     },
 
-    openFolder: async (path) => {
+    openFolder: async (path, file) => {
+      // Another photo of the folder that is open: no need to read the folder again, unless the photo is new.
+      if (file && get().folder === path && !get().loading) {
+        if (showFile(file)) return;
+        await get().refresh();
+        if (get().folder === path && !showFile(file)) get().notify(`notFound:${file}`);
+        return;
+      }
       saveNow();
-      set({ loading: true, folder: path, items: [], ratings: {}, dates: {}, flags: {}, looks: {}, crops: {}, metas: {}, selection: [], cursor: null, viewer: null });
+      flagTouched.clear();
+      tagTouched.clear();
+      set({
+        loading: true,
+        reading: null,
+        folder: path,
+        deep: false,
+        tree: false,
+        subfolder: null,
+        query: "",
+        items: [],
+        itemById: new Map(),
+        ratings: {},
+        dates: {},
+        hdr: {},
+        cameras: {},
+        rawCameras: {},
+        serials: {},
+        lenses: {},
+        focals: {},
+        flags: {},
+        looks: {},
+        exposures: {},
+        curves: {},
+        crops: {},
+        turns: {},
+        tags: [],
+        tagged: {},
+        order: [],
+        renamed: null,
+        tagFilter: [],
+        cameraFilter: null,
+        lensFilter: null,
+        focalFilter: null,
+        typeFilter: "all",
+        metas: {},
+        rawClip: {},
+        stacks: [],
+        stackOf: {},
+        expanded: [],
+        selection: [],
+        cursor: null,
+        viewer: null,
+      });
       try {
-        const { pair, preferRaw } = get().settings;
-        const [items, saved] = await Promise.all([api.scanFolder(path, pair, preferRaw), api.loadSession(path)]);
+        const [{ items, deep }, stored] = await Promise.all([scanFolder(path), api.loadSession(path)]);
         if (get().folder !== path) return;
-        const at = items.find((it) => it.paths.some((p) => fileName(p) === saved?.cursor));
-        set({
-          items,
-          flags: saved?.flags ?? {},
-          looks: saved?.looks ?? {},
-          crops: saved?.crops ?? {},
-          loading: false,
-          filter: (saved?.filter as FlagFilter) ?? "all",
-          minStars: saved?.minStars ?? 0,
-          selection: at ? [at.id] : [],
-          cursor: at?.id ?? null,
-        });
-        if (at && saved?.viewer) get().openViewer(at.id);
-        // A fresh folder starts on its first photo, so keys work straight away.
-        const first = at ? null : visibleItems(get())[0];
-        if (first) set({ selection: [first.id], cursor: first.id });
-        const recents = [path, ...get().settings.recents.filter((r) => r !== path)].slice(0, MAX_RECENTS);
-        get().setSettings({ recents });
-        save();
-        await readRatings(path, items);
+        let saved = stored;
+        // Sync `.sift.json` from another computer without blocking slow NAS opens for seconds.
+        const dirs = resultDirs(items);
+        let changes: SessionChanges | null = null;
+        if (dirs) {
+          const syncReq = api.saveSession(path, saved ?? {}, dirs).catch(() => null);
+          const timedOut = Symbol("timeout");
+          const raced = await Promise.race([syncReq, new Promise<typeof timedOut>((r) => setTimeout(() => r(timedOut), 350))]);
+          if (get().folder !== path) return;
+          if (raced !== timedOut) {
+            changes = raced;
+          } else {
+            // Merge asynchronously once the network share finishes replying.
+            void syncReq.then((late) => late && takeResults(path, saved ?? {}, late));
+          }
+        }
+        if (changes) {
+          saved = {
+            ...saved,
+            flags: patched(saved?.flags ?? {}, changes.flags),
+            looks: patched(saved?.looks ?? {}, changes.looks),
+            exposures: patched(saved?.exposures ?? {}, changes.exposures),
+            curves: patched(saved?.curves ?? {}, changes.curves),
+            crops: patched(saved?.crops ?? {}, changes.crops),
+            turns: patched(saved?.turns ?? {}, changes.turns),
+            tagged: patched(saved?.tagged ?? {}, changes.tagged),
+            tags: withTags(saved?.tags ?? [], changes.tags),
+            order: changes.order ?? saved?.order,
+          };
+        }
+        const at = items.find((it) => it.paths.some((p) => shotKey(it.dir, p) === saved?.cursor));
+        const tree = treeFor(deep);
+        const subfolder = folderFor(items, saved?.subfolder, tree);
+        const tags = saved?.tags ?? [];
+        /** Shows the folder, with what it is sorted and stacked by when that has been read. */
+        const show = (layout?: (seed?: XmpSeed) => Partial<State>) => {
+          const baseFlags = saved?.flags ?? {};
+          const baseTagged = saved?.tagged ?? {};
+          const patch = layout ? layout({ flags: baseFlags, tags, tagged: baseTagged }) : undefined;
+          const mergedTags = patch?.tags ?? tags;
+          set({
+            items,
+            itemById: indexOf(items),
+            deep,
+            tree,
+            subfolder,
+            flags: baseFlags,
+            looks: saved?.looks ?? {},
+            exposures: saved?.exposures ?? {},
+            curves: saved?.curves ?? {},
+            crops: saved?.crops ?? {},
+            turns: saved?.turns ?? {},
+            tags,
+            tagged: baseTagged,
+            order: saved?.order ?? [],
+            tagFilter: (saved?.tagFilter ?? []).filter((id) => mergedTags.some((tag) => tag.id === id)),
+            loading: false,
+            reading: null,
+            filter: (saved?.filter as FlagFilter) ?? "all",
+            starFilter: parseStarFilter(saved),
+            hdrOnly: saved?.hdrOnly ?? false,
+            selection: [],
+            cursor: at?.id ?? null,
+            ...patch,
+          });
+          const opened = !!file && showFile(file);
+          if (!opened && at && saved?.viewer) get().openViewer(at.id);
+          // A fresh folder starts on its first photo, so keys work straight away; nothing is selected until the user selects it.
+          const first = at || opened ? null : visibleEntries(get())[0];
+          if (first) set({ cursor: first.id });
+          if (layout) settle();
+          const recents = [path, ...get().settings.recents.filter((r) => r !== path)].slice(0, MAX_RECENTS);
+          get().setSettings({ recents });
+          save();
+        };
+        set({ reading: { done: 0, total: items.length } });
+        // A photo opened on its own is shown at once; the folder around it is sorted and stacked once it has been read.
+        const onBatch = (done: number, total: number) => get().folder === path && set({ reading: { done, total } });
+        await present(path, items, show, onBatch, file ? 0 : LAYOUT_PATIENCE_MS);
       } catch (e) {
-        set({ loading: false, folder: null });
+        if (get().folder !== path) return;
+        if (get().loading) set({ loading: false, reading: null, folder: null });
         get().notify(String(e));
+      }
+    },
+
+    openPath: async (path) => {
+      const { sheet } = get();
+      // A photo opened from outside comes to the front of what is only being read.
+      if (sheet === "help" || sheet === "keys" || sheet === "settings" || sheet === "changelog") set({ sheet: null });
+      try {
+        const { folder, file } = await api.openTarget(path);
+        await get().openFolder(folder, file ?? undefined);
+      } catch (e) {
+        const msg = String(e);
+        if (msg.includes("photosLibrary") && get().info?.apple_photos) {
+          get().setSheet("photos");
+          get().notify("photosLibrary");
+          return;
+        }
+        get().notify(msg);
       }
     },
 
     closeFolder: () => {
       saveNow();
+      flagTouched.clear();
+      tagTouched.clear();
       api.clearLastSession().catch(() => {});
-      set({ folder: null, items: [], viewer: null, selection: [], cursor: null });
+      set({
+        folder: null,
+        loading: false,
+        reading: null,
+        deep: false,
+        tree: false,
+        subfolder: null,
+        items: [],
+        itemById: new Map(),
+        cameras: {},
+        rawCameras: {},
+        serials: {},
+        lenses: {},
+        focals: {},
+        rawClip: {},
+        exposures: {},
+        curves: {},
+        cameraFilter: null,
+        lensFilter: null,
+        focalFilter: null,
+        typeFilter: "all",
+        stacks: [],
+        stackOf: {},
+        expanded: [],
+        viewer: null,
+        selection: [],
+        cursor: null,
+        renamed: null,
+      });
     },
 
     reload: async () => {
-      const { folder, settings } = get();
+      const { folder } = get();
       if (!folder) return;
       const at = position();
-      const items = await api.scanFolder(folder, settings.pair, settings.preferRaw);
+      const { items, deep } = await scanFolder(folder);
       if (get().folder !== folder) return;
-      const keep = items.find((it) => it.paths.some((p) => fileName(p) === at));
-      set({ items, metas: {}, dates: {}, viewer: null, selection: keep ? [keep.id] : [], cursor: keep?.id ?? null });
-      await readRatings(folder, items);
+      const keep = items.find((it) => it.paths.some((p) => shotKey(it.dir, p) === at));
+      const tree = treeFor(deep);
+      const subfolder = deep ? folderFor(items, get().subfolder, tree) : null;
+      // The photos shown until then stay, so the grid changes once.
+      await present(folder, items, (layout) => {
+        set({
+          items,
+          itemById: indexOf(items),
+          deep,
+          tree,
+          subfolder,
+          metas: {},
+          rawClip: {},
+          dates: {},
+          hdr: {},
+          cameras: {},
+          rawCameras: {},
+          serials: {},
+          lenses: {},
+          focals: {},
+          stacks: [],
+          stackOf: {},
+          viewer: null,
+          selection: [],
+          cursor: keep?.id ?? null,
+          ...(layout ? layout() : undefined),
+        });
+        if (layout) settle();
+      });
+    },
+
+    refresh: (manual = false) => {
+      const run = refreshing.then(() => relist(manual));
+      refreshing = run.catch(() => {});
+      return run;
+    },
+
+    setSubfolder: (wanted) => {
+      const subfolder = get().tree ? wanted ?? "" : wanted;
+      set({ subfolder, selection: [], cursor: null });
+      const first = visibleEntries(get())[0];
+      if (first) set({ cursor: first.id });
+      save();
+    },
+
+    setFolderView: (folderView) => {
+      get().setSettings({ folderView });
+      const { folder, deep, items, subfolder } = get();
+      if (!folder || !deep) return;
+      const tree = treeFor(deep);
+      // Into the tree a folder narrowed to stays the one shown; out of it every photo is.
+      set({ tree, subfolder: tree ? nearestFolder(items, subfolder ?? "") : null, selection: [], cursor: null });
+      const first = visibleEntries(get())[0];
+      if (first) set({ cursor: first.id });
+      save();
     },
 
     setFilter: (filter) => {
       set({ filter, selection: [], cursor: null });
       save();
     },
-    setMinStars: (minStars) => {
-      set({ minStars, selection: [], cursor: null });
+    setStarFilter: (stars) => {
+      set({ starFilter: normalizeStarFilter(stars), selection: [], cursor: null });
       save();
+    },
+    toggleStarFilter: (star) => {
+      const cur = get().starFilter;
+      const next = cur.includes(star) ? cur.filter((n) => n !== star) : normalizeStarFilter([...cur, star]);
+      set({ starFilter: next, selection: [], cursor: null });
+      save();
+    },
+    setHdrOnly: (hdrOnly) => {
+      set({ hdrOnly, selection: [], cursor: null });
+      save();
+    },
+    setCameraFilter: (cameraFilter) => {
+      set({ cameraFilter, selection: [], cursor: null });
+    },
+    setLensFilter: (lensFilter) => {
+      set({ lensFilter, selection: [], cursor: null });
+    },
+    setFocalFilter: (focalFilter) => {
+      set({ focalFilter, selection: [], cursor: null });
+    },
+    setTypeFilter: (typeFilter) => {
+      set({ typeFilter, selection: [], cursor: null });
+    },
+    setQuery: (query) => {
+      set({ query, selection: [], cursor: null });
+    },
+    clearFilters: () => {
+      set({
+        filter: "all",
+        starFilter: [],
+        hdrOnly: false,
+        cameraFilter: null,
+        lensFilter: null,
+        focalFilter: null,
+        typeFilter: "all",
+        // In a tree the folder shown is where the user is, not a filter.
+        subfolder: get().tree ? get().subfolder : null,
+        tagFilter: [],
+        query: "",
+        selection: [],
+        cursor: null,
+      });
+      const first = visibleEntries(get())[0];
+      if (first) set({ cursor: first.id });
+      save();
+    },
+    removeRecent: (path) => {
+      const recents = get().settings.recents.filter((r) => r !== path);
+      get().setSettings({ recents });
+    },
+    clearRecents: () => {
+      get().setSettings({ recents: [] });
+    },
+    setSort: (sortBy) => {
+      if (sortBy === "custom" && !get().order.length) {
+        set({ order: allInOrder(get()).map((it) => shotKey(it.dir, it.id)) });
+        save();
+      }
+      get().setSettings({ sortBy });
+    },
+    moveCells: (cells, to) => {
+      const entries = visibleEntries(get());
+      const moving = new Set(framesOf(entries, cells).map((it) => it.id));
+      if (!moving.size) return;
+      const shown = entries.flatMap((e) => e.members);
+      const rest = allInOrder(get()).filter((it) => !moving.has(it.id));
+      // Before the first photo from `to` on that stays where it is; with none, after the last one before it.
+      const next = entries.slice(to).flatMap((e) => e.members).find((it) => !moving.has(it.id));
+      const prev = entries.slice(0, to).flatMap((e) => e.members).reverse().find((it) => !moving.has(it.id));
+      const at = next ? rest.indexOf(next) : prev ? rest.indexOf(prev) + 1 : 0;
+      rest.splice(at, 0, ...shown.filter((it) => moving.has(it.id)));
+      set({ order: rest.map((it) => shotKey(it.dir, it.id)) });
+      save();
+    },
+    clearOrder: () => {
+      set({ order: [] });
+      save();
+    },
+    renamePhotos: async (ids, rule) => {
+      const { folder, itemById } = get();
+      const shots = ids.flatMap((id) => itemById.get(id) ?? []);
+      if (!folder || !shots.length) return false;
+      let moves: [string, string][];
+      try {
+        // A Live Photo's movie is named with its still.
+        moves = await api.renamePhotos(shots.map((it) => (it.live ? [...it.paths, it.live] : it.paths)), rule);
+      } catch (e) {
+        get().notify(`renameFailed:${e}`);
+        return false;
+      }
+      if (get().folder !== folder) return true;
+      takeMoves(moves);
+      set({ renamed: moves.length ? { count: shots.length, moves } : null });
+      get().notify(`renamed:${shots.length}`);
+      return true;
+    },
+    undoRename: async () => {
+      const { renamed, folder } = get();
+      if (!renamed || !folder) return;
+      try {
+        await api.undoRename(renamed.moves);
+      } catch (e) {
+        return get().notify(`renameFailed:${e}`);
+      }
+      if (get().folder !== folder) return;
+      set({ renamed: null });
+      takeMoves(renamed.moves.map(([from, to]) => [to, from]));
+      get().notify(`renameUndone:${renamed.count}`);
     },
     select: (ids, cursor) => {
       set({ selection: ids, cursor: cursor === undefined ? ids[ids.length - 1] ?? null : cursor });
       save();
     },
+    toggleStack: (key) => {
+      const { expanded } = get();
+      set({ expanded: expanded.includes(key) ? expanded.filter((k) => k !== key) : [...expanded, key] });
+      settle();
+    },
 
-    openViewer: (id) => {
+    openViewer: (id, compare) => {
       const ids = visibleItems(get()).map((it) => it.id);
-      const index = ids.indexOf(id);
-      if (index >= 0) set({ viewer: { ids, index } });
+      const shown = (compare ?? []).filter((c) => ids.includes(c)).sort((a, b) => ids.indexOf(a) - ids.indexOf(b));
+      const index = ids.indexOf(shown.length > 1 ? shown[0] : id);
+      if (index >= 0) set({ viewer: shown.length > 1 ? { ids, index, compare: shown } : { ids, index } });
       save();
     },
     closeViewer: () => {
       const v = get().viewer;
       if (!v) return;
-      const id = v.ids[v.index];
+      // Back in the grid the photo may be inside a folded stack.
+      const id = cellOf(v.ids[v.index]);
       // A selection made in the grid survives a look at one of its photos.
       const { selection } = get();
-      set({ viewer: null, selection: selection.length > 1 && selection.includes(id) ? selection : [id], cursor: id });
+      set({ viewer: null, selection: selection.includes(id) ? selection : [], cursor: id });
       save();
     },
     setViewerIndex: (index) => {
@@ -363,65 +1936,295 @@ export const useStore = create<State>((set, get) => {
       save();
     },
 
-    rate: async (ids, rating) => {
-      const { items, ratings } = get();
+    rate: async (ids, stars) => {
+      const { itemById, ratings } = get();
       const previous = { ...ratings };
       const next = { ...ratings };
-      ids.forEach((id) => (next[id] = rating));
+      ids.forEach((id) => (next[id] = stars));
       set({ ratings: next });
-      try {
+      const write = metadataWrites.then(async () => {
         let sidecar = false;
         for (const id of ids) {
-          const item = items.find((it) => it.id === id);
-          if (item && (await api.setRating(item.paths, rating)) === "sidecar") sidecar = true;
+          const item = itemById.get(id);
+          if (item && (await api.setRating(item.paths, stars)) === "sidecar") sidecar = true;
         }
-        if (sidecar && rating > 0) get().notify("sidecar");
+        return sidecar;
+      });
+      metadataWrites = write.catch(() => {});
+      try {
+        if ((await write) && stars > 0) get().notify(ids.some((id) => itemById.get(id)?.locked) ? "sidecarLocked" : "sidecar");
       } catch (e) {
-        set({ ratings: previous });
+        // Stars given since then stay.
+        const now = { ...get().ratings };
+        for (const id of ids) {
+          if (now[id] !== stars) continue;
+          if (previous[id] === undefined) delete now[id];
+          else now[id] = previous[id];
+        }
+        set({ ratings: now });
         get().notify(`ratingFailed:${e}`);
       }
     },
 
     flag: (ids, value) => {
-      const { items, flags } = get();
+      const { itemById, flags } = get();
       const next = { ...flags };
       for (const id of ids) {
-        const item = items.find((it) => it.id === id);
+        flagTouched.add(id);
+        const item = itemById.get(id);
         for (const p of item?.paths ?? []) {
-          if (value === 0) delete next[fileName(p)];
-          else next[fileName(p)] = value;
+          if (value === 0) delete next[shotKey(item!.dir, p)];
+          else next[shotKey(item!.dir, p)] = value;
         }
       }
       set({ flags: next });
       save();
+      syncFlagXmp(ids, value);
+    },
+
+    deletePhotos: (ids, ask) => {
+      const { info, itemById, doomed } = get();
+      if (doomed?.busy) return;
+      ids = ids.filter((id) => itemById.has(id));
+      if (!ids.length) return get().notify("selectFirst");
+      // Like the camera's protect, a lock keeps a photo from being deleted.
+      const kept = ids.filter((id) => itemById.get(id)?.locked).length;
+      ids = ids.filter((id) => !itemById.get(id)?.locked);
+      if (!ids.length) return get().notify(`lockedKept:${kept}`);
+      const forGood = !info?.trash;
+      if (!forGood && !(ask ?? ids.length + kept > 1)) return void erase(ids, false, kept);
+      set({ doomed: { ids, forGood, kept } });
+      get().setSheet("delete");
+    },
+
+    confirmDelete: async () => {
+      const asked = get().doomed;
+      if (!asked || asked.busy) return;
+      set({ doomed: { ...asked, busy: true } });
+      await erase(asked.ids, asked.forGood, asked.kept);
+      // Unless it has asked the next question by now.
+      if (get().doomed?.busy) {
+        set({ doomed: null });
+        if (get().sheet === "delete") get().setSheet(null);
+      }
+    },
+
+    cancelDelete: () => {
+      if (get().doomed?.busy) return;
+      set({ doomed: null });
+      if (get().sheet === "delete") get().setSheet(null);
+    },
+
+    unlockPhotos: (ids) => {
+      const { itemById, unlocking } = get();
+      if (unlocking?.busy) return;
+      ids = ids.filter((id) => itemById.get(id)?.locked);
+      if (!ids.length) return;
+      set({ unlocking: { ids } });
+      get().setSheet("unlock");
+    },
+
+    confirmUnlock: async () => {
+      const asked = get().unlocking;
+      const folder = get().folder;
+      if (!asked || asked.busy || !folder) return;
+      set({ unlocking: { ...asked, busy: true } });
+      const shots = asked.ids.map((id) => get().itemById.get(id)).filter((it): it is Item => !!it);
+      // On the queue of the other writes: what a locked JPEG was given goes into it now.
+      const run = metadataWrites.then(() => api.unlockPhotos(shots.map((it) => it.paths)));
+      metadataWrites = run.catch(() => {});
+      const done = await run.catch((e) => ({ failed: shots.map((_, i) => i), reason: String(e) }));
+      set({ unlocking: null });
+      if (get().sheet === "unlock") get().setSheet(null);
+      if (get().folder !== folder) return;
+      const stuck = new Set(done.failed.map((i) => shots[i]?.id));
+      const freed = new Set(shots.filter((it) => !stuck.has(it.id)).map((it) => it.id));
+      if (freed.size) set({ items: get().items.map((it) => (freed.has(it.id) ? { ...it, locked: false } : it)) });
+      get().notify(stuck.size ? `unlockFailed:${stuck.size},${done.reason ?? ""}` : `unlocked:${freed.size}`);
+      // Their files may have changed; the listing tells.
+      if (freed.size) void get().refresh();
+    },
+
+    cancelUnlock: () => {
+      if (get().unlocking?.busy) return;
+      set({ unlocking: null });
+      if (get().sheet === "unlock") get().setSheet(null);
+    },
+
+    addTag: (name) => {
+      const clean = tagName(name);
+      if (!clean) return null;
+      const { tags } = get();
+      remember(clean);
+      const known = tags.find((tag) => sameName(tag.name, clean));
+      if (known) return known.id;
+      const number = tags.reduce((max, tag) => Math.max(max, Number(tag.id.slice(1)) || 0), 0) + 1;
+      // The first colour no tag has yet; with all of them taken, round again.
+      const free = TAG_COLORS.findIndex((_, i) => !tags.some((tag) => tag.color === i));
+      const tag: Tag = { id: `t${number}`, name: clean, color: free >= 0 ? free : tags.length % TAG_COLORS.length };
+      set({ tags: [...tags, tag] });
+      save();
+      return tag.id;
+    },
+
+    renameTag: (id, name) => {
+      const clean = tagName(name);
+      const { tags, items, tagged } = get();
+      if (!clean || tags.some((tag) => tag.id !== id && sameName(tag.name, clean))) return false;
+      const affected = items.filter((it) => tagsOf(tagged, it).includes(id)).map((it) => it.id);
+      affected.forEach((itemId) => tagTouched.add(itemId));
+      set({ tags: tags.map((tag) => (tag.id === id ? { ...tag, name: clean } : tag)) });
+      remember(clean);
+      save();
+      syncTagsXmp(affected);
+      return true;
+    },
+
+    recolorTag: (id) => {
+      set({ tags: get().tags.map((tag) => (tag.id === id ? { ...tag, color: (tag.color + 1) % TAG_COLORS.length } : tag)) });
+      save();
+    },
+
+    removeTag: (id) => {
+      const { tags, tagged, tagFilter, items } = get();
+      const affected = items.filter((it) => tagsOf(tagged, it).includes(id)).map((it) => it.id);
+      affected.forEach((itemId) => tagTouched.add(itemId));
+      const next: Record<string, string[]> = {};
+      for (const [key, ids] of Object.entries(tagged)) {
+        const kept = ids.filter((t) => t !== id);
+        if (kept.length) next[key] = kept;
+      }
+      set({ tags: tags.filter((tag) => tag.id !== id), tagged: next, tagFilter: tagFilter.filter((t) => t !== id) });
+      save();
+      syncTagsXmp(affected);
+    },
+
+    tag: (ids, tagId, on) => {
+      const { itemById, tagged, tags } = get();
+      const targets: Item[] = [];
+      const seenIds = new Set<string>();
+      for (const id of ids) {
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        const item = itemById.get(id);
+        if (item) targets.push(item);
+      }
+      if (!targets.length || !tags.some((tag) => tag.id === tagId)) return false;
+      const add = on ?? !targets.every((it) => tagsOf(tagged, it).includes(tagId));
+      const next = { ...tagged };
+      for (const item of targets) {
+        tagTouched.add(item.id);
+        const now = tagsOf(tagged, item).filter((t) => t !== tagId);
+        if (add) now.push(tagId);
+        for (const p of item.paths) {
+          if (now.length) next[shotKey(item.dir, p)] = now;
+          else delete next[shotKey(item.dir, p)];
+        }
+      }
+      set({ tagged: next });
+      save();
+      syncTagsXmp(targets.map((it) => it.id));
+      return add;
+    },
+
+    setTagFilter: (tagFilter) => {
+      set({ tagFilter, selection: [], cursor: null });
+      save();
     },
 
     setLook: (ids, look) => {
-      const { items, looks } = get();
+      const { itemById, looks } = get();
       const next = { ...looks };
       for (const id of ids) {
-        const item = items.find((it) => it.id === id);
+        const item = itemById.get(id);
         for (const p of item?.paths ?? []) {
-          if (look) next[fileName(p)] = look;
-          else delete next[fileName(p)];
+          if (look) next[shotKey(item!.dir, p)] = look;
+          else delete next[shotKey(item!.dir, p)];
         }
       }
       set({ looks: next });
       save();
+      const { settings } = get();
+      if (look && look !== NO_LOOK && ids.length && get().library.some((l) => l.id === look)) {
+        get().setSettings({ lookMeta: { ...settings.lookMeta, [look]: { ...settings.lookMeta[look], used: Date.now() } } });
+      }
+    },
+    setExposure: (ids, ev) => {
+      const { itemById, exposures, settings } = get();
+      const clamped = Number.isFinite(ev) ? Math.round(Math.max(-5, Math.min(5, ev)) * 10) / 10 : 0;
+      const next = { ...exposures };
+      const rawPaths: string[] = [];
+      for (const id of ids) {
+        const item = itemById.get(id);
+        for (const p of item?.paths ?? []) {
+          if (Math.abs(clamped) >= 0.05) next[shotKey(item!.dir, p)] = clamped;
+          else delete next[shotKey(item!.dir, p)];
+          if (isRawPath(p)) rawPaths.push(p);
+        }
+      }
+      set({ exposures: next });
+      save();
+      if (settings.xmpSync && rawPaths.length) {
+        void api.syncXmpExposure(rawPaths, clamped).catch(() => {});
+      }
+    },
+    setCurve: (ids, curve) => {
+      const { itemById, curves, settings } = get();
+      const points = parseCurve(curve);
+      const value = points && !isLinear(points) ? encodeCurve(points) : null;
+      const next = { ...curves };
+      const rawPaths: string[] = [];
+      for (const id of ids) {
+        const item = itemById.get(id);
+        for (const p of item?.paths ?? []) {
+          if (value) next[shotKey(item!.dir, p)] = value;
+          else delete next[shotKey(item!.dir, p)];
+          if (isRawPath(p)) rawPaths.push(p);
+        }
+      }
+      set({ curves: next });
+      save();
+      if (settings.xmpSync && rawPaths.length) {
+        void api.syncXmpCurve(rawPaths, value).catch(() => {});
+      }
     },
     setLibrary: (library) => set({ library }),
 
     setCrop: (ids, crop) => {
-      const { items, crops } = get();
+      const { itemById, crops } = get();
       const next = { ...crops };
       for (const id of ids) {
-        const item = items.find((it) => it.id === id);
+        const item = itemById.get(id);
         for (const p of item?.paths ?? []) {
-          if (crop) next[fileName(p)] = crop;
-          else delete next[fileName(p)];
+          if (crop) next[shotKey(item!.dir, p)] = crop;
+          else delete next[shotKey(item!.dir, p)];
         }
       }
       set({ crops: next });
+      save();
+    },
+
+    turn: (ids, by) => {
+      const { itemById, crops, turns } = get();
+      const [nextTurns, nextCrops] = [{ ...turns }, { ...crops }];
+      const seenIds = new Set<string>();
+      for (const id of ids) {
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        const item = itemById.get(id);
+        if (!item) continue;
+        const q = quarter(turnOf(turns, item) + by);
+        const crop = cropOf(crops, item);
+        // The crop was drawn on the photo as it was turned, and stays on the same part of it.
+        const moved = crop && turnRect({ x: crop[0], y: crop[1], w: crop[2], h: crop[3] }, by);
+        for (const p of item.paths) {
+          const key = shotKey(item.dir, p);
+          if (q) nextTurns[key] = q;
+          else delete nextTurns[key];
+          if (crop && moved) nextCrops[key] = crop[4] ? [moved.x, moved.y, moved.w, moved.h, crop[4]] : [moved.x, moved.y, moved.w, moved.h];
+        }
+      }
+      set({ turns: nextTurns, crops: nextCrops });
       save();
     },
 
@@ -430,14 +2233,37 @@ export const useStore = create<State>((set, get) => {
       if (cached) return Promise.resolve(cached);
       let pending = pendingMeta.get(id);
       if (!pending) {
+        const raw = get().itemById.get(id)?.paths.find((p) => p !== id);
+        // A JPEG has no RAW format info, so the RAW beside it is nearly always read too: at the same time, as one after the other doubles the wait on a network share.
+        const early = raw && isRawPath(raw) ? api.readMeta(raw).catch(() => null) : null;
         pending = api
           .readMeta(id)
           .then(async (meta) => {
-            // An edited or re-saved JPEG may have lost its maker notes; the paired RAW still has them.
-            const raw = get().items.find((it) => it.id === id)?.paths.find((p) => p !== id);
-            if ((!meta.af || !meta.look) && raw) {
-              const other = await api.readMeta(raw).catch(() => null);
-              meta = { ...meta, af: meta.af ?? other?.af ?? null, look: meta.look ?? other?.look ?? null };
+            // An edited or re-saved JPEG may have lost its maker notes, RAW format info, or RAW sensor clip capability; the paired RAW still has them.
+            if (raw && (!meta.af || !meta.look || !meta.details?.raw_format || (!meta.raw && isRawPath(raw)))) {
+              const other = await (early ?? api.readMeta(raw).catch(() => null));
+              if (other) {
+                const md = meta.details;
+                const od = other.details;
+                meta = {
+                  ...meta,
+                  af: meta.af ?? other.af ?? null,
+                  look: meta.look ?? other.look ?? null,
+                  raw_clip_supported: !!(meta.raw_clip_supported || other.raw_clip_supported),
+                  exif: {
+                    ...meta.exif,
+                    lens: meta.exif.lens ?? other.exif.lens,
+                    body_serial: meta.exif.body_serial ?? other.exif.body_serial,
+                    lens_serial: meta.exif.lens_serial ?? other.exif.lens_serial,
+                    gps: meta.exif.gps ?? other.exif.gps,
+                  },
+                  details: md && od ? {
+                    ...od,
+                    ...Object.fromEntries(Object.entries(md).filter(([, v]) => v != null && (!Array.isArray(v) || v.length > 0))),
+                    raw_format: od.raw_format ?? md.raw_format,
+                  } as Meta["details"] : (md ?? od ?? null),
+                };
+              }
             }
             set({ metas: { ...get().metas, [id]: meta } });
             return meta;
@@ -449,11 +2275,119 @@ export const useStore = create<State>((set, get) => {
       return pending;
     },
 
-    setSheet: (sheet) => set({ sheet }),
+    checkRawClip: async (id) => {
+      const cur = get().rawClip[id];
+      if (cur === "loading" || (cur && typeof cur === "object")) return;
+      const item = get().itemById.get(id);
+      if (!item?.raw) return;
+      const rawPath = item.paths.find(isRawPath) ?? item.id;
+      set({ rawClip: { ...get().rawClip, [id]: "loading" } });
+      try {
+        const stats = await api.rawClipStats(rawPath);
+        set({ rawClip: { ...get().rawClip, [id]: stats } });
+      } catch {
+        set({ rawClip: { ...get().rawClip, [id]: "error" } });
+      }
+    },
+
+    setSheet: (sheet) => {
+      if (!sheet && offerWaiting) sheet = "update";
+      if (sheet === "update") offerWaiting = false;
+      set({ sheet, ...(sheet === "settings" ? { settingsTab: "general" as SettingsTab } : {}) });
+    },
+
+    openSettings: (tab = "general") => {
+      set({ sheet: "settings", settingsTab: tab });
+    },
+    setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
     notify: (text) => {
       const id = ++toastSeq;
       set({ toast: { id, text } });
       setTimeout(() => get().toast?.id === id && set({ toast: null }), 2600);
+    },
+    flashHud: (event) => {
+      const id = ++hudSeq;
+      clearTimeout(hudTimer);
+      set({ hud: { id, ...event } });
+      hudTimer = setTimeout(() => get().hud?.id === id && set({ hud: null }), 920);
+    },
+    saveToPhotos: async (items) => {
+      if (!items.length) return get().notify("selectFirst");
+      get().notify("savingToPhotos");
+      try {
+        const saved = await api.saveToPhotos(items);
+        get().notify(`savedToPhotos:${saved},${items.filter((it) => it.live).length}`);
+      } catch (e) {
+        get().notify(String(e) === "denied" ? "photosDenied" : `photosFailed:${e}`);
+      }
+    },
+
+    checkUpdate: async (manual = false) => {
+      const { info, update } = get();
+      if (!info?.updater || ["checking", "downloading", "installing"].includes(update.phase)) return;
+      set({ update: { ...update, phase: "checking", error: null } });
+      try {
+        const offer = await api.updateCheck();
+        if (!offer) return set({ update: { ...NO_UPDATE, phase: "current" } });
+        set({ update: { ...NO_UPDATE, phase: offer.ready ? "ready" : "available", offer } });
+        if (manual) return offerUpdate(get);
+        if (offer.ready || offer.version === get().settings.skippedUpdate) return;
+        if (get().settings.checkUpdates) await get().downloadUpdate();
+        else offerUpdate(get);
+      } catch (e) {
+        // A check of its own that fails leaves things as they were.
+        set({ update: manual ? { ...NO_UPDATE, phase: "failed", error: String(e) } : update });
+      }
+    },
+
+    downloadUpdate: async () => {
+      const { offer, phase, restart } = get().update;
+      if (!offer || ["downloading", "ready", "installing"].includes(phase)) return;
+      set({ update: { phase: "downloading", offer, progress: null, error: null, restart } });
+      const off = await listen<UpdateProgress>("update-progress", ({ payload }) => {
+        const now = get().update;
+        if (now.phase === "downloading") set({ update: { ...now, progress: payload } });
+      }).catch(() => null);
+      try {
+        await api.updateDownload();
+        const ready = { ...offer, ready: true };
+        if (get().update.restart) return restartIntoUpdate(ready);
+        set({ update: { ...NO_UPDATE, phase: "ready", offer: ready } });
+        offerUpdate(get);
+      } catch (e) {
+        const error = String(e);
+        set({ update: error === "cancelled" ? { ...NO_UPDATE, phase: "available", offer } : { ...NO_UPDATE, phase: "failed", offer, error } });
+      } finally {
+        off?.();
+      }
+    },
+
+    installUpdate: async () => {
+      const { offer, phase } = get().update;
+      if (!offer || phase === "installing") return;
+      if (phase === "ready") return restartIntoUpdate(offer);
+      if (phase === "downloading") return set({ update: { ...get().update, restart: true } });
+      set({ update: { ...get().update, restart: true } });
+      await get().downloadUpdate();
+    },
+
+    updateLater: () => {
+      const { update } = get();
+      if (update.restart) set({ update: { ...update, restart: false } });
+    },
+
+    cancelUpdate: () => {
+      api.updateCancel().catch(() => {});
+    },
+
+    skipUpdate: () => {
+      const { offer, phase } = get().update;
+      if (offer) get().setSettings({ skippedUpdate: offer.version });
+      if (offer && phase === "ready") {
+        api.updateDiscard().catch(() => {});
+        set({ update: { ...NO_UPDATE, phase: "available", offer: { ...offer, ready: false } } });
+      }
+      get().setSheet(null);
     },
   };
 });

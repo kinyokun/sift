@@ -21,6 +21,8 @@ use std::sync::Arc;
 
 type Ctx = State<Arc<AppState>>;
 
+static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 fn arg<T: serde::de::DeserializeOwned>(args: &Value, key: &str) -> Result<T, String> {
     serde_json::from_value(args.get(key).cloned().unwrap_or(Value::Null)).map_err(|e| format!("{key}: {e}"))
 }
@@ -33,6 +35,8 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
             "platform": std::env::consts::OS, "mobile": false, "version": env!("CARGO_PKG_VERSION"),
             "library": null, "cache_bytes": sift_lib::state::dir_size(&state.cache_dir),
             "nikon_supported": sift_core::nikon::SUPPORTED, "nikon_sdk": state.nikon().is_some(),
+            "live_photo": sift_core::live::EXPORT, "save_to_photos": false, "apple_photos": cfg!(target_os = "macos"), "updater": false,
+            "trash": sift_core::remove::TRASH,
         })),
         "scan_folder" => {
             let dir = PathBuf::from(arg::<String>(args, "path")?);
@@ -40,39 +44,78 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
                 return Err(format!("not a folder: {}", dir.display()));
             }
             state.allow(&dir);
-            json(&commands::scan(&dir, arg(args, "pair")?, arg(args, "preferRaw")?)?)
+            json(&commands::scan_with_state(Some(state), &dir, arg(args, "pair")?, arg(args, "preferRaw")?, arg::<Option<bool>>(args, "deep")?.unwrap_or(false))?)
         }
+        "folder_changes" => json(&commands::changes_of(state, &state.check(&arg::<String>(args, "path")?)?, arg(args, "deep")?)?),
         "read_meta" => json(&sift_core::meta::read(&state.check(&arg::<String>(args, "path")?)?).map_err(|e| e.to_string())?),
-        "read_briefs" => json(&commands::briefs_of(state, &arg::<Vec<String>>(args, "paths")?)),
-        "set_rating" => json(&commands::rate(state, &arg::<Vec<String>>(args, "paths")?, arg(args, "rating")?)?),
-        "locate_eyes" => json(&commands::eyes_of(state, arg(args, "path")?, &arg::<Vec<sift_core::af::AfBox>>(args, "af")?)?),
-        "load_session" => ok(commands::session_of(state, &arg::<String>(args, "folder")?)),
-        "save_session" => {
-            commands::store_session(state, &arg::<String>(args, "folder")?, &arg(args, "session")?)?;
+        "warm_thumbs" => {
+            let run = state.warming.fetch_add(1, Ordering::Relaxed) + 1;
+            protocol::warm_thumbs(state, &arg::<Vec<String>>(args, "paths")?, arg(args, "edge")?, || state.warming.load(Ordering::Relaxed) != run);
             ok(Value::Null)
         }
+        "kept_briefs" => json(&commands::kept_of(state, &arg::<Vec<String>>(args, "paths")?)),
+        "read_briefs" => json(&commands::briefs_of_with(
+            state,
+            &arg::<Vec<String>>(args, "paths")?,
+            arg::<Option<bool>>(args, "fresh")?.unwrap_or(false),
+            arg::<Option<bool>>(args, "background")?.unwrap_or(false),
+        )),
+        "group_shots" => json(&commands::stacks_of(state, &arg::<Vec<String>>(args, "paths")?)),
+        "live_photo_pace" => json(&commands::live_pace(state, &arg::<Vec<String>>(args, "frames")?)),
+        "save_live_photo" => json(&commands::live_photo(state, &arg::<Vec<String>>(args, "frames")?, arg(args, "key")?, arg::<Option<u8>>(args, "turn")?.unwrap_or(0), arg::<Option<bool>>(args, "heif")?.unwrap_or(false), &arg::<Option<Vec<commands::LiveFrame>>>(args, "edits")?.unwrap_or_default(), arg::<Option<bool>>(args, "raw")?.unwrap_or(false), |_| {})?),
+        "set_rating" => json(&commands::rate(state, &arg::<Vec<String>>(args, "paths")?, arg(args, "rating")?)?),
+        "sync_xmp_flag" => json(&commands::write_xmp_flag(state, &arg::<Vec<String>>(args, "paths")?, arg(args, "flag")?)?),
+        "sync_xmp_tags" => json(&commands::write_xmp_tags(state, &arg::<Vec<String>>(args, "paths")?, &arg::<Vec<String>>(args, "tags")?)?),
+        "sync_xmp_exposure" => json(&commands::write_xmp_exposure(state, &arg::<Vec<String>>(args, "paths")?, arg(args, "ev")?)?),
+        "sync_xmp_curve" => json(&commands::write_xmp_curve(state, &arg::<Vec<String>>(args, "paths")?, arg::<Option<String>>(args, "curve")?.as_deref())?),
+        "unlock_photos" => json(&commands::unlock_shots(state, &arg::<Vec<Vec<String>>>(args, "shots")?)?),
+        "delete_photos" => json(&commands::delete_shots(state, &arg::<Vec<Vec<String>>>(args, "shots")?, arg(args, "forGood")?)?),
+        "locate_eyes" => json(&commands::eyes_of(state, arg(args, "path")?, &arg::<Vec<sift_core::af::AfBox>>(args, "af")?)?),
+        "load_session" => ok(commands::session_of(state, &arg::<String>(args, "folder")?)),
+        "save_session" => json(&commands::store_session(state, &arg::<String>(args, "folder")?, arg(args, "session")?, arg::<Option<Vec<String>>>(args, "dirs")?.as_deref())?),
         "last_session" => json(&commands::last_folder(state)),
         "clear_last_session" => {
             commands::forget_last(state);
             ok(Value::Null)
         }
-        "preview_framed" => {
-            let jpeg = commands::framed_preview(state, &arg::<String>(args, "path")?, &arg(args, "options")?)?;
+        "preview_export" => {
+            let options = arg::<Option<sift_core::frame::FrameOptions>>(args, "options")?;
+            let crop = arg::<Option<commands::Crop>>(args, "crop")?;
+            let look = arg::<Option<String>>(args, "look")?;
+            let tone = protocol::Tone::new(arg::<Option<f32>>(args, "ev")?.unwrap_or(0.0), arg::<Option<String>>(args, "curve")?.as_deref());
+            let jpeg = commands::export_preview(state, &arg::<String>(args, "path")?, options.as_ref(), &arg(args, "output")?, arg(args, "turn")?, crop.as_ref(), look.as_deref(), &tone)?;
             Ok(([(header::CONTENT_TYPE, "image/jpeg")], jpeg).into_response())
         }
+        "set_watermark" => {
+            let data = match arg::<Option<Vec<u8>>>(args, "data")? {
+                Some(data) => data,
+                None => std::fs::read(arg::<String>(args, "source")?).map_err(|e| e.to_string())?,
+            };
+            json(&commands::keep_watermark(state, &data)?)
+        }
+        "read_svg" => ok(Value::String(std::fs::read_to_string(arg::<String>(args, "source")?).map_err(|e| e.to_string())?)),
+        "watermark" => Ok(([(header::CONTENT_TYPE, "image/png")], commands::watermark_png(state, &arg::<String>(args, "id")?).unwrap_or_default()).into_response()),
         "export_files" => {
             let plan = arg(args, "plan")?;
             json(&commands::export_shots(state, &arg::<Vec<Vec<String>>>(args, "shots")?, &arg::<String>(args, "dest")?, &plan, |_| {})?)
         }
         "list_looks" => json(&commands::looks_of(state)),
         "save_camera_look" => json(&commands::keep_camera_look(state, &arg::<String>(args, "path")?)?),
+        "add_preset_looks" => {
+            commands::add_presets(state, &arg::<Vec<String>>(args, "keys")?)?;
+            json(&commands::looks_of(state))
+        }
+        "remove_look" => json(&commands::remove_looks_of(state, &[arg::<String>(args, "id")?])),
+        "remove_looks" => json(&commands::remove_looks_of(state, &arg::<Vec<String>>(args, "ids")?)),
         "histogram" => json(&commands::histogram_of(
             state,
             &arg::<String>(args, "path")?,
             arg::<Option<String>>(args, "look")?.as_deref(),
             arg(args, "edge")?,
             arg(args, "crop")?,
+            &protocol::Tone::new(arg::<Option<f32>>(args, "ev")?.unwrap_or(0.0), arg::<Option<String>>(args, "curve")?.as_deref()),
         )?),
+        "raw_clip_stats" => json(&commands::raw_clip_of(state, &arg::<String>(args, "path")?)?),
         "import_looks" => {
             for src in arg::<Vec<String>>(args, "sources")? {
                 let data = std::fs::read(&src).map_err(|e| e.to_string())?;
@@ -81,6 +124,8 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
             json(&commands::looks_of(state))
         }
         "export_names" => json(&commands::names_preview(state, &arg::<Vec<Vec<String>>>(args, "shots")?, &arg(args, "rename")?)?),
+        "rename_photos" => json(&commands::rename_shots(state, &arg::<Vec<Vec<String>>>(args, "shots")?, &arg(args, "rename")?)?),
+        "undo_rename" => json(&commands::unrename(state, &arg::<Vec<(String, String)>>(args, "moves")?)?),
         "find_raws" => {
             state.cancel.store(false, Ordering::Relaxed);
             let (picked, raws, dest) = (arg::<String>(args, "picked")?, arg::<String>(args, "raws")?, arg::<String>(args, "dest")?);
@@ -93,9 +138,22 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
                 let _ = std::fs::remove_dir_all(entry.path()).or_else(|_| std::fs::remove_file(entry.path()));
             }
             state.looks.lock().unwrap().clear();
+            state.shared.forget();
             ok(Value::Null)
         }
-        "clear_cache" | "cancel_task" | "transfer_stop" | "develop_raw" => ok(Value::Null),
+        // Files the system would have asked Sift to open: `dev_open` hands one over, as a double click in Finder would.
+        "take_opened" => ok(json!(std::mem::take(&mut *OPENED.lock().unwrap()))),
+        "dev_open" => {
+            OPENED.lock().unwrap().push(arg::<String>(args, "path")?);
+            ok(Value::Null)
+        }
+        "open_target" => json(&sift_lib::opened::target_of(Path::new(&arg::<String>(args, "path")?))?),
+        // Nothing is opened, dragged or copied from here; what would have been is printed.
+        "open_with" | "drag_out" | "copy_image" => {
+            println!("{cmd} {}", serde_json::to_string(args).unwrap_or_default());
+            ok(Value::Null)
+        }
+        "clear_cache" | "cancel_task" | "transfer_stop" | "develop_raw" | "set_menu_language" => ok(Value::Null),
         "list_albums" => ok(json!([])),
         "export_framed" => json(&commands::frame_files(state, &arg(args, "request")?, |_| {})?),
         "transfer_start" => {
@@ -133,7 +191,26 @@ async fn invoke(State(state): Ctx, UrlPath(cmd): UrlPath<String>, body: Bytes) -
 }
 
 async fn image(State(state): Ctx, uri: Uri) -> Response {
-    let made = tokio::task::spawn_blocking(move || protocol::respond(&state, &uri)).await;
+    if let Some(hit) = protocol::mem_hit(&state, &uri) {
+        return hit.map(axum::body::Body::from);
+    }
+    let fast_state = state.clone();
+    let fast_uri = uri.clone();
+    if let Ok(Some(hit)) = tokio::task::spawn_blocking(move || protocol::fast_hit(&fast_state, &fast_uri)).await {
+        return hit.map(axum::body::Body::from);
+    }
+    let priority = protocol::priority_of(&uri);
+    let Some(_permit) = state.images.acquire(priority).await else {
+        return protocol::busy_response().map(axum::body::Body::from);
+    };
+    let sim_ms: u64 = std::env::var("SIFT_SIMULATE_NAS_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let made = tokio::task::spawn_blocking(move || {
+        if sim_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(sim_ms));
+        }
+        protocol::respond(&state, &uri)
+    })
+    .await;
     match made {
         Ok(response) => response.map(axum::body::Body::from),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),

@@ -35,8 +35,33 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test -p sift-core -p sift-delta --locked
+      - run: cargo clippy -p sift-core -p sift-delta --all-targets --locked
+
+  # The parts only Windows has: its H.264 encoder writing a Live Photo, the
+  # bundled HEIF decoder on the platform that has no other, and updates
+  # replacing a program that is running.
+  core-windows:
+    name: core tests (windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test -p sift-core --locked
-      - run: cargo clippy -p sift-core --all-targets --locked
+        env:
+          SIFT_LIVE_OUT: ${{ runner.temp }}\live-photos
+      - run: cargo test -p sift-delta --locked
+      # The Live Photos the test made, to be checked with Photos on a Mac.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: live-photos-windows-${{ github.sha }}
+          path: ${{ runner.temp }}\live-photos
+          if-no-files-found: warn
+          retention-days: 7
 
   web:
     name: type check and web build

@@ -15,16 +15,21 @@
 //!
 //! ```text
 //! source\t<key>\t<length>\n<length bytes>      a NEF to develop from memory
-//! render\t<max edge>\t<base>\t<47 values>\t<key or ->\t<path>\n
+//! render\t<max edge>\t<base>\t<48 or 49 values>\t<key or ->\t<path>\n
 //! quit\n
 //! ```
 //!
+//! (the helper opens with `ready\t<megabytes of memory in the machine>[\tev]\n`)
 //! and for each `render` either `ok\t<width>\t<height>\t<0|1>\n` followed by
 //! width x height RGB bytes (the flag says the picture was developed from
-//! the bytes sent as `<key>`), or `err\t<why>\n`.
+//! the bytes sent as `<key>`), or `err\t<why>\n`. A `<why>` that starts with
+//! `unsupported: ` means the photo cannot be developed with that Picture
+//! Control at all (one its camera did not have); [`Engine::render`] then fails
+//! with [`Error::Unsupported`], and the look is approximated instead.
 //!
 //! macOS and 64-bit Windows are supported.
 
+use crate::curve::{Curve, NIKON_RECORD};
 use crate::{Error, Result};
 use image::RgbImage;
 use std::path::{Path, PathBuf};
@@ -41,6 +46,9 @@ pub enum Base {
     Portrait,
     Landscape,
     FlexibleColor,
+    /// The camera's Auto: Standard with contrast, saturation and sharpening
+    /// chosen for each picture.
+    Auto,
 }
 
 impl Base {
@@ -55,11 +63,16 @@ impl Base {
             Base::Portrait => "portrait",
             Base::Landscape => "landscape",
             Base::FlexibleColor => "flexible-color",
+            Base::Auto => "auto",
         }
     }
 }
 
 const FLEXIBLE_VALUES: usize = 41;
+
+/// How the helper starts the answer to a render the photo cannot take.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+const UNSUPPORTED: &str = "unsupported: ";
 
 /// How a NEF should be developed. `NaN` in a slider keeps the value recorded
 /// by the camera.
@@ -82,6 +95,12 @@ pub struct Recipe {
     /// given that copy. The fields above are the fallback for files that
     /// cannot take it.
     pub recorded: Option<Vec<u8>>,
+    /// Relative linear RAW exposure compensation in EV (`-5.0..=+5.0`, `0.0` = as shot).
+    pub ev: f64,
+    /// A tone curve, developed as the Picture Control's custom curve (see
+    /// [`with_curve`]): of [`Recipe::recorded`], or of what the camera
+    /// recorded when there is none (Standard's for [`Base::Standard`]).
+    pub curve: Option<Curve>,
 }
 
 /// What [`Engine::render`] produced.
@@ -95,13 +114,17 @@ pub struct Rendered {
 impl Recipe {
     /// A Picture Control with every slider as the camera recorded it.
     pub fn base(base: Base) -> Recipe {
-        Recipe { base, classic: [f64::NAN; 4], detail: [f64::NAN; 3], flexible: [0.0; FLEXIBLE_VALUES], recorded: None }
+        Recipe { base, classic: [f64::NAN; 4], detail: [f64::NAN; 3], flexible: [0.0; FLEXIBLE_VALUES], recorded: None, ev: 0.0, curve: None }
     }
 
-    /// `<base>\t<values>` of a render request.
+    /// `<base>\t<values>` of a render request. Includes the trailing EV value when `with_ev` is set.
     #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
-    fn encode(&self) -> String {
-        let values: Vec<String> = self.classic.iter().chain(&self.detail).chain(&self.flexible).map(|v| v.to_string()).collect();
+    fn encode(&self, with_ev: bool) -> String {
+        let mut values: Vec<String> = self.classic.iter().chain(&self.detail).chain(&self.flexible).map(|v| v.to_string()).collect();
+        if with_ev {
+            let ev = if self.ev.is_finite() { self.ev.clamp(-5.0, 5.0) } else { 0.0 };
+            values.push(ev.to_string());
+        }
         format!("{}\t{}", self.base.name(), values.join(","))
     }
 }
@@ -114,11 +137,14 @@ pub fn handles(path: &Path) -> bool {
 /// Whether Nikon's engine exists for this platform at all.
 pub const SUPPORTED: bool = cfg!(any(target_os = "macos", all(windows, target_arch = "x86_64")));
 
-/// Client for the helper process. One request runs at a time.
+/// Client for the helper program. A render asked for while one is running
+/// (the look wall asks for two tiles at a time) goes to a second helper:
+/// two of them develop about one and a half times as many pictures as one
+/// in the same time, and a third makes all of them slower.
 pub struct Engine {
     root: PathBuf,
     #[cfg(any(target_os = "macos", windows))]
-    helper: std::sync::Mutex<Option<client::Helper>>,
+    pool: client::Pool,
 }
 
 impl Engine {
@@ -146,7 +172,7 @@ impl Engine {
         Engine {
             root,
             #[cfg(any(target_os = "macos", windows))]
-            helper: std::sync::Mutex::new(None),
+            pool: client::Pool::default(),
         }
     }
 
@@ -159,21 +185,20 @@ impl Engine {
     pub fn render(&self, nef: &Path, recipe: &Recipe, max_edge: u32) -> Result<Rendered> {
         #[cfg(any(target_os = "macos", windows))]
         {
-            let mut slot = self.helper.lock().unwrap();
             // A helper that died (or a first failure) gets one fresh start.
             for attempt in 0..2 {
-                if slot.is_none() {
-                    *slot = Some(client::Helper::start(&self.root)?);
+                let mut lease = self.pool.lease(nef);
+                if lease.helper.is_none() {
+                    lease.helper = Some(self.pool.start(&self.root)?);
                 }
-                match slot.as_mut().unwrap().render(nef, recipe, max_edge) {
-                    Err(client::Failure::Broken(e)) if attempt == 0 => {
-                        let _ = e;
-                        *slot = None;
-                    }
+                match lease.helper.as_mut().unwrap().render(&self.pool, nef, recipe, max_edge) {
                     Err(client::Failure::Broken(e)) => {
-                        *slot = None;
-                        return Err(Error::Decode(format!("Nikon SDK helper stopped: {e}")));
+                        lease.helper = None;
+                        if attempt == 1 {
+                            return Err(Error::Decode(format!("Nikon SDK helper stopped: {e}")));
+                        }
                     }
+                    Err(client::Failure::Refused(e)) if e.starts_with(UNSUPPORTED) => return Err(Error::Unsupported("the photo's camera has no such Picture Control")),
                     Err(client::Failure::Refused(e)) => return Err(Error::Decode(format!("Nikon SDK: {e}"))),
                     Ok(img) => return Ok(img),
                 }
@@ -187,13 +212,23 @@ impl Engine {
         }
     }
 
+    /// Lets go of `photos`: a helper keeps the photo it developed last open,
+    /// and Windows does not move or delete a file that is. The helper starts
+    /// again when it is next needed.
+    pub fn release(&self, photos: &[PathBuf]) {
+        #[cfg(any(target_os = "macos", windows))]
+        self.pool.release(photos);
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let _ = photos;
+    }
+
     /// Starts the helper and lets the SDK initialise; fails if it cannot.
     pub fn check(&self) -> Result<()> {
         #[cfg(any(target_os = "macos", windows))]
         {
-            let mut slot = self.helper.lock().unwrap();
-            if slot.is_none() {
-                *slot = Some(client::Helper::start(&self.root)?);
+            let mut lease = self.pool.lease(Path::new(""));
+            if lease.helper.is_none() {
+                lease.helper = Some(self.pool.start(&self.root)?);
             }
             Ok(())
         }
@@ -362,6 +397,7 @@ pub fn record_look(nef: &mut [u8], np3: &[u8]) -> Result<()> {
         0x064d => b"MONOCHROME",
         0x0486 => b"PORTRAIT",
         0x04c7 => b"LANDSCAPE",
+        0x02cf => b"AUTO",
         _ => return Err(bad("unknown base Picture Control")),
     };
 
@@ -428,6 +464,85 @@ pub fn record_look(nef: &mut [u8], np3: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// The NP3 file `np3` with `curve` as its custom tone curve, so that
+/// [`record_look`] has the SDK develop it. A curve already in the look comes
+/// first and `curve` after it, as one curve. With `standard`, or when the
+/// look is Auto (whose curve the camera picks for each picture), the look
+/// becomes Standard with its usual sliders.
+///
+/// Like Picture Control Utility, the SDK only develops a custom curve when
+/// the sliders the curve stands in for are marked as not set: contrast and
+/// brightness of a classic Picture Control, and contrast, highlights,
+/// shadows, white and black level of Flexible Color. Their values are lost
+/// with the curve.
+pub fn with_curve(np3: &[u8], curve: &Curve, standard: bool) -> Result<Vec<u8>> {
+    let bad = |what: &str| Error::Decode(format!("cannot add a tone curve: {what}"));
+    if np3.len() < 12 || !np3.starts_with(b"NCP") {
+        return Err(bad("not an NP3 file"));
+    }
+    let mut records: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut pos = 4;
+    while pos + 8 <= np3.len() {
+        let word = |o: usize| u32::from_be_bytes(np3[o..o + 4].try_into().unwrap());
+        let (tag, len) = (word(pos), word(pos + 4) as usize);
+        if tag == 0 || pos + 8 + len > np3.len() {
+            break;
+        }
+        records.push((tag, np3[pos + 8..pos + 8 + len].to_vec()));
+        pos += 8 + len;
+    }
+    fn set(records: &mut Vec<(u32, Vec<u8>)>, tag: u32, value: &[u8]) {
+        match records.iter_mut().find(|r| r.0 == tag) {
+            Some(r) => r.1 = value.to_vec(),
+            None => records.push((tag, value.to_vec())),
+        }
+    }
+    let base = records.iter().find(|r| r.0 == 0x300 && r.1.len() >= 2).map(|r| u16::from_be_bytes([r.1[0], r.1[1]])).ok_or_else(|| bad("no base Picture Control"))?;
+    let base = if standard || base == 0x02cf {
+        set(&mut records, 0x100, b"0310");
+        set(&mut records, 0x300, &[0, 1]);
+        for (tag, value) in [(0xa00, [0x80, 4]), (0xb00, [0x80, 4]), (0x600, [0x8c, 4]), (0x1600, [0x88, 4]), (0x700, [0x84, 4]), (0x1700, [0xff, 4]), (0x1800, [0xff, 4])] {
+            set(&mut records, tag, &value);
+        }
+        for tag in [0xf00, 0x1000, 0x1100, 0x1200, 0x1300] {
+            set(&mut records, tag, &[0xff, 1]);
+        }
+        0x0001
+    } else {
+        base
+    };
+    if base == 0x0020 {
+        for tag in [0x1900, 0x1a00, 0x1b00, 0x1c00, 0x1d00] {
+            set(&mut records, tag, &[1, 1]);
+        }
+    } else {
+        set(&mut records, 0x800, &[1, 4]);
+        set(&mut records, 0x900, &[1, 4]);
+    }
+    // The look's own curve, from its samples (what NX Studio also writes).
+    let own = records.iter().find(|r| r.0 == 2 && r.1.len() == NIKON_RECORD && r.1[8] >= 2).map(|r| {
+        let s: Vec<f64> = r.1[64..].chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]]) as f64 / 32767.0 * 255.0).collect();
+        move |x: f64| {
+            let p = (x / 255.0 * 256.0).clamp(0.0, 256.0);
+            let i = (p as usize).min(255);
+            s[i] + (s[i + 1] - s[i]) * (p - i as f64)
+        }
+    });
+    let curve = match own {
+        Some(first) => curve.after(first),
+        None => curve.clone(),
+    };
+    set(&mut records, 2, &curve.nikon_record());
+    let mut out = b"NCP\0".to_vec();
+    for (tag, value) in &records {
+        out.extend_from_slice(&tag.to_be_bytes());
+        out.extend_from_slice(&(value.len() as u32).to_be_bytes());
+        out.extend_from_slice(value);
+    }
+    out.extend_from_slice(&[0; 4]);
+    Ok(out)
+}
+
 /// The helper program, relative to the root (see [`Engine::bundled`]). The
 /// SDK looks for its own files around the program that loads it, so on macOS
 /// it sits where a bundle's executables do.
@@ -444,6 +559,7 @@ mod client {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::process::{Child, Command, Stdio};
+    use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
     pub enum Failure {
@@ -457,9 +573,12 @@ mod client {
         child: Child,
         out: TcpStream,
         answers: BufReader<TcpStream>,
-        /// The file last read, so that trying one look after another on a
-        /// photo reads it (often from a network share) only once.
-        file: Option<Source>,
+        /// Megabytes of memory in the machine, as the helper reports it.
+        memory: u64,
+        /// True when the helper advertised RAW exposure compensation support in its `ready` line.
+        supports_ev: bool,
+        /// The photo it developed last and still has open.
+        photo: Option<PathBuf>,
         /// Key of the bytes the helper holds.
         sent: Option<u64>,
     }
@@ -470,12 +589,87 @@ mod client {
         bytes: Vec<u8>,
     }
 
+    /// The helpers that are running, and the ones waiting for work.
+    #[derive(Default)]
+    pub struct Pool {
+        helpers: Mutex<Helpers>,
+        freed: Condvar,
+        /// The file last read, so that trying one look after another on a
+        /// photo reads it (often from a network share) only once, whichever
+        /// helper develops it.
+        file: Mutex<Option<Arc<Source>>>,
+    }
+
+    #[derive(Default)]
+    struct Helpers {
+        /// Longest idle first.
+        idle: Vec<Helper>,
+        busy: usize,
+        /// The machine has room for two.
+        two: bool,
+    }
+
+    /// A helper taken out of the pool for one request; `None` asks the
+    /// holder to start one (or says the one it had is gone).
+    pub struct Lease<'a> {
+        pool: &'a Pool,
+        pub helper: Option<Helper>,
+    }
+
+    /// A second helper needs cores of its own and this much memory in the
+    /// machine, in megabytes: each takes 1 to 1.6 GB for a 45-megapixel file.
+    const CORES_FOR_TWO: usize = 8;
+    const MEMORY_FOR_TWO: u64 = 12 * 1024;
+
+    impl Pool {
+        /// Starts a helper; what it says about the machine decides whether
+        /// a second one may run beside it.
+        pub fn start(&self, root: &Path) -> Result<Helper> {
+            let helper = Helper::start(root)?;
+            let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+            if cores >= CORES_FOR_TWO && helper.memory >= MEMORY_FOR_TWO {
+                self.helpers.lock().unwrap().two = true;
+            }
+            Ok(helper)
+        }
+
+        /// Waits for a free helper, preferably the one that has `nef` open:
+        /// it develops the next look without decoding the photo again.
+        pub fn lease(&self, nef: &Path) -> Lease<'_> {
+            let mut helpers = self.helpers.lock().unwrap();
+            loop {
+                let at = helpers.idle.iter().position(|h| h.photo.as_deref() == Some(nef)).or((!helpers.idle.is_empty()).then_some(0));
+                if at.is_some() || helpers.busy < 1 + helpers.two as usize {
+                    helpers.busy += 1;
+                    return Lease { pool: self, helper: at.map(|i| helpers.idle.remove(i)) };
+                }
+                helpers = self.freed.wait(helpers).unwrap();
+            }
+        }
+    }
+
+    impl Pool {
+        /// Stops the idle helpers that have one of `photos` open.
+        pub fn release(&self, photos: &[PathBuf]) {
+            self.helpers.lock().unwrap().idle.retain(|h| !h.photo.as_ref().is_some_and(|open| photos.contains(open)));
+        }
+    }
+
+    impl Drop for Lease<'_> {
+        fn drop(&mut self) {
+            let mut helpers = self.pool.helpers.lock().unwrap();
+            helpers.busy -= 1;
+            helpers.idle.extend(self.helper.take());
+            self.pool.freed.notify_one();
+        }
+    }
+
     /// How long the helper may take to connect, and then to load the SDK.
     const CONNECT: Duration = Duration::from_secs(20);
     const START: Duration = Duration::from_secs(120);
 
     impl Helper {
-        pub fn start(root: &Path) -> Result<Helper> {
+        fn start(root: &Path) -> Result<Helper> {
             let exe = root.join(HELPER);
             // The helper connects back to this socket and proves it is ours
             // with a token only it was told.
@@ -496,7 +690,7 @@ mod client {
                 command.creation_flags(CREATE_NO_WINDOW);
             }
             let mut child = command.spawn()?;
-            let started = (|| -> std::result::Result<(TcpStream, BufReader<TcpStream>), String> {
+            let started = (|| -> std::result::Result<(TcpStream, BufReader<TcpStream>, u64, bool), String> {
                 listener.set_nonblocking(true).map_err(|e| e.to_string())?;
                 let begun = Instant::now();
                 let (out, mut answers) = loop {
@@ -525,16 +719,19 @@ mod client {
                 };
                 let mut line = String::new();
                 answers.read_line(&mut line).map_err(|e| e.to_string())?;
-                if line.trim() != "ready" {
+                let mut words = line.trim().split('\t');
+                if words.next() != Some("ready") {
                     return Err(line.trim().strip_prefix("err\t").unwrap_or("no answer").to_string());
                 }
+                let memory = words.next().and_then(|mb| mb.parse().ok()).unwrap_or(0);
+                let supports_ev = words.any(|cap| cap.split(',').any(|c| c == "ev"));
                 // A full-size render takes as long as it takes.
                 out.set_read_timeout(None).map_err(|e| e.to_string())?;
                 let _ = out.set_nodelay(true);
-                Ok((out, answers))
+                Ok((out, answers, memory, supports_ev))
             })();
             match started {
-                Ok((out, answers)) => Ok(Helper { child, out, answers, file: None, sent: None }),
+                Ok((out, answers, memory, supports_ev)) => Ok(Helper { child, out, answers, memory, supports_ev, photo: None, sent: None }),
                 Err(why) => {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -543,15 +740,16 @@ mod client {
             }
         }
 
-        pub fn render(&mut self, nef: &Path, recipe: &Recipe, max_edge: u32) -> std::result::Result<Rendered, Failure> {
+        pub fn render(&mut self, pool: &Pool, nef: &Path, recipe: &Recipe, max_edge: u32) -> std::result::Result<Rendered, Failure> {
             let broken = |e: std::io::Error| Failure::Broken(e.to_string());
+            if recipe.ev.abs() > 1e-4 && !self.supports_ev {
+                return Err(Failure::Refused("this Nikon helper version does not support RAW EV".into()));
+            }
             let path = nef.to_str().ok_or_else(|| Failure::Refused("file name is not valid UTF-8".into()))?;
-            let key = match &recipe.recorded {
-                Some(np3) => self.send_recorded(nef, np3).map_err(broken)?,
-                None => None,
-            };
+            let key = if recipe.recorded.is_some() || recipe.curve.is_some() { self.send_recorded(pool, nef, recipe).map_err(broken)? } else { None };
+            self.photo = Some(nef.to_path_buf());
             let key = key.map_or("-".to_string(), |k| format!("{k:016x}"));
-            self.out.write_all(format!("render\t{max_edge}\t{}\t{key}\t{path}\n", recipe.encode()).as_bytes()).map_err(broken)?;
+            self.out.write_all(format!("render\t{max_edge}\t{}\t{key}\t{path}\n", recipe.encode(self.supports_ev)).as_bytes()).map_err(broken)?;
             let mut line = String::new();
             if self.answers.read_line(&mut line).map_err(broken)? == 0 {
                 return Err(Failure::Broken("no answer".into()));
@@ -574,26 +772,40 @@ mod client {
     }
 
     impl Helper {
-        /// Hands the helper a copy of `nef` with the look `np3` recorded in
-        /// it, unless it already has that copy. `None` when the file cannot
-        /// take the look (or be read): it is then developed from the
-        /// recipe's settings.
-        fn send_recorded(&mut self, nef: &Path, np3: &[u8]) -> std::io::Result<Option<u64>> {
+        /// Hands the helper a copy of `nef` with the recipe's look (and
+        /// curve) recorded in it, unless it already has that copy. `None`
+        /// when the file cannot take the look (or be read): it is then
+        /// developed from the recipe's settings.
+        fn send_recorded(&mut self, pool: &Pool, nef: &Path, recipe: &Recipe) -> std::io::Result<Option<u64>> {
             use std::hash::{Hash, Hasher};
             let stamp = std::fs::metadata(nef).ok().map(|m| (m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH)));
+            let standard = recipe.recorded.is_none() && recipe.base == Base::Standard;
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            (nef, stamp, np3).hash(&mut hasher);
+            (nef, stamp, &recipe.recorded, &recipe.curve, standard).hash(&mut hasher);
             let key = hasher.finish();
             if self.sent == Some(key) {
                 return Ok(Some(key));
             }
-            if !self.file.as_ref().is_some_and(|f| f.path == nef && f.stamp == stamp) {
-                self.file = None;
-                let Ok(bytes) = std::fs::read(nef) else { return Ok(None) };
-                self.file = Some(Source { path: nef.to_path_buf(), stamp, bytes });
-            }
-            let mut copy = self.file.as_ref().unwrap().bytes.clone();
-            if record_look(&mut copy, np3).is_err() {
+            let source = {
+                // Held while reading: a second helper asked for the same photo waits for these bytes.
+                let mut file = pool.file.lock().unwrap();
+                match file.as_ref().filter(|f| f.path == nef && f.stamp == stamp) {
+                    Some(known) => known.clone(),
+                    None => {
+                        *file = None;
+                        let Ok(bytes) = std::fs::read(nef) else { return Ok(None) };
+                        file.insert(Arc::new(Source { path: nef.to_path_buf(), stamp, bytes })).clone()
+                    }
+                }
+            };
+            let look = match (&recipe.recorded, &recipe.curve) {
+                (Some(np3), None) => Ok(np3.clone()),
+                (Some(np3), Some(curve)) => with_curve(np3, curve, false),
+                (None, Some(curve)) => recorded_look(&source.bytes).and_then(|np3| with_curve(&np3, curve, standard)),
+                (None, None) => return Ok(None),
+            };
+            let mut copy = source.bytes.clone();
+            if look.and_then(|np3| record_look(&mut copy, &np3)).is_err() {
                 return Ok(None);
             }
             self.out.write_all(format!("source\t{key:016x}\t{}\n", copy.len()).as_bytes())?;
@@ -726,16 +938,59 @@ mod tests {
     }
 
     #[test]
+    fn a_curve_goes_into_the_look_and_frees_the_sliders_it_stands_in_for() {
+        let records = |np3: &[u8]| -> std::collections::HashMap<u32, Vec<u8>> {
+            let (mut out, mut pos) = (std::collections::HashMap::new(), 4);
+            while pos + 8 <= np3.len() {
+                let word = |o: usize| u32::from_be_bytes(np3[o..o + 4].try_into().unwrap());
+                let (tag, len) = (word(pos), word(pos + 4) as usize);
+                if tag == 0 {
+                    break;
+                }
+                out.insert(tag, np3[pos + 8..pos + 8 + len].to_vec());
+                pos += 8 + len;
+            }
+            out
+        };
+        let s = Curve::new([[0, 0], [64, 30], [192, 225], [255, 255]]).unwrap();
+        // The Auto shot of the skeleton becomes Standard, contrast and brightness not set.
+        let shot = recorded_look(&nef(true)).unwrap();
+        let curved = with_curve(&shot, &s, false).unwrap();
+        let r = records(&curved);
+        assert_eq!((&r[&0x300][..], &r[&0x800][..], &r[&0x900][..], &r[&0x600][..]), (&[0, 1][..], &[1, 4][..], &[1, 4][..], &[0x8c, 4][..]));
+        assert_eq!(r[&2], s.nikon_record());
+        let mut file = nef(true);
+        record_look(&mut file, &curved).unwrap();
+        assert!(file[44 + 10 + 50 + 28..].starts_with(b"STANDARD\0"));
+        assert_eq!(&file[file.len() - NIKON_RECORD..], &s.nikon_record()[..]);
+
+        // Flexible Color keeps its base and gives up its tone sliders; a curve it had comes first.
+        let np3 = [b"NCP\0".to_vec(), rec(0x300, &[0, 0x20]), rec(0x1900, &[0x90, 1]), rec(0x1e00, &[0xb8, 1]), rec(2, &Curve::new([[0, 40], [255, 255]]).unwrap().nikon_record()), vec![0; 4]].concat();
+        let r = records(&with_curve(&np3, &Curve::identity(), false).unwrap());
+        assert_eq!((&r[&0x300][..], &r[&0x1900][..], &r[&0x1e00][..]), (&[0, 0x20][..], &[1, 1][..], &[0xb8, 1][..]));
+        let combined = &r[&2];
+        assert_eq!((combined[8], combined[9], combined[10]), (20, 0, 40), "the look's lift stays");
+        assert!(with_curve(b"not a look", &s, false).is_err());
+    }
+
+    #[test]
     fn a_recipe_is_one_field_of_names_and_one_of_numbers() {
         let mut recipe = Recipe::base(Base::FlexibleColor);
         recipe.classic[2] = -0.75;
         recipe.flexible[40] = 17.0;
-        let line = recipe.encode();
-        let (base, values) = line.split_once('\t').unwrap();
+        recipe.ev = -1.5;
+        let legacy = recipe.encode(false);
+        let (base, values) = legacy.split_once('\t').unwrap();
         assert_eq!(base, "flexible-color");
         let values: Vec<&str> = values.split(',').collect();
         assert_eq!(values.len(), 7 + FLEXIBLE_VALUES);
         assert_eq!((values[0], values[2], values[47]), ("NaN", "-0.75", "17"));
-        assert!(!line.contains('\n') && line.matches('\t').count() == 1);
+        assert!(!legacy.contains('\n') && legacy.matches('\t').count() == 1);
+
+        let with_ev = recipe.encode(true);
+        let (_, vals_ev) = with_ev.split_once('\t').unwrap();
+        let vals_ev: Vec<&str> = vals_ev.split(',').collect();
+        assert_eq!(vals_ev.len(), 8 + FLEXIBLE_VALUES);
+        assert_eq!(vals_ev[48], "-1.5");
     }
 }

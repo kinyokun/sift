@@ -1,6 +1,6 @@
 //! Colour looks that can be applied to a photo: lookup tables (Adobe
-//! `.cube`, Autodesk `.3dl`, HaldCLUT `.png`) and Nikon Picture Controls
-//! (`.NP3`, the format of Imaging Cloud recipes).
+//! `.cube`, Autodesk `.3dl`, Panasonic `.vlt`, HaldCLUT `.png`) and Nikon
+//! Picture Controls (`.NP3`, the format of Imaging Cloud recipes).
 //!
 //! Every look becomes one sRGB -> sRGB 3D lookup table. Lookup-table files
 //! are applied exactly. NP3 files only store slider values; Nikon's own maths is
@@ -48,48 +48,97 @@ impl Lut3 {
         Lut3 { size, data }
     }
 
-    fn at(&self, r: usize, g: usize, b: usize) -> [f32; 3] {
-        self.data[(b * self.size + g) * self.size + r]
+    /// Builds a 256-entry L1-friendly table mapping 8-bit channel values to
+    /// `(lower_grid_index, fractional_weight)`, avoiding per-pixel divisions and clamps.
+    fn axis_table(&self) -> [(usize, f32); 256] {
+        let max_i = self.size - 2;
+        let scale = (self.size - 1) as f32 / 255.0;
+        std::array::from_fn(|v| {
+            let p = v as f32 * scale;
+            let i = (p as usize).min(max_i);
+            (i, p - i as f32)
+        })
     }
 
-    /// Trilinear lookup of one 8-bit pixel.
+    /// Trilinear lookup of one 8-bit pixel (convenience wrapper).
+    #[cfg(test)]
     fn map(&self, px: [u8; 3]) -> [u8; 3] {
-        let top = (self.size - 1) as f32;
-        let pos = px.map(|v| v as f32 / 255.0 * top);
-        let lo = pos.map(|p| (p as usize).min(self.size - 2));
-        let f = [pos[0] - lo[0] as f32, pos[1] - lo[1] as f32, pos[2] - lo[2] as f32];
-        let mut out = [0f32; 3];
-        for (db, wb) in [(0, 1.0 - f[2]), (1, f[2])] {
-            for (dg, wg) in [(0, 1.0 - f[1]), (1, f[1])] {
-                for (dr, wr) in [(0, 1.0 - f[0]), (1, f[0])] {
-                    let v = self.at(lo[0] + dr, lo[1] + dg, lo[2] + db);
-                    let w = wr * wg * wb;
-                    for c in 0..3 {
-                        out[c] += v[c] * w;
-                    }
-                }
-            }
-        }
-        out.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
+        self.map_with(px, &self.axis_table())
     }
 
-    /// Applies the look to every pixel, using all CPU cores.
+    /// Trilinear lookup of one 8-bit pixel (unrolled 8-corner interpolation).
+    #[inline(always)]
+    fn map_with(&self, px: [u8; 3], axis: &[(usize, f32); 256]) -> [u8; 3] {
+        let s = self.size;
+        let (r0, fr) = axis[px[0] as usize];
+        let (g0, fg) = axis[px[1] as usize];
+        let (b0, fb) = axis[px[2] as usize];
+        let stride_b = s * s;
+        let base = b0 * stride_b + g0 * s + r0;
+        let d = &self.data;
+        let c000 = d[base];
+        let c100 = d[base + 1];
+        let c010 = d[base + s];
+        let c110 = d[base + s + 1];
+        let b1 = base + stride_b;
+        let c001 = d[b1];
+        let c101 = d[b1 + 1];
+        let c011 = d[b1 + s];
+        let c111 = d[b1 + s + 1];
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        [0, 1, 2].map(|c| {
+            let c00 = lerp(c000[c], c100[c], fr);
+            let c10 = lerp(c010[c], c110[c], fr);
+            let c01 = lerp(c001[c], c101[c], fr);
+            let c11 = lerp(c011[c], c111[c], fr);
+            let c0 = lerp(c00, c10, fg);
+            let c1 = lerp(c01, c11, fg);
+            (lerp(c0, c1, fb).clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+        })
+    }
+
+    /// Applies the look in place, using rayon's thread pool for large images.
     pub fn apply(&self, img: &mut RgbImage) {
-        let row = img.width() as usize * 3;
-        if row == 0 {
+        use rayon::prelude::*;
+        let samples = img.as_flat_samples_mut().samples;
+        if samples.is_empty() {
             return;
         }
-        let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let rows_per_part = (img.height() as usize).div_ceil(workers).max(1);
-        std::thread::scope(|s| {
-            for part in img.as_flat_samples_mut().samples.chunks_mut(rows_per_part * row) {
-                s.spawn(move || {
-                    for px in part.as_chunks_mut::<3>().0 {
-                        *px = self.map(*px);
+        let axis = self.axis_table();
+        if samples.len() < (3 << 16) {
+            for px in samples.as_chunks_mut::<3>().0 {
+                *px = self.map_with(*px, &axis);
+            }
+        } else {
+            samples.par_chunks_mut(3 << 15).for_each(|part| {
+                for px in part.as_chunks_mut::<3>().0 {
+                    *px = self.map_with(*px, &axis);
+                }
+            });
+        }
+    }
+
+    /// Applies the look from `src` directly into a freshly allocated `RgbImage`
+    /// in parallel stripes, avoiding an extra full-image clone pass.
+    pub fn apply_copy(&self, src: &RgbImage) -> RgbImage {
+        use rayon::prelude::*;
+        let raw = src.as_raw();
+        let mut dst = vec![0u8; raw.len()];
+        if !raw.is_empty() {
+            let axis = self.axis_table();
+            if raw.len() < (3 << 16) {
+                for (s, d) in raw.as_chunks::<3>().0.iter().zip(dst.as_chunks_mut::<3>().0.iter_mut()) {
+                    *d = self.map_with(*s, &axis);
+                }
+            } else {
+                raw.par_chunks(3 << 15).zip(dst.par_chunks_mut(3 << 15)).for_each(|(sc, dc)| {
+                    for (s, d) in sc.as_chunks::<3>().0.iter().zip(dc.as_chunks_mut::<3>().0.iter_mut()) {
+                        *d = self.map_with(*s, &axis);
                     }
                 });
             }
-        });
+        }
+        RgbImage::from_raw(src.width(), src.height(), dst).expect("same dimensions")
     }
 }
 
@@ -172,6 +221,69 @@ pub fn parse_3dl(text: &str) -> Result<Lut3> {
     Ok(Lut3::from_fn_index(size, |r, g, b| rows[(r * size + g) * size + b].map(|v| v / max)))
 }
 
+/// Parses a Panasonic Varicam / LUMIX Real Time LUT `.vlt` file: ASCII header
+/// (`LUT_3D_SIZE N`, optional `LUT_3D_INPUT_RANGE` / `DOMAIN_MIN` / `DOMAIN_MAX`),
+/// followed by `N^3` RGB triples (12-bit 0..4095 integers, 10-bit 0..1023, or
+/// normalized 0..1 floats) with red varying fastest.
+pub fn parse_vlt(text: &str) -> Result<Lut3> {
+    let bad = || Error::Decode("not a valid .vlt lookup table".into());
+    let mut size3 = 0usize;
+    let (mut lo, mut hi) = ([0f32; 3], [1f32; 3]);
+    let mut has_domain = false;
+    let mut rows: Vec<[f32; 3]> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with("TITLE") {
+            continue;
+        }
+        let mut words = line.split_whitespace();
+        let first = words.next().unwrap_or("");
+        let nums: Vec<f32> = words.filter_map(|w| w.parse().ok()).collect();
+        match first {
+            "LUT_3D_SIZE" => size3 = *nums.first().ok_or_else(bad)? as usize,
+            "DOMAIN_MIN" if nums.len() == 3 => {
+                lo = [nums[0], nums[1], nums[2]];
+                has_domain = true;
+            }
+            "DOMAIN_MAX" if nums.len() == 3 => {
+                hi = [nums[0], nums[1], nums[2]];
+                has_domain = true;
+            }
+            "LUT_3D_INPUT_RANGE" | "LUT_3D_OUTPUT_RANGE" | "VLT_VERSION" => {}
+            _ => {
+                if let (Ok(r), 2) = (first.parse::<f32>(), nums.len()) {
+                    rows.push([r, nums[0], nums[1]]);
+                }
+            }
+        }
+    }
+    let size = if size3 > 0 {
+        size3
+    } else {
+        (rows.len() as f64).cbrt().round() as usize
+    };
+    if !(2..=256).contains(&size) || rows.len() != size * size * size {
+        return Err(bad());
+    }
+    let data: Vec<[f32; 3]> = if has_domain {
+        rows.into_iter().map(|v| [0, 1, 2].map(|c| (v[c] - lo[c]) / (hi[c] - lo[c]).max(1e-6))).collect()
+    } else {
+        let peak = rows.iter().flatten().fold(0f32, |m, v| m.max(*v));
+        let scale = if peak <= 1.0001 {
+            1.0
+        } else if peak <= 4095.0 {
+            // Standard Panasonic Varicam / LUMIX Real Time LUT uses 12-bit 0..=4095.
+            4095.0
+        } else if peak <= 65535.0 {
+            65535.0
+        } else {
+            return Err(bad());
+        };
+        rows.into_iter().map(|v| v.map(|c| c / scale)).collect()
+    };
+    Ok(Lut3 { size, data })
+}
+
 /// Largest HaldCLUT level accepted (level 12 is a 144-point cube).
 const MAX_HALD_LEVEL: u32 = 12;
 
@@ -224,6 +336,41 @@ pub struct Np3 {
     pub detail: [Option<f32>; 3],
     /// The file itself, for [`crate::nikon::record_look`].
     pub file: Vec<u8>,
+    /// Every Flexible Color value and all three sharpening values are given:
+    /// nothing is left for the camera's own setting to fill in.
+    pub spelled_out: bool,
+    /// Nothing but a name and a base: one of the camera's own Picture
+    /// Controls as it comes ([`preset_np3`]).
+    pub bare: bool,
+}
+
+/// The camera's own Picture Controls, offered as looks of their own: the name
+/// the helper knows the base by, its code in a file, its name in the camera.
+pub const PRESETS: [(&str, u16, &str); 8] = [
+    ("standard", 0x0001, "Standard"),
+    ("neutral", 0x03c2, "Neutral"),
+    ("vivid", 0x00c3, "Vivid"),
+    ("monochrome", 0x064d, "Monochrome"),
+    ("portrait", 0x0486, "Portrait"),
+    ("landscape", 0x04c7, "Landscape"),
+    ("auto", 0x02cf, "Auto"),
+    ("flexible-color", 0x0020, "Flexible Color"),
+];
+
+/// An NP3 file holding one of [`PRESETS`] by its name, every value left to
+/// the Picture Control's own defaults.
+pub fn preset_np3(key: &str) -> Option<Vec<u8>> {
+    let (_, code, name) = PRESETS.iter().find(|p| p.0 == key)?;
+    let mut field = name.as_bytes().to_vec();
+    field.resize(20, 0);
+    let mut out = b"NCP\0".to_vec();
+    for (tag, value) in [(0x100, &b"0310"[..]), (TAG_NAME, &field), (TAG_BASE, &code.to_be_bytes())] {
+        out.extend_from_slice(&u32::to_be_bytes(tag));
+        out.extend_from_slice(&(value.len() as u32).to_be_bytes());
+        out.extend_from_slice(value);
+    }
+    out.extend_from_slice(&[0; 4]);
+    Some(out)
 }
 
 /// Hue centres of the colour blender bands, in degrees.
@@ -260,7 +407,9 @@ fn base_offsets(base: u16) -> (f32, f32) {
     match base {
         0x00c3 => (22.0, 28.0),  // Vivid
         0x03c2 => (-18.0, -8.0), // Neutral
-        _ => (0.0, 0.0),         // Standard, Flexible Color and others
+        0x0486 => (-8.0, -6.0),  // Portrait
+        0x04c7 => (12.0, 18.0),  // Landscape
+        _ => (0.0, 0.0),         // Standard, Monochrome, Flexible Color and others
     }
 }
 
@@ -270,6 +419,9 @@ pub fn parse_np3(buf: &[u8]) -> Result<Np3> {
     }
     let mut np3 = Np3 { file: buf.to_vec(), ..Np3::default() };
     let (mut classic, mut base) = ([0f32; 4], 0u16);
+    // One bit for each value [`Np3::spelled_out`] asks for.
+    let mut given = 0u32;
+    let mut bare = true;
     let mut pos = 4;
     while pos + 8 <= buf.len() {
         let word = |o: usize| u32::from_be_bytes(buf[o..o + 4].try_into().unwrap());
@@ -279,6 +431,7 @@ pub fn parse_np3(buf: &[u8]) -> Result<Np3> {
         }
         let v = &buf[pos + 8..pos + 8 + len];
         pos += 8 + len;
+        bare &= matches!(tag, 0x100 | TAG_NAME | TAG_BASE);
         // Two-byte sliders are (value, divisor).
         let stored = || slider_opt(v[0]).map(|s| s / (*v.get(1).unwrap_or(&1)).max(1) as f32);
         let scaled = || stored().unwrap_or(0.0);
@@ -290,11 +443,14 @@ pub fn parse_np3(buf: &[u8]) -> Result<Np3> {
                 np3.curve = Some(raw.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect());
             }
             TAG_BLENDER if len >= 24 => {
+                given |= (v[..24].iter().all(|b| slider_opt(*b).is_some()) as u32) << 9;
                 for (i, band) in np3.blender.iter_mut().enumerate() {
                     *band = Hcb { hue: slider(v[i * 3]), chroma: slider(v[i * 3 + 1]), brightness: slider(v[i * 3 + 2]) };
                 }
             }
             TAG_GRADING if len >= 19 => {
+                let sliders = [2, 3, 6, 7, 10, 11, 16, 18];
+                given |= (sliders.iter().all(|i| slider_opt(v[*i]).is_some()) as u32) << 10;
                 for (i, zone) in np3.grading.iter_mut().enumerate() {
                     let o = i * 4;
                     *zone = Hcb { hue: (((v[o] & 0x0f) as u16) << 8 | v[o + 1] as u16) as f32, chroma: slider(v[o + 2]), brightness: slider(v[o + 3]) };
@@ -304,11 +460,13 @@ pub fn parse_np3(buf: &[u8]) -> Result<Np3> {
             }
             _ if len == 2 => {
                 if let Some(i) = TAGS_DETAIL.iter().position(|t| *t == tag) {
+                    given |= (stored().is_some() as u32) << i;
                     np3.detail[i] = stored();
                 } else if let Some(i) = TAGS_CLASSIC.iter().position(|t| *t == tag) {
                     classic[i] = scaled();
                     np3.classic[i] = stored();
                 } else if let Some(i) = TAGS_FLEXIBLE.iter().position(|t| *t == tag) {
+                    given |= (stored().is_some() as u32) << (3 + i);
                     let field = [&mut np3.contrast, &mut np3.highlights, &mut np3.shadows, &mut np3.white_level, &mut np3.black_level, &mut np3.saturation];
                     *field.into_iter().nth(i).unwrap() = scaled();
                 }
@@ -317,6 +475,8 @@ pub fn parse_np3(buf: &[u8]) -> Result<Np3> {
         }
     }
     np3.base = base;
+    np3.spelled_out = given == (1 << 11) - 1;
+    np3.bare = bare && base != 0;
     // Classic sliders run -3..+3; bring them onto the -100..+100 scale.
     let (base_contrast, base_saturation) = base_offsets(base);
     np3.contrast += classic[0] * 30.0 + base_contrast;
@@ -433,6 +593,9 @@ impl Np3 {
                 p[c] += (tint[c] - tint_luma) * amount + zone.brightness / 100.0 * 0.08 * w;
             }
         }
+        if self.base == 0x064d {
+            p = [luma(p); 3];
+        }
         p.map(|v| v.clamp(0.0, 1.0))
     }
 
@@ -441,10 +604,17 @@ impl Np3 {
     }
 
     /// The same look as settings for Nikon's own renderer. The SDK takes no
-    /// curve data, so a look with a custom tone curve also carries the file,
-    /// to be recorded in a copy of the NEF and developed as shot. Where that
-    /// is not possible ([`crate::nikon::Rendered::recorded`] is false),
+    /// curve data, and a value the look leaves out would be taken from what
+    /// the camera recorded, so such a look also carries the file, to be
+    /// recorded in a copy of the NEF and developed as shot. Where that is
+    /// not possible ([`crate::nikon::Rendered::recorded`] is false),
     /// [`Np3::apply_curve`] has to follow the render.
+    ///
+    /// A Flexible Color look without a curve that gives every value needs no
+    /// copy: its settings alone develop to the same pixels, and the engine
+    /// can then keep the photo open from look to look, which is about three
+    /// times as fast as opening a copy for each. So does a preset: recorded,
+    /// the values it leaves out would be "not set", which the SDK refuses.
     pub fn recipe(&self) -> crate::nikon::Recipe {
         use crate::nikon::{Base, Recipe};
         let base = match self.base {
@@ -454,10 +624,13 @@ impl Np3 {
             0x064d => Base::Monochrome,
             0x0486 => Base::Portrait,
             0x04c7 => Base::Landscape,
+            0x02cf => Base::Auto,
             _ => Base::Standard,
         };
         let mut recipe = Recipe::base(base);
-        recipe.recorded = Some(self.file.clone());
+        if !self.bare && !(base == Base::FlexibleColor && self.curve.is_none() && self.spelled_out) {
+            recipe.recorded = Some(self.file.clone());
+        }
         let raw = |v: Option<f32>| v.map_or(f64::NAN, f64::from);
         recipe.classic = self.classic.map(raw);
         recipe.detail = self.detail.map(raw);
@@ -474,6 +647,11 @@ impl Np3 {
             }
         }
         recipe
+    }
+
+    /// The key in [`PRESETS`] of a look that is one of them as it comes.
+    pub fn preset(&self) -> Option<&'static str> {
+        PRESETS.iter().find(|p| self.bare && p.1 == self.base).map(|p| p.0)
     }
 
     /// Applies the custom tone curve the way the camera does: on luminance,
@@ -506,7 +684,7 @@ pub struct Look {
 }
 
 pub fn is_look_file(path: &Path) -> bool {
-    matches!(crate::formats::ext_of(path).as_str(), "cube" | "3dl" | "png" | "np3")
+    matches!(crate::formats::ext_of(path).as_str(), "cube" | "3dl" | "vlt" | "png" | "np3")
 }
 
 pub fn load(path: &Path) -> Result<Look> {
@@ -518,8 +696,9 @@ pub fn load(path: &Path) -> Result<Look> {
             Ok(Look { name: if np3.name.is_empty() { stem } else { np3.name.clone() }, lut: np3.to_lut(), approximate: true, np3: Some(np3) })
         }
         "3dl" => Ok(Look { name: stem, lut: parse_3dl(&String::from_utf8_lossy(&std::fs::read(path)?))?, approximate: false, np3: None }),
+        "vlt" => Ok(Look { name: stem, lut: parse_vlt(&String::from_utf8_lossy(&std::fs::read(path)?))?, approximate: false, np3: None }),
         "png" => Ok(Look { name: stem, lut: parse_hald(&std::fs::read(path)?)?, approximate: false, np3: None }),
-        _ => Err(Error::Unsupported("looks are .cube, .3dl, HaldCLUT .png or .NP3 files")),
+        _ => Err(Error::Unsupported("looks are .cube, .3dl, .vlt, HaldCLUT .png or .NP3 files")),
     }
 }
 
@@ -594,6 +773,47 @@ mod tests {
     }
 
     #[test]
+    fn only_a_look_that_gives_every_value_is_developed_from_settings_alone() {
+        let look = |base: u16, sharpening: u8, curve: bool| {
+            let two = |tags: &[u32], value: u8| tags.iter().flat_map(|t| rec(*t, &[value, 1])).collect::<Vec<u8>>();
+            let tone: Vec<u8> = if curve { rec(TAG_CURVE, &[0u8; 64 + CURVE_POINTS * 2]) } else { Vec::new() };
+            let file = [
+                b"NCP\0".to_vec(),
+                rec(TAG_BASE, &base.to_be_bytes()),
+                rec(TAGS_DETAIL[0], &[sharpening, 4]),
+                two(&TAGS_DETAIL[1..], 0x82),
+                two(&TAGS_FLEXIBLE, 0x80),
+                rec(TAG_BLENDER, &[0x80; 28]),
+                rec(TAG_GRADING, &[0x80; 20]),
+                tone,
+                0u32.to_be_bytes().to_vec(),
+            ]
+            .concat();
+            parse_np3(&file).unwrap()
+        };
+        let complete = look(0x20, 0x84, false);
+        assert!(complete.spelled_out && complete.recipe().recorded.is_none());
+        // A curve can only be recorded, a missing value would come from the camera's
+        // setting, and built-in controls do not develop the same from settings.
+        assert!(look(0x20, 0x84, true).recipe().recorded.is_some());
+        assert!(!look(0x20, 0xff, false).spelled_out && look(0x20, 0xff, false).recipe().recorded.is_some());
+        assert!(look(0xc3, 0x84, false).recipe().recorded.is_some());
+    }
+    #[test]
+    fn presets_are_developed_from_their_settings() {
+        for (key, code, name) in PRESETS {
+            let np3 = parse_np3(&preset_np3(key).unwrap()).unwrap();
+            assert_eq!((np3.name.as_str(), np3.base, np3.preset()), (name, code, Some(key)));
+            let recipe = np3.recipe();
+            assert!(recipe.recorded.is_none() && recipe.detail.iter().all(|v| v.is_nan()), "{key}");
+        }
+        assert!(preset_np3("flat").is_none());
+        assert!(parse_np3(&np3(0, 0)).unwrap().preset().is_none());
+        let mono = parse_np3(&preset_np3("monochrome").unwrap()).unwrap().to_lut().map([200, 40, 90]);
+        assert!(mono[0] == mono[1] && mono[1] == mono[2], "{mono:?}");
+    }
+
+    #[test]
     fn three_dl_and_hald_tables_match_the_same_cube() {
         // The same look (swap red and blue, halve green) in both formats.
         let look = |r: f32, g: f32, b: f32| [b, g * 0.5, r];
@@ -648,5 +868,35 @@ mod tests {
         lut.apply(&mut img);
         assert!(img.pixels().all(|p| p.0 == [10, 100, 250]));
         assert!(parse_cube("LUT_3D_SIZE 4\n0 0 0\n").is_err());
+    }
+
+    #[test]
+    fn panasonic_vlt_files_parse_12bit_and_float_tables() {
+        // 4-point 12-bit Panasonic VLT: swap R and B, halve G, red varying fastest.
+        let mut text = String::from("# Panasonic VLT\nLUT_3D_SIZE 4\nLUT_3D_INPUT_RANGE 0.0 1.0\n\n");
+        for b in 0..4 {
+            for g in 0..4 {
+                for r in 0..4 {
+                    let out = [b as f32 / 3.0, g as f32 / 6.0, r as f32 / 3.0].map(|v| (v * 4095.0).round() as u32);
+                    text.push_str(&format!("{} {} {}\n", out[0], out[1], out[2]));
+                }
+            }
+        }
+        let lut = parse_vlt(&text).unwrap();
+        assert_eq!(lut.map([255, 200, 0]), [0, 100, 255]);
+        assert!(is_look_file(Path::new("cine.vlt")));
+        assert!(is_look_file(Path::new("CINE.VLT")));
+
+        // Float variant with implicit size inference.
+        let mut ftxt = String::from("# float VLT\n");
+        for b in 0..2 {
+            for g in 0..2 {
+                for r in 0..2 {
+                    ftxt.push_str(&format!("{r}.0 {g}.0 {b}.0\n"));
+                }
+            }
+        }
+        assert_eq!(parse_vlt(&ftxt).unwrap().map([120, 80, 40]), [120, 80, 40]);
+        assert!(parse_vlt("LUT_3D_SIZE 17\n0 0 0\n").is_err());
     }
 }
