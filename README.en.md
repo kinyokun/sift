@@ -9,6 +9,7 @@
 [![Latest release](https://img.shields.io/github/v/release/kinyokun/sift?label=Sift&color=248044)](https://github.com/kinyokun/sift/releases/latest)
 [![CI](https://github.com/kinyokun/sift/actions/workflows/ci.yml/badge.svg)](https://github.com/kinyokun/sift/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/kinyokun/sift?label=License)](LICENSE)
+[![Sponsor on Afdian](https://img.shields.io/badge/Afdian-Sponsor-946ce6?logo=afdian&logoColor=white)](https://afdian.com/a/kinyo)
 
 [**Download for macOS / Windows**](https://github.com/kinyokun/sift/releases/latest) · [Performance](#performance) · [All features](#all-features) · [Privacy](PRIVACY.en.md) · [简体中文](README.md)
 

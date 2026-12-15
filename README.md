@@ -9,6 +9,7 @@
 [![最新版](https://img.shields.io/github/v/release/kinyokun/sift?label=Sift&color=248044)](https://github.com/kinyokun/sift/releases/latest)
 [![构建与测试](https://github.com/kinyokun/sift/actions/workflows/ci.yml/badge.svg)](https://github.com/kinyokun/sift/actions/workflows/ci.yml)
 [![许可证](https://img.shields.io/github/license/kinyokun/sift?label=License)](LICENSE)
+[![在爱发电支持开发](https://img.shields.io/badge/%E7%88%B1%E5%8F%91%E7%94%B5-%E6%94%AF%E6%8C%81%E5%BC%80%E5%8F%91-946ce6?logo=afdian&logoColor=white)](https://afdian.com/a/kinyo)
 
 [**下载 macOS / Windows 版**](https://github.com/kinyokun/sift/releases/latest)　·　[性能实测](#性能)　·　[全部功能](#全部功能)　·　[隐私声明](PRIVACY.md)　·　[English](README.en.md)
 
