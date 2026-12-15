@@ -332,7 +332,7 @@ Sift 起源于 [Anicrop Studio](https://github.com/R4ksh4/AnicropStudio)（R4ksh
 
 - [Anicrop Studio](https://github.com/R4ksh4/AnicropStudio)：Sift 的起点，作者 R4ksh4 及其贡献者（Apache-2.0）
 - [rawler / dnglab](https://github.com/dnglab/dnglab)：RAW 显影（LGPL-2.1）
-- [heic-decoder](https://github.com/Multipad-cyber/heic-decoder-rust)：在 Windows 和 Android 上解码 HEIF（MIT / Apache-2.0）
+- [heifer](https://github.com/HarpeLm/Heifer)：在 Windows 和 Android 上解码 HEIF（MIT / Apache-2.0）
 - [still265](https://github.com/LegeApp/bpg-rs)：在 Windows 上把实况照片的静态照片编码成 HEIF（GPL-2.0-or-later，含译自 x265 的代码）
 - [tract](https://github.com/sonos/tract)：在本机运行识别模型
 - [Tauri](https://tauri.app)、[React](https://react.dev)、[zustand](https://github.com/pmndrs/zustand)

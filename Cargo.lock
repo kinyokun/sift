@@ -4769,6 +4769,8 @@ dependencies = [
  "fast_image_resize",
  "filetime",
  "heifer",
+ "heifer-hevc-dec",
+ "heifer-isobmff",
  "image",
  "jpeg-decoder",
  "jpeg-encoder",

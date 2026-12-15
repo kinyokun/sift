@@ -330,7 +330,7 @@ Sift grew out of [Anicrop Studio](https://github.com/R4ksh4/AnicropStudio) (R4ks
 
 - [Anicrop Studio](https://github.com/R4ksh4/AnicropStudio): where Sift started, by R4ksh4 and contributors (Apache-2.0)
 - [rawler / dnglab](https://github.com/dnglab/dnglab): RAW development (LGPL-2.1)
-- [heic-decoder](https://github.com/Multipad-cyber/heic-decoder-rust): decodes HEIF on Windows and Android (MIT / Apache-2.0)
+- [heifer](https://github.com/HarpeLm/Heifer): decodes HEIF on Windows and Android (MIT / Apache-2.0)
 - [still265](https://github.com/LegeApp/bpg-rs): encodes the HEIF still of a Live Photo on Windows (GPL-2.0-or-later, with code translated from x265)
 - [tract](https://github.com/sonos/tract): runs the detection models locally
 - [Tauri](https://tauri.app), [React](https://react.dev), [zustand](https://github.com/pmndrs/zustand)

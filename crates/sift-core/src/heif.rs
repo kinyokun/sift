@@ -229,61 +229,92 @@ enum Bundled {
     ),
 }
 
+/// A camera can declare HDR only in the HEVC sequence parameter set.
 #[cfg(feature = "heif")]
-fn heif_nclx(bytes: &[u8]) -> (u16, u16) {
-    use crate::container::{be, boxes_in, heif_properties};
-    fn box_body<'a>(data: &'a [u8], target: &[u8; 4]) -> Option<&'a [u8]> {
-        boxes_in(data)
-            .into_iter()
-            .find(|(k, _)| k == target)
-            .map(|(_, r)| &data[r])
-    }
-    let Some(meta) = box_body(bytes, b"meta").and_then(|b| b.get(4..)) else {
-        return (2, 2);
+fn sps_colour(nal: &[u8]) -> Option<(u16, u16)> {
+    use heifer_hevc_dec::{
+        nal::{NalHeader, NalUnit, NalUnitType},
+        params::Sps,
     };
-    let Some(iprp) = box_body(meta, b"iprp") else {
-        return (2, 2);
-    };
-    let primary_id = box_body(meta, b"pitm")
-        .and_then(|b| {
-            let sz = if *b.first()? == 0 { 2 } else { 4 };
-            be(b, 4, sz).map(|v| v as u32)
-        })
-        .unwrap_or(1);
-    for (kind, body) in heif_properties(iprp, primary_id) {
-        if &kind == b"colr" && body.get(..4) == Some(b"nclx") && body.len() >= 8 {
-            return (
-                u16::from_be_bytes([body[4], body[5]]),
-                u16::from_be_bytes([body[6], body[7]]),
-            );
-        }
+    if NalHeader::parse(nal).ok()?.unit_type != NalUnitType::Sps {
+        return None;
     }
-    for (kind, r) in boxes_in(iprp) {
-        if &kind == b"ipco" {
-            let ipco = &iprp[r];
-            for (pk, pr) in boxes_in(ipco) {
-                if &pk == b"colr" {
-                    let body = &ipco[pr];
-                    if body.get(..4) == Some(b"nclx") && body.len() >= 8 {
-                        return (
-                            u16::from_be_bytes([body[4], body[5]]),
-                            u16::from_be_bytes([body[6], body[7]]),
-                        );
-                    }
-                }
+    let vui = Sps::parse(&NalUnit::parse(nal).ok()?.rbsp).ok()?.vui?;
+    (vui.transfer_characteristics != 2).then_some((
+        u16::from(vui.colour_primaries),
+        u16::from(vui.transfer_characteristics),
+    ))
+}
+
+#[cfg(feature = "heif")]
+pub(crate) fn config_colour(config: &heifer_isobmff::boxes::HevcConfig) -> Option<(u16, u16)> {
+    config.nal_units.iter().find_map(|nal| sps_colour(nal))
+}
+
+/// Follow only the primary picture and its source tiles. The same property
+/// table also holds colour tags belonging to thumbnails and gain maps.
+#[cfg(feature = "heif")]
+fn primary_colour(file: &heifer::HeifFile<'_>) -> Option<(u16, u16)> {
+    use heifer_isobmff::boxes::{ColorInfo, Property};
+    let mut id = file.primary_id;
+    // Match the decoder's bound on nested derived items, including cycles.
+    for _ in 0..4 {
+        for property in file.item_properties(id).ok()? {
+            if let Property::Color(ColorInfo::Nclx {
+                primaries,
+                transfer,
+                ..
+            }) = property
+            {
+                return Some((*primaries, *transfer));
             }
         }
+        if let Some(colour) = file.hevc_config(id).ok()?.and_then(config_colour) {
+            return Some(colour);
+        }
+        if file.item(id).ok()?.item_type.0 == *b"hev1" {
+            // In-band parameter sets are also allowed on hev1.
+            let stream = file.hevc_bitstream(id).ok()?;
+            return heifer_hevc_dec::split_annex_b(&stream).find_map(sps_colour);
+        }
+        id = *file.referenced_items(id, b"dimg").first()?;
     }
-    (2, 2)
+    None
 }
 
 #[cfg(feature = "heif")]
 fn bundled_decode_bytes(bytes: &[u8], edge: u32) -> Result<Bundled> {
+    use crate::color::Space;
     use crate::preview::{self, ResizeFilter};
+    use heifer_isobmff::{Error as ContainerError, FourCC};
     let failed = |e: heifer::Error| Error::Decode(e.to_string());
-    let metadata = heifer::read_metadata(bytes).map_err(failed)?;
-    let (primaries, transfer) = heif_nclx(bytes);
-    let space = crate::color::Space::of(primaries, transfer, metadata.icc_profile.as_deref());
+    let (space, frame) = match heifer::HeifFile::parse(bytes) {
+        Ok(file) => {
+            let (primaries, transfer) = primary_colour(&file).unwrap_or((2, 2));
+            // Broken EXIF or XMP should not prevent reading the pixels.
+            let icc = file
+                .icc_profile(file.primary_id)
+                .map_err(|e| Error::Decode(e.to_string()))?;
+            (Space::of(primaries, transfer, icc), None)
+        }
+        Err(ContainerError::MissingBox(FourCC(kind))) if &kind == b"meta" => {
+            // Sequence-only HEIF has no primary item. Show its first frame.
+            let sequence = heifer::read_sequence(bytes)
+                .map_err(failed)?
+                .ok_or(Error::Malformed)?;
+            let tracks = heifer_isobmff::track::parse_tracks(bytes)
+                .map_err(|e| Error::Decode(e.to_string()))?;
+            let (primaries, transfer) = tracks
+                .iter()
+                .find(|track| track.id == sequence.track_id)
+                .and_then(|track| track.hevc_config.as_ref())
+                .and_then(config_colour)
+                .unwrap_or((2, 2));
+            let picture = heifer::decode_sequence_frame(bytes, 0).map_err(failed)?;
+            (Space::of(primaries, transfer, None), Some(picture))
+        }
+        Err(e) => return Err(Error::Decode(e.to_string())),
+    };
     let scaled = |side: u32, long: u64| {
         if long > edge as u64 {
             ((side as u64 * edge as u64 + long / 2) / long).max(1) as u32
@@ -292,11 +323,17 @@ fn bundled_decode_bytes(bytes: &[u8], edge: u32) -> Result<Bundled> {
         }
     };
     if !space.is_hdr() {
-        let picture = heifer::decode_rgba8(bytes, &heifer::Options::default()).map_err(failed)?;
-        let (w, h) = (picture.width, picture.height);
+        let (w, h, pixels) = match frame {
+            Some(picture) => (picture.width, picture.height, picture.to_rgb8()),
+            None => {
+                let picture =
+                    heifer::decode_rgba8(bytes, &heifer::Options::default()).map_err(failed)?;
+                (picture.width, picture.height, picture.into_rgb8())
+            }
+        };
         let long = w.max(h).max(1) as u64;
         let (fw, fh) = (scaled(w, long), scaled(h, long));
-        let mut img = RgbImage::from_raw(w, h, picture.into_rgb8()).ok_or(Error::Malformed)?;
+        let mut img = RgbImage::from_raw(w, h, pixels).ok_or(Error::Malformed)?;
         if (fw, fh) != (w, h) {
             img = preview::resize_rgb(&img, fw, fh, ResizeFilter::Box);
         }
@@ -304,7 +341,10 @@ fn bundled_decode_bytes(bytes: &[u8], edge: u32) -> Result<Bundled> {
         return Ok(Bundled::Sdr(img, w));
     }
     // HDR keeps its depth until it is brought into the range of a screen.
-    let picture = heifer::decode(bytes).map_err(failed)?;
+    let picture = match frame {
+        Some(picture) => picture,
+        None => heifer::decode(bytes).map_err(failed)?,
+    };
     let (w, h, depth) = (picture.width, picture.height, picture.bit_depth);
     let long = w.max(h).max(1) as u64;
     let (fw, fh) = (scaled(w, long), scaled(h, long));
@@ -734,6 +774,59 @@ mod tests {
     }
 
     #[test]
+    fn bundled_reads_hdr_from_the_stream_but_honours_an_explicit_container_override() {
+        for original in [
+            include_bytes!("../assets/pq.heic").as_slice(),
+            include_bytes!("../assets/hlg.heic").as_slice(),
+        ] {
+            let (config, sample) = extract_turned_hevc(original);
+            let wrapped = wrap_hevc_as_heif(&config, &sample, 64, 40, None, 1);
+            let picture = bundled_hdr_bytes(&wrapped, 32)
+                .unwrap()
+                .expect("HEVC VUI carries HDR");
+            assert_eq!(picture.base.dimensions(), (32, 20));
+            assert_eq!(
+                picture.base,
+                bundled_hdr_bytes(original, 32).unwrap().unwrap().base
+            );
+            let sdr = b"nclx\0\x01\0\x0d\0\x09\x80";
+            let wrapped = wrap_hevc_as_heif(&config, &sample, 64, 40, Some(sdr), 1);
+            assert!(bundled_hdr_bytes(&wrapped, 32).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn bundled_uses_the_first_picture_of_a_sequence_without_a_still() {
+        use heifer_isobmff::{
+            boxes::HevcConfig,
+            writer::{HeifWriter, SequenceTrack},
+        };
+        let (config, sample) = extract_turned_hevc(include_bytes!("../assets/pq.heic"));
+        let config = HevcConfig::parse(&config).unwrap();
+        assert_eq!(config.nal_length_size, 4);
+        assert_eq!(
+            u32::from_be_bytes(sample[..4].try_into().unwrap()) as usize,
+            sample.len() - 4
+        );
+        let mut track = SequenceTrack::new(64, 64, 1, config);
+        track.add_sample(&[sample[4..].to_vec()], 1, true);
+        let mut writer = HeifWriter::new();
+        writer.set_sequence(track);
+        let mut bytes = writer.finish();
+        // Leave the media offsets intact while removing the still-image index.
+        let meta = crate::container::boxes_in(&bytes)
+            .into_iter()
+            .find(|(k, _)| k == b"meta")
+            .unwrap()
+            .1;
+        bytes[meta.start - 4..meta.start].copy_from_slice(b"free");
+        let pic = bundled_hdr_bytes(&bytes, 32)
+            .unwrap()
+            .expect("the sequence is PQ");
+        assert_eq!(pic.base.dimensions(), (32, 32));
+    }
+
+    #[test]
     fn bundled_hdr_decodes_tmap_gain_map_heic_cross_platform() {
         // Build a valid ISO 21496-1 gain-map HEIC using TURNED's real HEVC bitstream for both base and gain map.
         fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
@@ -794,11 +887,13 @@ mod tests {
         let mut ipco_body = boxed(b"ispe", &ispe_body);
         ipco_body.extend_from_slice(&boxed(b"hvcC", &hvcc));
         ipco_body.extend_from_slice(&boxed(b"irot", &[1])); // 90 deg CCW -> EXIF 8
+                                                            // Only the auxiliary item carries this colour tag. It must not make the base PQ.
+        ipco_body.extend_from_slice(&boxed(b"colr", b"nclx\0\x09\0\x10\0\x09\x80"));
         let mut ipma_body = vec![0, 0, 0, 0, 0, 0, 0, 2];
         // Item 1 (primary): ispe(1), hvcC(2), irot(3)
         ipma_body.extend_from_slice(&[0, 1, 3, 1, 0x82, 0x83]);
         // Item 2 (gain map): ispe(1), hvcC(2) (no irot — should inherit orientation!)
-        ipma_body.extend_from_slice(&[0, 2, 2, 1, 0x82]);
+        ipma_body.extend_from_slice(&[0, 2, 3, 1, 0x82, 4]);
         let mut iprp_body = boxed(b"ipco", &ipco_body);
         iprp_body.extend_from_slice(&boxed(b"ipma", &ipma_body));
         let iprp = boxed(b"iprp", &iprp_body);
@@ -832,6 +927,10 @@ mod tests {
         mdat_body.extend_from_slice(&tmap_data);
         heic.extend_from_slice(&boxed(b"mdat", &mdat_body));
 
+        assert!(matches!(
+            bundled_decode_bytes(&heic, u32::MAX).unwrap(),
+            Bundled::Sdr(..)
+        ));
         let pic = bundled_hdr_bytes(&heic, u32::MAX)
             .unwrap()
             .expect("should decode tmap gain map");
