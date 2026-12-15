@@ -1120,6 +1120,36 @@ pub(crate) fn heif_transfer(d: &[u8]) -> Option<u64> {
     }
 }
 
+fn declared_transfer(properties: &[([u8; 4], &[u8])]) -> Option<u64> {
+    properties.iter().filter(|(kind, _)| kind == b"colr").find_map(|(_, d)| heif_transfer(d))
+}
+
+/// During a folder scan, recover HDR from the indexed HEVC configuration
+/// without reading any pixel data. As in the decoder, follow only the first
+/// source of a derived picture, never an auxiliary image or thumbnail.
+#[cfg(feature = "heif")]
+fn heif_source_transfer(mut id: u32, properties: &[([u8; 4], &[u8])], iprp: &[u8], iref: Option<&[u8]>) -> Option<u64> {
+    use heifer_isobmff::boxes::{parse_item_references, HevcConfig};
+    let vui = |props: &[([u8; 4], &[u8])]| {
+        let (_, body) = props.iter().find(|(kind, _)| kind == b"hvcC")?;
+        let config = HevcConfig::parse(body).ok()?;
+        crate::heif::config_colour(&config).map(|(_, transfer)| u64::from(transfer))
+    };
+    if let Some(transfer) = vui(properties) {
+        return Some(transfer);
+    }
+    let refs = parse_item_references(iref?).ok()?;
+    // Match the decoder's four-item bound, including the primary item.
+    for _ in 1..4 {
+        id = *refs.iter().find(|r| r.from == id && r.ref_type.0 == *b"dimg")?.to.first()?;
+        let tile = heif_properties(iprp, id);
+        if let Some(transfer) = declared_transfer(&tile).or_else(|| vui(&tile)) {
+            return Some(transfer);
+        }
+    }
+    None
+}
+
 fn parse_jxl(src: &Src) -> Parsed<'_> {
     let mut p = Parsed::empty(Format::Jxl);
     let head = src.read_upto(0, 65536);
@@ -1194,7 +1224,13 @@ fn parse_isobmff_image(src: &Src, format: Format) -> Parsed<'_> {
         }
         // A gain map is an item of its own (ISO 21496-1 `tmap`), or for Apple's earlier one an auxiliary picture.
         let gain_map = items.iter().any(|(_, kind, _)| kind == b"tmap") || iprp.windows(14).any(|w| w == b"aux:hdrgainmap");
-        p.hdr = match properties.iter().filter(|(kind, _)| kind == b"colr").find_map(|(_, d)| heif_transfer(d)) {
+        let transfer = declared_transfer(&properties);
+        #[cfg(feature = "heif")]
+        let transfer = match (format, transfer) {
+            (Format::Heif, None) => heif_source_transfer(id, &properties, iprp, part(b"iref")),
+            _ => transfer,
+        };
+        p.hdr = match transfer {
             Some(16) => Some(crate::hdr::Hdr::Pq),
             Some(18) => Some(crate::hdr::Hdr::Hlg),
             _ => gain_map.then_some(crate::hdr::Hdr::GainMap),
@@ -1314,6 +1350,39 @@ pub(crate) mod tests {
         assert_eq!(crate::exif::read(&p).make.as_deref(), Some("Ace"));
         let xmp = p.xmp.expect("XMP");
         assert_eq!(src.read(xmp.pos, xmp.len).as_deref(), Some(&b"<x:xmpmeta/>"[..]));
+    }
+
+    #[cfg(feature = "heif")]
+    #[test]
+    fn heif_hdr_follows_the_primary_picture_and_its_tiles_only() {
+        use crate::hdr::Hdr;
+        use heifer_isobmff::{boxes::ColorInfo, writer::{HeifWriter, ImageSpec}};
+        // Use the real SPS from each fixture. No pixel data is needed for a folder scan.
+        let image = |bytes: &[u8]| {
+            let file = heifer::HeifFile::parse(bytes).unwrap();
+            ImageSpec::new(64, 40, file.hevc_config(file.primary_id).unwrap().unwrap().clone(), &[])
+        };
+        let hdr = |writer: HeifWriter| parse_metadata(&Src::mem(writer.finish())).hdr;
+        let mut pq = image(include_bytes!("../assets/pq.heic"));
+        let mut writer = HeifWriter::new();
+        writer.add_image(&pq);
+        assert_eq!(hdr(writer), Some(Hdr::Pq));
+
+        let mut writer = HeifWriter::new();
+        let tile = writer.add_image(&image(include_bytes!("../assets/hlg.heic")));
+        let grid = writer.add_grid(1, 1, 64, 40, &[tile], None, None);
+        writer.add_alpha(grid, &pq);
+        assert_eq!(hdr(writer), Some(Hdr::Hlg));
+
+        let mut writer = HeifWriter::new();
+        let primary = writer.add_image(&image(include_bytes!("../assets/turned.heic")));
+        writer.add_alpha(primary, &pq);
+        assert_eq!(hdr(writer), None);
+
+        let mut writer = HeifWriter::new();
+        pq.color = Some(ColorInfo::Nclx { primaries: 1, transfer: 13, matrix: 1, full_range: true });
+        writer.add_image(&pq);
+        assert_eq!(hdr(writer), None);
     }
 
     #[test]
