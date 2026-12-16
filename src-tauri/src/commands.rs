@@ -763,7 +763,7 @@ fn checked_shots(state: &AppState, shots: &[Vec<String>]) -> CmdResult<Vec<Vec<P
 /// straightened by, when it is.
 pub type Crop = Vec<f32>;
 
-fn crop_parts(c: &Crop) -> Option<([f32; 4], f32)> {
+pub(crate) fn crop_parts(c: &Crop) -> Option<([f32; 4], f32)> {
     let rect: [f32; 4] = c.get(..4)?.try_into().ok()?;
     Some((rect, c.get(4).copied().unwrap_or(0.0)))
 }
@@ -873,7 +873,7 @@ fn developed_for(state: &AppState, src: &Path, look: Option<&str>, tone: &protoc
 
 /// Upright pixels the way the user set them up while culling: turned, then
 /// straightened and cut to the crop.
-fn shaped(img: image::RgbImage, turn: u8, crop: Option<([f32; 4], f32)>) -> image::RgbImage {
+pub(crate) fn shaped(img: image::RgbImage, turn: u8, crop: Option<([f32; 4], f32)>) -> image::RgbImage {
     let img = edit::turn(img, turn);
     match crop {
         Some((rect, angle)) => edit::cut(&img, rect, angle),

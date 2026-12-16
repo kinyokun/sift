@@ -1,6 +1,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { imageUrl, isHeifPath, type CameraCrop, type GpsInfo, type Item, type Meta, type Tag } from "../lib/api";
+import { copyText as writeText } from "../lib/clipboard";
 import { useT } from "../lib/i18n";
 import { tiltOf } from "../lib/level";
 import { flagOf, turnOf, useStore, type InspectorCardId, type InspectorFieldId } from "../lib/store";
@@ -146,17 +147,17 @@ export function PhotoInspector(props: PhotoInspectorProps) {
 
   const shooting = [t.programs[x?.program ?? 0], t.meterings[x?.metering ?? 0], flashLabel].filter(Boolean).join("  ·  ");
 
-  const copyText = (id: string, text: string) => {
+  const copyText = async (id: string, text: string) => {
     if (!text) return;
-    navigator.clipboard
-      ?.writeText(text)
-      .then(() => {
-        setCopiedId(id);
-        window.clearTimeout(copyTimer.current);
-        copyTimer.current = window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1200);
-        useStore.getState().notify("copiedValue");
-      })
-      .catch(() => {});
+    try {
+      await writeText(text);
+      setCopiedId(id);
+      window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1200);
+      useStore.getState().notify("copiedValue");
+    } catch {
+      useStore.getState().notify("copyTextFailed");
+    }
   };
 
   const fileLabel = [...item.paths, ...(item.live && !item.paths.includes(item.live) ? [item.live] : [])].map((p) => p.split(/[\\/]/).pop()).join("  +  ");

@@ -4733,6 +4733,7 @@ dependencies = [
  "arboard",
  "axum",
  "cc",
+ "clipboard-win",
  "dispatch2",
  "drag",
  "flate2",

@@ -2,6 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { NO_LOOK, api, fileName, isHeifPath, isNefPath, isRawPath, type Item, type Meta } from "../lib/api";
+import { copyOriginals, copyPicture } from "../lib/clipboard";
 import { editIn } from "../lib/editor";
 import { cycleLooks, importLooks, lookName as nameOfLook, lookPicker, saveCameraLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
@@ -818,17 +819,10 @@ export function Viewer() {
   }, [current?.id, flushPendingEv]);
   useEffect(() => flushPendingEv, [flushPendingEv]);
 
-  /** Puts the picture on screen on the clipboard, turned and styled/EV-adjusted as it is shown. */
   const copyImage = () => {
     if (!current || mobile) return;
-    const look = lookOf(looks, current);
-    const evNow = exposureOf(exposures, current);
-    const curve = curveOf(curves, current);
-    const src = look || evNow || curve ? (current.paths.find(isRawPath) ?? current.id) : current.id;
-    api
-      .copyImage(src, turnOf(quarters, current), look, evNow, curve)
-      .then(() => useStore.getState().notify("copied"))
-      .catch((e) => useStore.getState().notify(`copyFailed:${e}`));
+    flushPendingEv();
+    void copyPicture(current);
   };
 
   /** Opens the export sheet on the photo on screen, with its exposure as last set. */
@@ -1042,7 +1036,8 @@ export function Viewer() {
         case "slideshow":
           return startSlideshow();
         case "copy":
-          return copyImage();
+          if (!e.repeat) copyImage();
+          return;
         case "reveal":
           return reveal();
       }
@@ -1210,6 +1205,7 @@ export function Viewer() {
       ? [
           { label: t.slideshow, icon: "play", hint: hintOf(keys.slideshow), disabled: !!crop || !!live, onSelect: startSlideshow } as MenuItem,
           { label: t.copyImage, icon: "copy", hint: hintOf(keys.copy), onSelect: copyImage } as MenuItem,
+          ...(info?.platform === "windows" ? [{ label: t.copyFiles(1), icon: "folder", onSelect: () => void copyOriginals([current.id]) } as MenuItem] : []),
           { label: t.exportPhoto, icon: "export", disabled: !!crop || !!live, onSelect: exportPhoto } as MenuItem,
           { label: t.actions.editor, icon: "openIn", hint: hintOf(keys.editor), onSelect: () => void editIn([current]) } as MenuItem,
           { label: t.revealIn(info?.platform), icon: "folder", hint: hintOf(keys.reveal), onSelect: reveal } as MenuItem,

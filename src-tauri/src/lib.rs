@@ -189,6 +189,10 @@ pub fn run() {
             handoff::open_with,
             handoff::drag_out,
             handoff::copy_image,
+            #[cfg(windows)]
+            handoff::copy_text,
+            #[cfg(windows)]
+            handoff::copy_files,
             opened::take_opened,
             opened::open_target,
         ])

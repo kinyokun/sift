@@ -2124,6 +2124,44 @@ for (const [name, view, query] of [
   });
   rmSync(root, { recursive: true, force: true });
 }
+// The bridge exercises Windows shortcut routing and payloads, without writing
+// to the host clipboard. A two-photo selection still copies pixels separately.
+await session("copy-windows", { ...desktop, platform: "windows", settings: { stacks: false, libInspector: true } }, async (page) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "platform", { value: "Win32" });
+    Object.defineProperty(navigator, "clipboard", { value: undefined });
+  });
+  await page.reload();
+  await openLibrary(page);
+  const cells = page.locator(".cell");
+  const copy = async (kind, action) => {
+    const received = page.waitForRequest(`**/invoke/copy_${kind}`, { timeout: 3000 });
+    await action();
+    return (await received).postDataJSON();
+  };
+  const press = () => page.keyboard.press("Control+c");
+  const first = await cells.first().getAttribute("data-id");
+  const second = await cells.nth(1).getAttribute("data-id");
+  await cells.first().click();
+  const name = page.locator(".info-filename:visible").first();
+  const { text } = await copy("text", () => name.click());
+  if (!text || !text.includes(first.split(/[\\/]/).pop())) throw Error("wrong file name");
+  await page.route("**/invoke/copy_text", (route) => route.abort(), { times: 1 });
+  await name.click();
+  await page.locator(".toast").filter({ hasText: "文字复制失败" }).waitFor({ timeout: 3000 });
+  await cells.nth(1).click({ modifiers: ["Shift"] });
+  const grid = await copy("image", press);
+  if (grid.path !== second || grid.paths) throw Error("grid copied the wrong photo");
+  await cells.nth(1).click({ button: "right" });
+  const { paths } = await copy("files", () => page.getByText("复制原文件（2 个）").click());
+  if (paths.length !== 2 || !paths.includes(first) || !paths.includes(second)) throw Error("incomplete file list");
+  await cells.nth(1).dblclick();
+  await page.locator(".viewer").waitFor();
+  const viewer = await copy("image", press);
+  if (JSON.stringify(viewer) !== JSON.stringify(grid)) throw Error("grid and viewer copies differ");
+  console.log("[copy-windows] text, two original files, grid and viewer Ctrl+C passed");
+});
+
 // Sift as the system's image viewer: a photo handed over by the system opens straight in the viewer
 // among the rest of its folder; Open Photo; a small picture at its own size, transparency kept; the
 // keys of an image viewer; the slideshow; copying; the file's place. Builds its own folder from the
@@ -2166,7 +2204,7 @@ if (!only || only.includes("viewer-mode")) {
       await page.locator(".tier.whole").waitFor({ timeout: 10000 });
       await page.waitForTimeout(300);
       const tiny = await page.locator(".tier.whole").boundingBox();
-      console.log(`[viewer-mode] End: "${await title()}" ${await place()}, shown ${Math.round(tiny.width)}×${Math.round(tiny.height)} px (want tiny.png 7 / 7, 40×30), zoom ${await zoom()}, info ${JSON.stringify(await page.locator(".info-side > div").allInnerTexts().then((rows) => rows.filter((r) => /尺寸|大小|位置/.test(r)).map((r) => r.replace(/\n/, ": "))))}`);
+      console.log(`[viewer-mode] End: "${await title()}" ${await place()}, shown ${Math.round(tiny.width)}×${Math.round(tiny.height)} px (want tiny.png 7 / 7, 40×30), zoom ${await zoom()}, info ${JSON.stringify(await page.locator(".info-side .info-row").allInnerTexts().then((rows) => rows.filter((r) => /尺寸|大小|位置/.test(r)).map((r) => r.replace(/\n/, ": "))))}`);
       await shot("tiny-own-size");
       await press("=");
       await press("=");
@@ -2195,7 +2233,7 @@ if (!only || only.includes("viewer-mode")) {
       const asked = await copied;
       await page.locator(".toast").waitFor({ timeout: 2000 }).catch(() => {});
       console.log(`[viewer-mode] ⌘C: asked to copy ${asked ? JSON.parse(asked.postData()).path.split("/").pop() : "(nothing)"}, toast "${await toast()}"`);
-      console.log(`[viewer-mode] location row: "${await page.locator(".info-side .location").textContent()}" (want ${root})`);
+      console.log(`[viewer-mode] location row: "${await page.locator(".info-side .info-path").textContent()}" (want ${root})`);
 
       // The slideshow: whole screen, no controls, a page every two seconds, Escape stops it.
       const fullscreen = [];
@@ -2237,7 +2275,11 @@ if (!only || only.includes("viewer-mode")) {
       await page.waitForTimeout(800);
       console.log(`[viewer-mode] ⌘O on e.jpg of the same folder: "${await title()}" ${await place()}`);
       await page.keyboard.press("Escape");
-      console.log(`[viewer-mode] Escape: the grid with e.jpg selected: ${await page.locator(".cell.selected img").getAttribute("src").then((s) => decodeURIComponent(s).includes("/e.jpg"))}`);
+      await page.locator(".cell.cursor").waitFor({ timeout: 3000 });
+      const gridCopy = page.waitForRequest("**/invoke/copy_image", { timeout: 3000 });
+      await page.keyboard.press("Meta+c");
+      if (!(await gridCopy).postDataJSON().path.endsWith("/e.jpg")) throw Error("wrong photo at the grid cursor");
+      console.log("[viewer-mode] Escape: grid shortcut copied e.jpg at the cursor");
     });
     await session("viewer-mode-welcome", { ...desktop, pick: other, query: `&file=${encodeURIComponent(join(other, "x.jpg"))}` }, async (page, shot) => {
       await shot("welcome");

@@ -92,34 +92,42 @@ pub async fn drag_out() -> Result<(), String> {
     Err("dragging files out is not available here".into())
 }
 
+#[cfg(any(windows, test))]
+mod win_clipboard;
+
 /// The clipboard, kept for as long as the app runs: on Linux what was copied
 /// is only there while the clipboard that copied it is.
-#[cfg(desktop)]
+#[cfg(all(desktop, not(windows)))]
 static CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
 
 /// Puts the picture of `path` on the clipboard, upright and turned by `turn`
 /// quarter turns, at the size of the largest picture the file has, applying
-/// any chosen look, exposure compensation `ev` and tone `curve`.
+/// any chosen look, exposure compensation, tone curve and confirmed crop.
 #[cfg(desktop)]
 #[tauri::command]
-pub async fn copy_image(app: AppHandle, path: String, turn: u8, look: Option<String>, ev: Option<f32>, curve: Option<String>) -> Result<(), String> {
-    let path = app.state::<AppState>().check(&path)?;
+pub async fn copy_image(
+    window: tauri::WebviewWindow,
+    path: String,
+    turn: u8,
+    look: Option<String>,
+    ev: Option<f32>,
+    curve: Option<String>,
+    crop: Option<crate::commands::Crop>,
+) -> Result<(), String> {
+    let path = window.state::<AppState>().check(&path)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
+        let state = window.state::<AppState>();
         let tone = crate::protocol::Tone::new(ev.unwrap_or(0.0), curve.as_deref());
         let img = if look.as_deref().is_some_and(|l| !l.is_empty()) || !tone.is_plain() {
             crate::protocol::look_pixels_ev(&state, &path, look.as_deref(), &tone, 0)?
         } else {
             crate::protocol::pixels(&state, &path, u32::MAX).map_err(|e| e.to_string())?
         };
-        let rgba = image::DynamicImage::ImageRgb8(sift_core::edit::turn(img, turn)).into_rgba8();
-        let (width, height) = (rgba.width() as usize, rgba.height() as usize);
-        let mut clipboard = CLIPBOARD.lock().unwrap();
-        if clipboard.is_none() {
-            *clipboard = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
-        }
-        let data = arboard::ImageData { width, height, bytes: rgba.into_raw().into() };
-        clipboard.as_mut().unwrap().set_image(data).map_err(|e| e.to_string())
+        let img = crate::commands::shaped(img, turn, crop.as_ref().and_then(crate::commands::crop_parts));
+        #[cfg(windows)]
+        return win_clipboard::image(window.hwnd().map_err(|e| e.to_string())?.0, img);
+        #[cfg(not(windows))]
+        put_image(img)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -129,4 +137,43 @@ pub async fn copy_image(app: AppHandle, path: String, turn: u8, look: Option<Str
 #[tauri::command]
 pub async fn copy_image() -> Result<(), String> {
     Err("copying pictures is not available here".into())
+}
+
+#[cfg(all(desktop, not(windows)))]
+fn put_image(img: image::RgbImage) -> Result<(), String> {
+    let rgba = image::DynamicImage::ImageRgb8(img).into_rgba8();
+    let (width, height) = (rgba.width() as usize, rgba.height() as usize);
+    let mut clipboard = CLIPBOARD.lock().unwrap();
+    if clipboard.is_none() {
+        *clipboard = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+    }
+    let data = arboard::ImageData { width, height, bytes: rgba.into_raw().into() };
+    clipboard.as_mut().unwrap().set_image(data).map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub async fn copy_text(window: tauri::WebviewWindow, text: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || win_clipboard::text(window.hwnd().map_err(|e| e.to_string())?.0, &text))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Only an explicit file copy may put the originals (including metadata)
+/// on the clipboard. Validate the entire selection before replacing it.
+#[cfg(windows)]
+#[tauri::command]
+pub async fn copy_files(window: tauri::WebviewWindow, paths: Vec<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = window.state::<AppState>();
+        for path in &paths {
+            let file = state.check(path)?;
+            if !sift_core::formats::is_supported(&file) || !file.is_file() {
+                return Err(format!("Not an available photo: {path}"));
+            }
+        }
+        win_clipboard::files(window.hwnd().map_err(|e| e.to_string())?.0, &paths)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

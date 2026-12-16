@@ -1,6 +1,7 @@
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { NO_LOOK, api, imageUrl, isNefPath, isRawPath, type Item, type StackKind } from "../lib/api";
+import { copyOriginals, copyPicture } from "../lib/clipboard";
 import { editIn } from "../lib/editor";
 import { importLooks, lookName, lookPicker, saveCameraLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
@@ -962,14 +963,12 @@ export function Library() {
       }
       // The photo the keys act on, as the viewer would show it.
       if ((action === "copy" || action === "reveal") && !st.info?.mobile && !getSelection()?.toString()) {
-        const [photo] = frames(st.cursor ? [st.cursor] : st.selection);
+        const photo = items[indexOf(st.cursor ?? st.selection[0])]?.item;
         if (!photo) return;
         e.preventDefault();
         if (action === "reveal") return void revealItemInDir(photo.id).catch((why) => st.notify(String(why)));
-        return void api
-          .copyImage(photo.id, turnOf(st.turns, photo))
-          .then(() => st.notify("copied"))
-          .catch((why) => st.notify(`copyFailed:${why}`));
+        if (!e.repeat) void copyPicture(photo);
+        return;
       }
       if (mod || !items.length) return;
       const at = indexOf(st.cursor);
@@ -1327,15 +1326,8 @@ export function Library() {
       ...tagItems,
       "divider",
       { label: t.actions.rotateRight, icon: "rotate", onSelect: () => act.turn(ids, 1) },
-      {
-        label: t.copyImage,
-        icon: "copy",
-        onSelect: () =>
-          void api
-            .copyImage(first.id, turnOf(s.turns, first))
-            .then(() => act.notify("copied"))
-            .catch((why) => act.notify(`copyFailed:${why}`)),
-      },
+      { label: t.copyImage, icon: "copy", onSelect: () => void copyPicture(first) },
+      ...(s.info?.platform === "windows" ? [{ label: t.copyFiles(ids.length), icon: "folder", onSelect: () => void copyOriginals(ids) } as MenuItem] : []),
       { label: t.revealIn(s.info?.platform), icon: "folder", onSelect: () => void revealItemInDir(first.id).catch((why) => act.notify(String(why))) },
       { label: t.actions.editor, icon: "openIn", onSelect: () => void editIn(members) },
       { label: ids.length > 1 ? t.exportSelected : t.export, icon: "export", onSelect: () => act.setSheet("export") },

@@ -432,8 +432,11 @@ export const api = {
   openWith: (paths: string[], program: string) => invoke<void>("open_with", { paths, program }),
   /** Starts dragging files out of the window while the mouse button is down (macOS, Windows). */
   dragOut: (paths: string[], icon: string, turn: number) => invoke<void>("drag_out", { paths, icon, turn }),
-  /** Puts a photo's picture on the clipboard, turned by `turn` quarter turns (desktop). */
-  copyImage: (path: string, turn: number, look: string | null = null, ev = 0, curve: string | null = null) => invoke<void>("copy_image", { path, turn, look, ev, curve }),
+  /** Copies the rendered picture. Original files are always a separate, explicit action. */
+  copyImage: (path: string, turn: number, look: string | null, ev: number, curve: string | null, crop: CropBox | null) =>
+    invoke<void>("copy_image", { path, turn, look, ev, curve, crop }),
+  copyFiles: (paths: string[]) => invoke<void>("copy_files", { paths }),
+  copyText: (text: string) => invoke<void>("copy_text", { text }),
   /** Files the system asked Sift to open (Open With, a double click, the command line) since the last call. */
   takeOpened: () => invoke<string[]>("take_opened"),
   /** The folder to open for a path, and the photo in it to show when the path is a photo. Fails with a toast code. */
