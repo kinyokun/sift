@@ -21,12 +21,12 @@
 
 ## 下载
 
-| 平台 | [v0.16.0 正式版](https://github.com/kinyokun/sift/releases/tag/v0.16.0) |
+| 平台 | [v0.16.1 正式版](https://github.com/kinyokun/sift/releases/tag/v0.16.1) |
 | --- | --- |
-| macOS · Apple 芯片和 Intel 通用 | [下载 DMG](https://github.com/kinyokun/sift/releases/download/v0.16.0/Sift_0.16.0_universal.dmg) |
-| Windows 10 / 11 · x64 | [下载安装程序](https://github.com/kinyokun/sift/releases/download/v0.16.0/Sift_0.16.0_x64-setup.exe) |
+| macOS · Apple 芯片和 Intel 通用 | [下载 DMG](https://github.com/kinyokun/sift/releases/download/v0.16.1/Sift_0.16.1_universal.dmg) |
+| Windows 10 / 11 · x64 | [下载安装程序](https://github.com/kinyokun/sift/releases/download/v0.16.1/Sift_0.16.1_x64-setup.exe) |
 
-macOS 安装包已签名并通过 Apple 公证。Windows 安装程序没有代码签名。可对照 [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.16.0/SHA256SUMS.txt) 校验下载的文件。iOS 和 Android 目前需要[从源码构建](AGENTS.md)。
+macOS 安装包已签名并通过 Apple 公证。Windows 安装程序没有代码签名。可对照 [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.16.1/SHA256SUMS.txt) 校验下载的文件。iOS 和 Android 目前需要[从源码构建](AGENTS.md)。
 
 <details>
 <summary>Homebrew 安装、文件校验与自动更新</summary>
@@ -90,7 +90,7 @@ Sift 浏览 RAW 时优先使用相机写入的预览。下面是 0.16.0 核心�
 
 浏览和显影在本机完成，不需要注册。**打星可能写入照片的评分字段，包括部分 RAW。** 选片记录也可能保存在照片旁的 `.sift.json` 或 `.xmp` 文件中。共享文件夹的其他使用者可能看得到这些记录。
 
-[隐私声明](PRIVACY.md)说明了照片与缓存写在哪里，以及自动更新、地图和局域网传输会使用哪些数据。欢迎页和「设置 → 关于」的离线阅读入口已加入主分支，将随下一版客户端提供。
+[隐私声明](PRIVACY.md)说明了照片与缓存写在哪里，以及自动更新、地图和局域网传输会使用哪些数据。从 0.16.1 起，你也可以在欢迎页和「设置 → 关于」离线阅读。
 
 ## 全部功能
 
@@ -104,6 +104,7 @@ Sift 浏览 RAW 时优先使用相机写入的预览。下面是 0.16.0 核心�
 **查看与对比**
 
 - 桌面版可从系统的「打开方式」进入，也可把照片拖进窗口。用胶片条翻看同一文件夹，按 `Esc` 回到网格。可自定义滚轮和双击行为，复制图片，在访达或资源管理器中定位文件，或全屏放映幻灯片。
+- 按 `Ctrl+C`（macOS 为 `⌘C`）拷贝当前图片，保留已确认的裁剪和调色。在 Windows 上，如果要把原文件粘贴到资源管理器，选中照片后右键选择「复制原文件」。大图的「更多」菜单里也有此选项。RAW 与 JPEG 配对显示时，每对只复制当前主文件。
 - 打开信息栏查看拍摄参数、直方图、过曝和欠曝警告。可放大到 100% 检查眼睛，或查看相机记录的对焦区域。对比 2–4 张时，每一格都能独立换图，也能联动缩放和平移。
 - macOS 可通过系统授权从「照片」打开相簿，选片时使用缓存中的副本。Apple Live Photo 可以播放，macOS 和 Windows 还可以把一组连拍做成实况照片。
 
