@@ -31,6 +31,7 @@
     "targets": "all",
     "category": "Photography",
     "license": "GPL-3.0-or-later",
+    "resources": { "../NOTICE": "NOTICE.txt" },
     "copyright": "Copyright 2026 kinyokun and the Sift contributors",
     "homepage": "https://github.com/kinyokun/sift",
     "shortDescription": "Fast photo culling for JPEG, HEIF and RAW",

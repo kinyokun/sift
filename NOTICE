@@ -79,6 +79,9 @@ Sift links many open-source Rust crates and npm packages; their licences are
 listed in THIRD_PARTY_NOTICES.md, and every release ships the full texts as
 THIRD-PARTY-LICENSES.html. All of them are compatible with GPL-3.0.
 
+jpeg-encoder (https://github.com/vstroebel/jpeg-encoder) encodes JPEG images.
+This software is based in part on the work of the Independent JPEG Group.
+
 rawler (https://github.com/dnglab/dnglab), used to develop RAW files, is
 licensed under the GNU Lesser General Public License v2.1.
 
