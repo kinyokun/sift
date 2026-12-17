@@ -46,7 +46,7 @@ flate2 = "1"
 tar = { version = "0.4", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-windows-registry = "0.6"
+windows-registry = "0.101"
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 drag = "=2.1.1"
