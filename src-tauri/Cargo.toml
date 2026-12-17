@@ -25,7 +25,7 @@ tokio = { version = "1", features = ["sync", "net", "rt", "rt-multi-thread", "fs
 tokio-util = { version = "0.7", features = ["io"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 rand = "0.10"
 percent-encoding = "2"
 futures-util = { version = "0.3", default-features = false }
