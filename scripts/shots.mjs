@@ -583,6 +583,87 @@ await session("trackpad", desktop, async (page) => {
   console.log(`[trackpad] pinch: ${fit}% -> ${zoomed}%; scrolling while zoomed keeps the photo: ${(await title()) === first}`);
 });
 
+// Exercise the real gesture handlers. The dev bridge cannot move a native
+// window, so check when the app hands the gesture to Tauri and when it pans.
+for (const platform of ["macos", "windows"]) {
+  const name = "immersive-drag-" + platform;
+  await session(name, { ...desktop, platform, settings: { stacks: false, infoPinned: false, doubleClick: "zoom" } }, async (page) => {
+    await openLibrary(page);
+    await page.evaluate(() => {
+      const api = window.__TAURI_INTERNALS__;
+      const invoke = api.invoke.bind(api);
+      window.dragTest = { drags: 0, positions: [], full: false };
+      api.invoke = async (cmd, ...args) => {
+        if (cmd === "plugin:window|start_dragging") window.dragTest.drags++;
+        if (cmd === "plugin:window|set_position") window.dragTest.positions.push(args[0].value.toJSON().Logical);
+        if (cmd === "plugin:window|is_fullscreen") return window.dragTest.full;
+        return invoke(cmd, ...args);
+      };
+    });
+    const check = (ok, why) => {
+      if (!ok) throw Error(why);
+    };
+    const paint = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const count = () => page.evaluate(() => window.dragTest.drags + window.dragTest.positions.length);
+    const drag = async (x, y, distance = 90, button = "left") => {
+      await page.mouse.move(x, y);
+      await page.mouse.down({ button });
+      await page.mouse.move(x + distance, y + distance / 2, { steps: 6 });
+      await page.mouse.up({ button });
+      await paint();
+    };
+    const movedWindow = async (previous) => {
+      const { drags, positions } = await page.evaluate(() => window.dragTest);
+      if (platform === "windows") return drags === previous + 1 && !positions.length;
+      const last = positions.at(-1);
+      return !drags && positions.length > previous && Number.isFinite(last?.x) && Number.isFinite(last?.y);
+    };
+    const canvas = page.locator(".pane .canvas").first();
+    const position = () => canvas.evaluate((el) => el.style.transform);
+    await page.locator(".cell").first().dblclick();
+    await page.locator(".tier.full.ready").first().waitFor();
+    await drag(550, 380);
+    check(await count() === 0, "dragging the ordinary viewer moved the window");
+    await page.keyboard.press("Space");
+    await page.locator(".viewer.immersive").waitFor();
+    await paint();
+    await drag(550, 380, 2);
+    await drag(550, 380, 35, "right");
+    check(await count() === 0, "a tiny movement or right drag moved the window");
+    await drag(550, 380);
+    check(await movedWindow(0), "expected window movement from the fitted picture");
+    const fromPicture = await count();
+    await drag(10, 360);
+    check(await movedWindow(fromPicture), "expected window movement from the edge");
+    const fromEdge = await count();
+    await page.mouse.dblclick(620, 410);
+    await page.locator(".pane.zoomed").waitFor({ timeout: 2000 });
+    const before = await position();
+    await drag(620, 410);
+    check((await count()) === fromEdge && (await position()) !== before, "zoomed drag must only pan the image");
+    if (platform === "macos") {
+      const panned = await position();
+      await drag(610, 18);
+      check((await movedWindow(fromEdge)) && (await position()) === panned, "zoomed top edge must only drag the window");
+    } else {
+      check(await page.evaluate(() => document.elementFromPoint(610, 18)?.hasAttribute("data-tauri-drag-region")), "missing Windows titlebar");
+    }
+    await page.mouse.dblclick(620, 410);
+    await page.locator(".pane:not(.zoomed)").waitFor({ timeout: 2000 });
+    const total = await count();
+    await page.evaluate(() => {
+      window.dragTest.full = true;
+      window.dispatchEvent(new Event("resize"));
+    });
+    await paint();
+    await drag(550, 380);
+    check(await count() === total, "fullscreen drag moved the window");
+    await page.keyboard.press("Space");
+    await page.locator(".viewer:not(.immersive)").waitFor();
+    console.log(`[${name}] passed: fit, edge, double-click, pan, right drag and fullscreen`);
+  });
+}
+
 // Mouse: what the wheel and a double click do in the viewer is chosen in Settings.
 await session("mouse", { ...desktop, platform: "windows" }, async (page, shot) => {
   await openLibrary(page);

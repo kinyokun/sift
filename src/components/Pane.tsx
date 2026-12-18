@@ -1,3 +1,4 @@
+import { getCurrentWindow, LogicalPosition } from "@tauri-apps/api/window";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { NO_LOOK, imageUrl, isHeifPath, isNefPath, isRawPath, isWebPicture, type CropBox, type Item, type Meta } from "../lib/api";
 import { CurvePreview } from "./CurvePreview";
@@ -69,6 +70,8 @@ type Props = {
   cropRatio: number | null;
   onCrop: (crop: Crop) => void;
   onActivate: () => void;
+  /** How to move a desktop window with its title bar hidden. */
+  windowDrag?: "native" | "position";
   onNudge?: (n: Nudge) => void;
   onSwipe?: (direction: 1 | -1) => void;
   onZoom?: (percent: number, fit: boolean) => void;
@@ -139,6 +142,8 @@ const MAX_FILL_ZOOM = 4;
 const ZOOM_STEPS = [0.05, 0.1, 0.125, 1 / 6, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32];
 /** Beyond this many screen pixels per picture pixel each pixel is drawn as a square, not smoothed into the next. */
 const PIXELATED_FROM = 2;
+// In a zoomed photo keep a title-bar-sized strip at the top of the window.
+const WINDOW_DRAG_HEIGHT = 32;
 const SWIPE_DISTANCE = 56;
 const DOUBLE_TAP_MS = 300;
 /** A second tap this far from the first is a new tap, not a double tap. */
@@ -609,6 +614,8 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
     startX: 0,
     startY: 0,
     moved: false,
+    windowDrag: false,
+    windowFrame: 0,
     /** A second finger took part: the gesture can no longer end as a swipe or a tap. */
     multi: false,
     loupe: null as View | null,
@@ -632,6 +639,7 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
     gesture.current.glide = 0;
   };
   useEffect(() => stopGlide, []);
+  useEffect(() => () => cancelAnimationFrame(gesture.current.windowFrame), [props.windowDrag]);
 
   /** Lets a flicked photo coast to a stop. */
   const glide = () => {
@@ -681,6 +689,8 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
       g.startX = e.clientX;
       g.startY = e.clientY;
       g.moved = false;
+      // Decide at mouse-down, so a pan crossing the top edge stays a pan.
+      g.windowDrag = !!props.windowDrag && e.pointerType === "mouse" && e.button === 0 && (live.current.fitMode || e.clientY < WINDOW_DRAG_HEIGHT);
       g.multi = false;
       g.vx = g.vy = 0;
       g.movedAt = performance.now();
@@ -695,6 +705,7 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
       const [a, b] = [...pointers.current.values()];
       const r = box.current!.getBoundingClientRect();
       g.multi = true;
+      g.windowDrag = false;
       g.pinch = Math.hypot(a.x - b.x, a.y - b.y);
       g.mid = [(a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top];
     }
@@ -724,6 +735,24 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
       return;
     }
     if (pointers.current.size > 2) return;
+    if (g.windowDrag) {
+      if (!g.moved || !props.windowDrag) return;
+      if (props.windowDrag === "position") {
+        // After the click threshold AppKit may no longer accept a native
+        // drag. Keep the original grab point under the mouse in screen points.
+        const origin = new LogicalPosition(e.screenX - g.startX, e.screenY - g.startY);
+        cancelAnimationFrame(g.windowFrame);
+        g.windowFrame = requestAnimationFrame(() => {
+          void getCurrentWindow().setPosition(origin).catch(() => {});
+        });
+      } else {
+        // The system can consume the release. End our gesture before handoff.
+        pointers.current.delete(e.pointerId);
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+        void getCurrentWindow().startDragging().catch(() => {});
+      }
+      return;
+    }
     const [dx, dy] = [e.clientX - prev.x, e.clientY - prev.y];
     const now = performance.now();
     const dt = Math.max(1, now - g.movedAt);

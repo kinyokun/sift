@@ -330,6 +330,34 @@ export function Viewer() {
     };
   }, [immersive]);
 
+  // Cache fullscreen state before the gesture. A native drag must start
+  // during the mouse event, without waiting on a window query.
+  const [windowed, setWindowed] = useState(false);
+  useEffect(() => {
+    if (mobile || !immersive) {
+      setWindowed(false);
+      return;
+    }
+    const win = getCurrentWindow();
+    let request = 0;
+    const sync = () => {
+      const id = ++request;
+      win.isFullscreen()
+        .then((full) => {
+          if (id === request) setWindowed(!full);
+        })
+        .catch(() => {
+          if (id === request) setWindowed(false);
+        });
+    };
+    sync();
+    window.addEventListener("resize", sync);
+    return () => {
+      ++request;
+      window.removeEventListener("resize", sync);
+    };
+  }, [mobile, immersive]);
+
   useLayoutEffect(() => {
     const el = stage.current;
     if (!el) return;
@@ -1095,12 +1123,14 @@ export function Viewer() {
     window.addEventListener("pointercancel", release, true);
   };
 
+  const windowDrag = info?.platform === "macos" ? "position" as const : "native" as const;
   const paneProps = {
     insets,
     mobile,
     upscale: settings.upscale,
     wheel: wheelModeOf(settings, info?.platform),
     notch: wheelNotch(info?.platform),
+    windowDrag: windowed && immersive && !mobile && !slideshow && !crop && !live ? windowDrag : undefined,
     onBack: settings.doubleClick === "back" && !crop && !live ? () => useStore.getState().closeViewer() : undefined,
     // Zooming out of a photo that fits goes back to the grid, as zooming into the grid came here.
     onZoomOut: crop || live || mobile || compare ? undefined : () => useStore.getState().closeViewer(),
