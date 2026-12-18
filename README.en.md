@@ -21,12 +21,12 @@ Select two to four photos and press <kbd>C</kbd>. Zoom in together or change the
 
 ## Download
 
-| Platform | [Sift 0.16.1](https://github.com/kinyokun/sift/releases/tag/v0.16.1) |
+| Platform | [Sift 0.16.2](https://github.com/kinyokun/sift/releases/tag/v0.16.2) |
 | --- | --- |
-| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/kinyokun/sift/releases/download/v0.16.1/Sift_0.16.1_universal.dmg) |
-| Windows 10 / 11 · x64 | [Windows installer](https://github.com/kinyokun/sift/releases/download/v0.16.1/Sift_0.16.1_x64-setup.exe) |
+| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/kinyokun/sift/releases/download/v0.16.2/Sift_0.16.2_universal.dmg) |
+| Windows 10 / 11 · x64 | [Windows installer](https://github.com/kinyokun/sift/releases/download/v0.16.2/Sift_0.16.2_x64-setup.exe) |
 
-The macOS app is signed and notarized. The Windows installer is unsigned. Check downloads against [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.16.1/SHA256SUMS.txt). For iOS and Android, [build from source](AGENTS.md).
+The macOS app is signed and notarized. The Windows installer is unsigned. Check downloads against [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.16.2/SHA256SUMS.txt). For iOS and Android, [build from source](AGENTS.md).
 
 <details>
 <summary>Homebrew, checksums and automatic updates</summary>
@@ -104,6 +104,7 @@ The [privacy notice](PRIVACY.en.md) describes storage, updates, maps and LAN sha
 **View and compare**
 
 - On desktop, use Open With or drag a photo into the window. Browse its folder in the filmstrip and press `Esc` to return to the grid. Customize the wheel and double-click, copy an image, reveal its file in Finder or Explorer, or start a full-screen slideshow.
+- In a window, press Space to hide the controls. When the photo fits, drag it or the margin to move the window. When zoomed in, drag the photo to pan or drag the top edge to move the window.
 - Press `Ctrl+C` (`⌘C` on macOS) to copy the current image with its confirmed crop and color adjustments. To paste original files into Windows File Explorer, right-click a photo and choose “Copy Original File”. For multiple photos, the menu shows the number of files to copy. You can also use the More menu in the viewer. Sift copies the primary file of each RAW + JPEG pair.
 - Check camera settings and the histogram, highlight clipped areas, zoom to 100%, jump to an eye or see the recorded focus area. Compare 2–4 photos, change each pane independently and link zoom and pan.
 - On macOS, grant Photos access to open albums and work on cached copies. Sift can play Apple Live Photos. On macOS and Windows it can also turn a burst into one.
