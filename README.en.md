@@ -13,13 +13,15 @@
 
 [**Download for macOS / Windows**](https://github.com/kinyokun/sift/releases/latest) · [Performance](#performance) · [All features](#all-features) · [Privacy](PRIVACY.en.md) · [简体中文](README.md)
 
-<img src="docs/readme/v016/compare-en.webp" alt="Four wildlife photos side by side in Sift 0.16.0 on macOS, with the active frames marked in the filmstrip" width="100%">
+<img src="docs/readme/culling/review-en.webp" alt="Two kingfishers in a head-to-head comparison in the Sift development build" width="100%">
 
-Select two to four photos and press <kbd>C</kbd>. Zoom in together or change the photo in just one pane.
+**Preview from main** · Select five or more photos and press <kbd>C</kbd>. Keep one photo each round, then press <kbd>Enter</kbd> to flag your pick.
 
 </div>
 
 ## Download
+
+> **Release and development builds**　The 0.16.2 installers below predate the features marked as previews. In 0.16.2, export edited images to a new folder to prevent overwrites. Back up shared `.sift.json` files before moving between computers.
 
 | Platform | [Sift 0.16.2](https://github.com/kinyokun/sift/releases/tag/v0.16.2) |
 | --- | --- |
@@ -43,6 +45,22 @@ Run `shasum -a 256 filename` on macOS or `certutil -hashfile filename SHA256` on
 Official desktop builds check for updates after launch and every six hours. They use signed delta patches when available. You can turn off automatic updates in Settings → About. [Release notes](CHANGELOG.md)
 
 </details>
+
+## Pick one from a sequence
+
+**Preview from main** · [Changes in development](CHANGELOG.md#unreleased) · [Screenshot credits](docs/readme/culling/README.md)
+
+| Task | How it works |
+| --- | --- |
+| Compare just the candidates | Select 2–4 pictures and press `C`. Step through the selection or switch back to browsing the full list. |
+| Pick a single frame | Expand a burst, select at least five frames and press `C`. Use `←` or `→` to keep the left or right frame. Go back a round with `⌘Z`. Press `Enter` to flag the winner. Other flags stay unchanged. |
+| Undo a decision | Press `⌘Z` to undo ratings, flags, tagging, looks, rotations and crops. Use `⌘Shift Z` to redo. On Windows use `Ctrl` in place of `⌘`. |
+| Cull on a memory card | In Settings → General, turn on “Cull on this device only” before opening the folder. Ratings and edits stay on the device. Folder and XMP sync pause. |
+| Send pictures to a friend | Share JPEG creates one JPEG per photo without EXIF, XMP or location metadata. File names and visible text remain. |
+
+<p align="center"><img src="docs/readme/culling/share-en.webp" alt="Share JPEG leaves out RAW files, sidecars and videos" width="80%"></p>
+
+Exports skip existing files. When a rating fails, Sift continues with the remaining photos. Retry the failed items in Settings.
 
 ## Keep your selection when changing filters
 
@@ -68,7 +86,7 @@ Open a folder and use the arrow keys to flip through photos. Press `F` to pick, 
 
 Version 0.16.0 improves rendering of `.cube`, `.3dl`, Panasonic `.vlt` and HaldCLUT files. Official macOS and Windows builds use Nikon’s NEF/NRW Image SDK to develop NEFs and apply supported NP3 recipes. When a camera cannot use a recipe, Sift tries Standard or Neutral as a base before approximating the look. [Nikon SDK terms](NIKON_SDK_TERMS.md)
 
-All screenshots above were captured in **Sift 0.16.0 for macOS**, using the published app. [Photo credits and capture notes](docs/readme/v016/README.md)
+The filter, focus and editing examples were captured in **Sift 0.16.0 for macOS**. [Photo credits and capture notes](docs/readme/v016/README.md)
 
 ## Performance
 
@@ -107,13 +125,13 @@ The [privacy notice](PRIVACY.en.md) describes storage, updates, maps and LAN sha
 - In a window, press Space to hide the controls. When the photo fits, drag it or the margin to move the window. When zoomed in, drag the photo to pan or drag the top edge to move the window.
 - Press `Ctrl+C` (`⌘C` on macOS) to copy the current image with its confirmed crop and color adjustments. To paste original files into Windows File Explorer, right-click a photo and choose “Copy Original File”. For multiple photos, the menu shows the number of files to copy. You can also use the More menu in the viewer. Sift copies the primary file of each RAW + JPEG pair.
 - Check camera settings and the histogram, highlight clipped areas, zoom to 100%, jump to an eye or see the recorded focus area. Compare 2–4 photos, change each pane independently and link zoom and pan.
-- On macOS, grant Photos access to open albums and work on cached copies. Sift can play Apple Live Photos. On macOS and Windows it can also turn a burst into one.
+- On macOS, grant Photos access to open albums and work on local copies. Sift can play Apple Live Photos. On macOS and Windows it can also turn a burst into one.
 
 **Keep progress and ratings**
 
 - Sift remembers progress locally for each folder. By default the desktop app also saves flags, tags, looks, crops, rotations, exposure, curves and custom order in a `.sift.json` file beside the photos. Open the same shared folder on a second computer to continue.
 - Star ratings are stored separately. Sift can update a rating field in the photo itself, including some unlocked RAW files. If the rating cannot be stored there, or the photo is locked, Sift uses a matching `.xmp` sidecar. Ratings may also sync to existing Nikon, Capture One and DxO sidecars.
-- In Settings → General, you can turn off folder results and XMP flag and tag sync independently. Neither setting controls rating writes. Work on copies if the original files must remain byte-for-byte identical. See the [privacy notice](PRIVACY.en.md).
+- In Settings → General, you can turn off folder results and XMP flag and tag sync independently. Neither setting controls rating writes. In the development build, use “Cull on this device only” to keep originals unchanged when rating. After resuming sync, writing local ratings requires separate confirmation. See the [privacy notice](PRIVACY.en.md).
 
 **Edit and deliver**
 
