@@ -341,17 +341,25 @@ struct Seen {
     part: Part,
     /// The folder's listing says the file is not as it was.
     dirty: bool,
+    /// If even the initial read failed, `part` is the local snapshot at
+    /// that point. Keep its original date until we can compare the two.
+    unread_since: Option<u64>,
 }
 
 #[derive(Default)]
 pub struct Shared {
     /// One sync at a time: two at once would both take a file as last seen.
     syncing: Mutex<()>,
-    /// By the folder the file is in.
-    seen: Mutex<HashMap<PathBuf, Seen>>,
+    /// The session of an open parent and that of a child are separate
+    /// working copies, even when both write the same .sift.json.
+    seen: Mutex<HashMap<PathBuf, HashMap<PathBuf, Seen>>>,
 }
 
 impl Shared {
+    pub fn has_session(&self, root: &Path) -> bool {
+        self.seen.lock().unwrap().contains_key(root)
+    }
+
     /// Forgets every file read or written, as a computer that never opened the folders.
     pub fn forget(&self) {
         self.seen.lock().unwrap().clear();
@@ -363,9 +371,12 @@ impl Shared {
 fn read(file: &Path) -> std::io::Result<(Option<Stamp>, Part, u64)> {
     match fs::read(file) {
         Ok(data) => {
-            let stamp = fs::metadata(file).ok().map(|m| stamp(&m));
-            let v: Value = serde_json::from_slice(&data).unwrap_or_default();
-            Ok((stamp, Part::of_file(&v), v["saved"].as_u64().unwrap_or(0)))
+            let stamp = stamp(&fs::metadata(file)?);
+            let v: Value = serde_json::from_slice(&data)?;
+            if !v.is_object() {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid Sift results"));
+            }
+            Ok((Some(stamp), Part::of_file(&v), v["saved"].as_u64().unwrap_or(0)))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((None, Part::default(), 0)),
         Err(e) => Err(e),
@@ -412,7 +423,22 @@ fn write(file: &Path, part: &Part) -> std::io::Result<Option<Stamp>> {
 pub fn sync(state: &AppState, root: &Path, session: &Value, dirs: &[String], saved: impl FnOnce() -> u64) -> Option<Value> {
     let _one = state.shared.syncing.lock().unwrap();
     let ours = split(session, dirs);
-    let known: HashMap<PathBuf, Seen> = state.shared.seen.lock().unwrap().clone();
+    let mut known = state.shared.seen.lock().unwrap().get(root).cloned().unwrap_or_default();
+    // After a restart the local session is dated *after* the failed sync.
+    // Restore only the failed folders' original bases so that newer date
+    // cannot overwrite an edit that we never managed to read.
+    if let Some(pending) = session["pendingResults"].as_object() {
+        for (dir, retry) in pending {
+            let Some(file) = file_of(root, dir) else { continue };
+            let Some(parent) = file.parent() else { continue };
+            known.entry(parent.to_path_buf()).or_insert_with(|| Seen {
+                stamp: None,
+                part: Part::of_file(&retry["base"]),
+                dirty: true,
+                unread_since: retry["unreadSince"].as_u64(),
+            });
+        }
+    }
     let todo: Vec<(&String, PathBuf, Option<&Seen>)> = dirs
         .iter()
         .filter_map(|dir| {
@@ -428,42 +454,90 @@ pub fn sync(state: &AppState, root: &Path, session: &Value, dirs: &[String], sav
     let saved = if todo.iter().any(|(.., seen)| seen.is_none()) { saved() } else { 0 };
     let done = each(&todo, READERS, |(dir, file, seen)| -> Option<(Part, Seen)> {
         let ours = &ours[*dir];
-        let now = fs::metadata(file).ok().map(|m| stamp(&m));
+        let now = match fs::metadata(file) {
+            Ok(m) => Some(stamp(&m)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return None,
+        };
         let (stamp, theirs, when) = match seen {
-            Some(s) if s.stamp == now => (now, s.part.clone(), 0),
+            Some(s) if !s.dirty && s.stamp == now => (now, s.part.clone(), 0),
             _ => read(file).ok()?,
         };
-        let merged = match seen {
-            Some(s) if s.stamp == stamp => ours.clone(),
-            Some(s) => merge(&s.part, ours, &theirs),
-            // A session from before sessions said when they were saved: the file's word goes, the rest is kept.
-            None if stamp.is_some() && saved == 0 => merge(&Part::default(), &theirs, ours),
-            None if stamp.is_some() && when > saved => theirs.clone(),
-            None => ours.clone(),
+        let initial = |local: &Part, date: u64| {
+            if stamp.is_some() && date == 0 {
+                // A session from before sessions said when they were saved.
+                merge(&Part::default(), &theirs, local)
+            } else if stamp.is_some() && when >= date {
+                theirs.clone()
+            } else {
+                local.clone()
+            }
         };
-        // A folder that cannot be written to (a card locked, a share read only) is not tried again until something changes in it.
-        let stamp = if merged == theirs { stamp } else { write(file, &merged).unwrap_or(stamp) };
-        Some((merged.clone(), Seen { stamp, part: merged, dirty: false }))
+        let merged = match seen {
+            Some(Seen { part, unread_since: Some(date), .. }) => merge(part, ours, &initial(part, *date)),
+            Some(s) if !s.dirty && s.stamp == stamp => ours.clone(),
+            Some(s) => merge(&s.part, ours, &theirs),
+            None => initial(ours, saved),
+        };
+        // Keep the actual disk state as the merge base. Recording a failed
+        // write as seen would suppress every retry of the same change.
+        let written = if merged == theirs { Ok(stamp) } else { write(file, &merged) };
+        let actual = match written {
+            Ok(stamp) => Seen { stamp, part: merged.clone(), dirty: false, unread_since: None },
+            Err(_) => Seen { stamp, part: theirs, dirty: true, unread_since: None },
+        };
+        Some((merged, actual))
     });
     let mut merged: HashMap<String, Part> = HashMap::new();
-    let mut seen = state.shared.seen.lock().unwrap();
-    for ((dir, file, _), out) in todo.iter().zip(done) {
-        let Some((part, s)) = out else { continue };
-        if let Some(parent) = file.parent() {
-            seen.insert(parent.to_path_buf(), s);
+    let mut pending = Map::new();
+    let mut roots = state.shared.seen.lock().unwrap();
+    for ((dir, file, before), out) in todo.iter().zip(done) {
+        let Some(parent) = file.parent() else { continue };
+        let actual = match out {
+            Some((part, s)) => {
+                merged.insert((*dir).clone(), part);
+                for (other, seen) in roots.iter_mut() {
+                    if other != root {
+                        if let Some(peer) = seen.get_mut(parent) {
+                            peer.dirty |= peer.stamp != s.stamp;
+                        }
+                    }
+                }
+                s
+            }
+            None => {
+                let mut retry = before.cloned().unwrap_or_else(|| Seen {
+                    stamp: None,
+                    part: ours[*dir].clone(),
+                    dirty: true,
+                    unread_since: Some(saved),
+                });
+                retry.dirty = true;
+                retry
+            }
+        };
+        if actual.dirty {
+            pending.insert((*dir).clone(), json!({ "base": actual.part.to_file(0), "unreadSince": actual.unread_since }));
         }
-        merged.insert((*dir).clone(), part);
+        roots.entry(root.to_path_buf()).or_default().insert(parent.to_path_buf(), actual);
     }
-    drop(seen);
-    let ours: HashMap<String, Part> = ours.into_iter().filter(|(dir, _)| merged.contains_key(dir)).collect();
-    changes(session, &merged, &ours)
+    drop(roots);
+    let mut changes = changes(session, &merged, &ours);
+    if !pending.is_empty() {
+        let report = changes.get_or_insert_with(|| json!({}));
+        report["resultsPending"] = Value::Bool(true);
+        report["pendingResults"] = Value::Object(pending);
+    }
+    changes
 }
 
 /// Marks the files that a listing of `root` (with `deep`, of the folders
 /// inside it too) found other than this app last saw them; whether any was.
 pub fn note_listing(state: &AppState, root: &Path, deep: bool, found: &HashMap<PathBuf, Stamp>) -> bool {
     let mut any = false;
-    for (dir, seen) in state.shared.seen.lock().unwrap().iter_mut() {
+    let mut roots = state.shared.seen.lock().unwrap();
+    let Some(known) = roots.get_mut(root) else { return false };
+    for (dir, seen) in known.iter_mut() {
         let covered = if deep { dir.starts_with(root) } else { dir == root };
         if covered && found.get(dir).copied() != seen.stamp {
             seen.dirty = true;
@@ -580,6 +654,159 @@ mod tests {
         sync(&laptop, &root, &l, &dirs, || 0);
         assert!(!root.join("day 2").join(FILE).exists());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn parent_and_child_sessions_keep_independent_merge_bases() {
+        let root = std::env::temp_dir().join(format!("sift-nested-{}", rand::random::<u64>()));
+        let child = root.join("day");
+        fs::create_dir_all(&child).unwrap();
+        let state = AppState::new(root.join("cache"), root.join("data"));
+        state.allow(&root);
+        let p = |s: &Value| sync(&state, &root, s, &["day".into()], || 1);
+        let c = |s: &Value| sync(&state, &child, s, &["".into()], || 0);
+        let mut parent = json!({ "flags": { "day/a": 1 }, "turns": { "day/a": 1 } });
+        assert!(p(&parent).is_none());
+        let mut sub = json!({});
+        let initial = c(&sub).unwrap();
+        apply(&mut sub, &initial);
+        assert_eq!(sub["flags"], json!({ "a": 1 }));
+        assert_eq!(sub["turns"], json!({ "a": 1 }));
+        sub["flags"]["b"] = json!(-1);
+        assert!(c(&sub).is_none());
+        parent["flags"]["day/c"] = json!(1);
+        let child_edit = p(&parent).unwrap();
+        assert_eq!(child_edit["flags"], json!({ "day/b": -1 }));
+        assert_eq!(c(&sub).unwrap()["flags"], json!({ "c": 1 }));
+        let part = read(&child.join(FILE)).unwrap().1;
+        assert_eq!(part, Part::of_file(&json!({ "flags": { "a": 1, "b": -1, "c": 1 }, "turns": { "a": 1 } })));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn write_failure_retries_without_needing_another_edit() {
+        let root = std::env::temp_dir().join(format!("sift-retry-{}", rand::random::<u64>()));
+        let blocked = root.join(format!("{FILE}.tmp"));
+        fs::create_dir_all(&blocked).unwrap();
+        let state = AppState::new(root.join("cache"), root.join("data"));
+        state.allow(&root);
+        let s = json!({ "flags": { "a": 1 } });
+        let save = || sync(&state, &root, &s, &["".into()], || 0);
+        assert_eq!(save().unwrap()["resultsPending"], true);
+        assert!(!root.join(FILE).exists());
+        fs::remove_dir(blocked).unwrap();
+        assert!(save().is_none());
+        assert_eq!(read(&root.join(FILE)).unwrap().1, Part::of_file(&s));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn incomplete_first_read_preserves_the_original_timestamp_and_newer_local_edits() {
+        let root = std::env::temp_dir().join(format!("sift-incomplete-{}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let state = AppState::new(root.join("cache"), root.join("data"));
+        state.allow(&root);
+        let file = root.join(FILE);
+        fs::write(&file, b"{").unwrap();
+        let mut s = json!({ "flags": { "a": -1 } });
+        assert_eq!(sync(&state, &root, &s, &["".into()], || 5).unwrap()["resultsPending"], true);
+        assert_eq!(fs::read(&file).unwrap(), b"{");
+        fs::write(&file, br#"{"saved":10,"flags":{"a":1}}"#).unwrap();
+        s["flags"]["b"] = json!(-1);
+        let got = sync(&state, &root, &s, &["".into()], || 15).unwrap();
+        assert_eq!(got["flags"], json!({ "a": 1 }));
+        assert_eq!(read(&file).unwrap().1, Part::of_file(&json!({ "flags": { "a": 1, "b": -1 } })));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn save_completion_never_reopens_a_closed_or_previous_folder() {
+        use crate::commands::{forget_last, last_folder, remember_folder, store_session};
+        let root = std::env::temp_dir().join(format!("sift-resume-{}", rand::random::<u64>()));
+        let second = root.join("second");
+        fs::create_dir_all(&second).unwrap();
+        let state = AppState::new(root.join("cache"), root.join("data"));
+        state.allow(&root);
+        let path = root.to_str().unwrap();
+        remember_folder(&state, path).unwrap();
+        remember_folder(&state, second.to_str().unwrap()).unwrap();
+        store_session(&state, path, json!({}), None).unwrap();
+        assert_eq!(last_folder(&state).as_deref(), second.to_str());
+        forget_last(&state).unwrap();
+        store_session(&state, path, json!({}), None).unwrap();
+        assert_eq!(last_folder(&state), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn local_only_ratings_cannot_erase_shared_rotation_and_order() {
+        use crate::commands::{session_of, store_session};
+        let root = std::env::temp_dir().join(format!("sift-local-only-{}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let state = AppState::new(root.join("cache"), root.join("data"));
+        state.allow(&root);
+        let file = root.join(FILE);
+        let path = root.to_str().unwrap();
+        let original = br#"{"sift":1,"saved":5,"turns":{"a.jpg":1},"order":["b.jpg","a.jpg"]}"#;
+        fs::write(&file, original).unwrap();
+        let local = json!({ "localRatings": { "a.jpg": 4 } });
+        assert!(store_session(&state, path, local.clone(), None).unwrap().is_none());
+        assert_eq!(session_of(&state, path)["saved"], 0);
+        assert!(!state.shared.has_session(&root));
+        let changes = store_session(&state, path, local.clone(), Some(&["".into()])).unwrap().unwrap();
+        assert_eq!(changes["turns"], json!({ "a.jpg": 1 }));
+        assert_eq!(changes["order"], json!(["b.jpg", "a.jpg"]));
+        assert_eq!(fs::read(file).unwrap(), original);
+        let merged = session_of(&state, path);
+        assert_eq!(merged["localRatings"]["a.jpg"], 4);
+        let shared_date = merged["saved"].as_u64().unwrap();
+        assert!(shared_date > 0);
+        store_session(&state, path, local, None).unwrap();
+        assert_eq!(session_of(&state, path)["saved"], shared_date);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_first_read_survives_an_app_restart() {
+        use crate::commands::{session_of, store_session};
+        let root = std::env::temp_dir().join(format!("sift-restart-{}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let state = AppState::new(root.join("cache"), root.join("data"));
+        state.allow(&root);
+        let file = root.join(FILE);
+        let folder = root.to_str().unwrap();
+        fs::write(&file, b"{").unwrap();
+        let save = |session| store_session(&state, folder, session, Some(&["".into()])).unwrap();
+        let got = save(json!({ "flags": { "a": 1 } })).unwrap();
+        assert_eq!(got, json!({ "resultsPending": true }));
+        state.shared.forget();
+        fs::write(&file, br#"{"saved":5,"flags":{"b":-1}}"#).unwrap();
+        let before = session_of(&state, folder);
+        let local = json!({ "flags": { "a": 1 }, "localRatings": { "a": 4 } });
+        store_session(&state, folder, local.clone(), None).unwrap();
+        let latest = session_of(&state, folder);
+        assert_eq!(latest["saved"], before["saved"]);
+        assert_eq!(latest["pendingResults"], before["pendingResults"]);
+        let got = save(local).unwrap();
+        assert_eq!(got["flags"], json!({ "b": -1 }));
+        let restored = session_of(&state, folder);
+        assert_eq!(restored["flags"], json!({ "a": 1, "b": -1 }));
+        assert!(restored.get("pendingResults").is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn local_disk_error_still_returns_the_shared_edits() {
+        let root = std::env::temp_dir().join(format!("sift-local-error-{}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let state = AppState::new(root.join("cache"), root.join("data"));
+        state.allow(&root);
+        fs::write(root.join("data"), []).unwrap();
+        fs::write(root.join(FILE), br#"{"saved":5,"flags":{"a":1}}"#).unwrap();
+        let got = crate::commands::store_session(&state, root.to_str().unwrap(), json!({}), Some(&["".into()])).unwrap().unwrap();
+        assert_eq!(got["sessionFailed"], true);
+        assert_eq!(got["flags"], json!({ "a": 1 }));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

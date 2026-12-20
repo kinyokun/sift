@@ -32,7 +32,8 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
     let json = |v: &dyn erased::Json| ok(v.to_value());
     match cmd {
         "release_render_memory" => ok(json!(state.release_render_memory())),
-        "cache_size" => ok(json!(sift_lib::state::dir_size(&state.cache_dir))),
+        "photo_workspace_size" => ok(json!(0)),
+        "cache_size" => ok(json!(sift_lib::state::cache_size(&state.cache_dir))),
         "app_info" => ok(json!({
             "platform": std::env::consts::OS, "mobile": false, "version": env!("CARGO_PKG_VERSION"),
             "library": null,
@@ -48,7 +49,7 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
             state.allow(&dir);
             json(&commands::scan_with_state(Some(state), &dir, arg(args, "pair")?, arg(args, "preferRaw")?, arg::<Option<bool>>(args, "deep")?.unwrap_or(false))?)
         }
-        "folder_changes" => json(&commands::changes_of(state, &state.check(&arg::<String>(args, "path")?)?, arg(args, "deep")?)?),
+        "folder_changes" => json(&commands::changes_of(state, &state.check(&arg::<String>(args, "path")?)?, arg(args, "deep")?, arg::<Option<bool>>(args, "shared")?.unwrap_or(true))?),
         "read_meta" => json(&sift_core::meta::read(&state.check(&arg::<String>(args, "path")?)?).map_err(|e| e.to_string())?),
         "warm_thumbs" => {
             let run = state.warming.fetch_add(1, Ordering::Relaxed) + 1;
@@ -61,6 +62,7 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
             &arg::<Vec<String>>(args, "paths")?,
             arg::<Option<bool>>(args, "fresh")?.unwrap_or(false),
             arg::<Option<bool>>(args, "background")?.unwrap_or(false),
+            arg(args, "batch")?,
         )),
         "group_shots" => json(&commands::stacks_of(state, &arg::<Vec<String>>(args, "paths")?)),
         "live_photo_pace" => json(&commands::live_pace(state, &arg::<Vec<String>>(args, "frames")?)),
@@ -76,8 +78,12 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
         "load_session" => ok(commands::session_of(state, &arg::<String>(args, "folder")?)),
         "save_session" => json(&commands::store_session(state, &arg::<String>(args, "folder")?, arg(args, "session")?, arg::<Option<Vec<String>>>(args, "dirs")?.as_deref())?),
         "last_session" => json(&commands::last_folder(state)),
+        "set_last_session" => {
+            commands::remember_folder(state, &arg::<String>(args, "folder")?)?;
+            ok(Value::Null)
+        }
         "clear_last_session" => {
-            commands::forget_last(state);
+            commands::forget_last(state)?;
             ok(Value::Null)
         }
         "preview_export" => {

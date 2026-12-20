@@ -29,12 +29,54 @@ pub struct Progress {
     pub name: String,
 }
 
-/// Copies one file in large blocks, preserving its modification time. A
-/// partially written target is removed on failure or cancellation.
-pub fn copy_file(from: &Path, to: &Path, cancel: &AtomicBool) -> Result<()> {
-    let result = (|| -> Result<()> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Saved {
+    Created,
+    Skipped,
+}
+
+/// Publish a complete file without replacing anything, even when two exports
+/// race. The preliminary check just saves work. Only the exclusive commit
+/// decides who gets the name. On any error we own only our temporary file.
+fn publish(to: &Path, cancel: &AtomicBool, write: impl FnOnce(&mut fs::File) -> Result<()>) -> Result<Saved> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    if to.symlink_metadata().is_ok() {
+        return Ok(Saved::Skipped);
+    }
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".sift-export-").suffix(".tmp");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // As with File::create, the process umask and directory ACL apply.
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut tmp = builder.tempfile_in(to.parent().unwrap_or(Path::new(".")))?;
+    write(tmp.as_file_mut())?;
+    crate::io::sync(tmp.as_file())?;
+    // Close the file before moving it on Windows and network shares.
+    let path = tmp.into_temp_path();
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    match path.persist_noclobber(to) {
+        Ok(()) => Ok(Saved::Created),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(Saved::Skipped),
+        Err(e) => Err(e.error.into()),
+    }
+}
+
+/// A rendered or rewritten export has the same collision policy as a copy.
+pub fn write_bytes(to: &Path, bytes: &[u8], cancel: &AtomicBool) -> Result<Saved> {
+    publish(to, cancel, |dst| Ok(dst.write_all(bytes)?))
+}
+
+/// Copies one file in large blocks, preserving its modification time.
+pub fn copy_file(from: &Path, to: &Path, cancel: &AtomicBool) -> Result<Saved> {
+    publish(to, cancel, |dst| {
         let mut src = fs::File::open(from)?;
-        let mut dst = fs::File::create(to)?;
         let mut buf = vec![0u8; COPY_BLOCK];
         loop {
             if cancel.load(Ordering::Relaxed) {
@@ -46,21 +88,11 @@ pub fn copy_file(from: &Path, to: &Path, cancel: &AtomicBool) -> Result<()> {
             }
             dst.write_all(&buf[..n])?;
         }
-        crate::io::sync(&dst)?;
+        if let Ok(mtime) = src.metadata().and_then(|m| m.modified()) {
+            let _ = dst.set_modified(mtime);
+        }
         Ok(())
-    })();
-    match result {
-        Ok(()) => {
-            if let Ok(m) = fs::metadata(from) {
-                let _ = filetime::set_file_mtime(to, filetime::FileTime::from_last_modification_time(&m));
-            }
-            Ok(())
-        }
-        Err(e) => {
-            let _ = fs::remove_file(to);
-            Err(e)
-        }
-    }
+    })
 }
 
 fn run_copies(
@@ -78,12 +110,10 @@ fn run_copies(
         }
         let name = from.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
         on_progress(Progress { done: i, total, name: name.clone() });
-        if skip_existing && to.exists() {
-            report.skipped += 1;
-            continue;
-        }
         match copy_file(&from, &to, cancel) {
-            Ok(()) => report.copied += 1,
+            Ok(Saved::Created) => report.copied += 1,
+            Ok(Saved::Skipped) if skip_existing => report.skipped += 1,
+            Ok(Saved::Skipped) => report.failed.push(format!("{name}: destination already exists")),
             Err(Error::Cancelled) => {
                 report.cancelled = true;
                 break;
@@ -333,6 +363,67 @@ mod tests {
 
     fn shots(names: &[&[&str]]) -> Vec<Vec<PathBuf>> {
         names.iter().map(|s| s.iter().map(PathBuf::from).collect()).collect()
+    }
+
+    #[test]
+    fn collisions_never_touch_existing_files_even_on_error_or_cancellation() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("original.jpg");
+        let missing = dir.path().join("missing.jpg");
+        let cancel = AtomicBool::new(false);
+        fs::write(&src, b"keep").unwrap();
+        assert_eq!(copy_file(&src, &src, &cancel).unwrap(), Saved::Skipped);
+        assert_eq!(copy_file(&missing, &src, &cancel).unwrap(), Saved::Skipped);
+        assert_eq!(write_bytes(&src, b"new", &cancel).unwrap(), Saved::Skipped);
+        for abort in [false, true] {
+            let err = publish(&missing, &cancel, |file| {
+                file.write_all(b"partial")?;
+                if !abort {
+                    return Err(std::io::Error::other("simulated disk full").into());
+                }
+                cancel.store(true, Ordering::Relaxed);
+                Ok(())
+            });
+            assert!(err.is_err());
+            assert!(!missing.exists());
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+        assert_eq!(fs::read(&src).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn concurrent_exports_publish_one_whole_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("a.jpg");
+        let cancel = AtomicBool::new(false);
+        let barrier = std::sync::Barrier::new(2);
+        let write = |bytes: &[u8]| publish(&to, &cancel, |file| {
+            file.write_all(bytes)?;
+            barrier.wait();
+            Ok(())
+        }).unwrap();
+        let (first, second) = std::thread::scope(|s| {
+            let a = s.spawn(|| write(b"first"));
+            let b = s.spawn(|| write(b"second"));
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        let result = fs::read_to_string(&to).unwrap();
+        assert!(matches!((first, second, result.as_str()), (Saved::Created, Saved::Skipped, "first") | (Saved::Skipped, Saved::Created, "second")));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_file_that_arrives_between_writing_and_commit_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shot.jpg");
+        let status = publish(&path, &AtomicBool::new(false), |tmp| {
+            tmp.write_all(b"export")?;
+            fs::write(&path, b"other")?;
+            Ok(())
+        }).unwrap();
+        assert_eq!(status, Saved::Skipped);
+        assert_eq!(fs::read(&path).unwrap(), b"other");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

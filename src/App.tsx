@@ -30,6 +30,20 @@ function Toast() {
   if (!toast) return null;
   const [code, detail] = toast.text.split(/:(.*)/s);
   const known: Record<string, string> = {
+    resultsPending: t.resultsPending,
+    sessionFailed: t.sessionFailed,
+    readOnly: t.readOnly,
+    xmpFailed: t.xmpFailed,
+    localPending: t.localPending,
+    ratingsPublished: t.ratingsPublished,
+    publishPartial: (([ok, failed]) => t.publishPartial(Number(ok), Number(failed)))((detail ?? "").split(",")),
+    ratingBusy: t.ratingBusy,
+    ratingPartial: (([ok, failed]) => t.ratingPartial(Number(ok), Number(failed)))((detail ?? "").split(",")),
+    cacheError: t.cacheError,
+    undone: t.undone,
+    redone: t.redone,
+    noUndo: t.noUndo,
+    noRedo: t.noRedo,
     sidecar: t.sidecarNote,
     sidecarLocked: t.sidecarLockedNote,
     ratingFailed: `${t.ratingFailed}${detail ? ` · ${detail}` : ""}`,
@@ -123,6 +137,19 @@ export function App() {
     };
   }, [editing, folder]);
 
+  // Tauri awaits this callback before destroying the window. Keep the normal
+  // close path for mobile and for a second close if a network volume hangs.
+  useEffect(() => {
+    let closing = false;
+    const off = getCurrentWindow().onCloseRequested(async () => {
+      const st = useStore.getState();
+      if (closing || st.info?.mobile) return;
+      closing = true;
+      await st.flushEdits();
+    }).catch(() => null);
+    return () => { void off.then((f) => f?.()); };
+  }, []);
+
   // The menu bar on macOS is made outside the window.
   useEffect(() => {
     api.setMenuLanguage(resolveLang(lang)).catch(() => {});
@@ -168,6 +195,13 @@ export function App() {
         }
       }
       if (st.paletteOpen || isTyping(e)) return;
+      if (!st.sheet && st.folder && !st.loading && !e.defaultPrevented && !e.altKey && (e.ctrlKey || e.metaKey)
+          && !document.querySelector(".viewer.reviewing") && (e.code === "KeyZ" || (e.ctrlKey && e.code === "KeyY"))) {
+        e.preventDefault();
+        if (e.shiftKey || e.code === "KeyY") st.redoEdit();
+        else st.undoEdit();
+        return;
+      }
       // Standard macOS / desktop Settings shortcut: Cmd+, / Ctrl+,
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.code === "Comma" || e.key === ",") && !st.info?.mobile) {
         e.preventDefault();
@@ -210,7 +244,7 @@ export function App() {
     <>
       {!folder ? <Welcome /> : <Library />}
       {folder && viewer && <Viewer />}
-      {sheet === "export" && folder && <ExportSheet onClose={close} />}
+      {(sheet === "export" || sheet === "exportSelection") && folder && <ExportSheet key={sheet} onClose={close} />}
       {sheet === "findraw" && <FindRawSheet onClose={close} />}
       {sheet === "rename" && folder && <RenameSheet onClose={close} />}
       {sheet === "transfer" && folder && <TransferSheet onClose={close} />}

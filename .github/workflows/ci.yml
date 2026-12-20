@@ -76,6 +76,7 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: node --experimental-strip-types --test scripts/session-sync.mjs
       - run: pnpm build
 
   # Runs alongside the tests rather than after them, so the installer is ready sooner.

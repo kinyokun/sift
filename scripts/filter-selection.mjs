@@ -83,11 +83,34 @@ try {
   await search.fill("a.jpg");
   await check("a", "b");
   await exportTo('.selection-bar [aria-label="导出所选"]', ["a.jpg"]);
+  // Sharing is a separate JPEG-only job, also restricted to the visible selection.
+  const share = join(root, "share");
+  await page.evaluate((dir) => localStorage.setItem("sift.exportDest", dir), share);
+  await page.locator('.selection-bar [aria-label="导出所选"]').click();
+  await page.getByRole("tab", { name: "分享 JPG", exact: true }).click();
+  const sent = page.waitForRequest((r) => r.url().endsWith("/invoke/export_files"));
+  await page.getByRole("button", { name: "开始", exact: true }).click();
+  const { plan, shots } = (await sent).postDataJSON();
+  assert.equal(plan.output.share_jpeg, true);
+  assert.equal(plan.output.strip, true);
+  assert.deepEqual(shots, [[join(folder, "a.jpg")]]);
+  await page.locator(".report").waitFor({ timeout: 30000 });
+  assert.deepEqual(readdirSync(share), ["a.jpg"]);
+  await page.getByRole("button", { name: "完成", exact: true }).click();
+  await page.evaluate((dir) => localStorage.setItem("sift.exportDest", dir), out);
   await page.locator('.selection-bar [aria-label="向右旋转 90°"]').click();
   assert.deepEqual(await page.evaluate(() => state().turns), { "a.jpg": 1 });
   // With every selection hidden, the default must not fall back to flagged photos a and c.
   await search.fill("d.jpg");
   await check("", "ab");
+  // The selection-specific sheet cannot switch to the shown or picked photos,
+  // even if its selection disappears before the sheet opens.
+  await page.evaluate(() => state().setSheet("exportSelection"));
+  await page.locator(".sheet").waitFor();
+  assert.equal(await page.getByRole("button", { name: "开始", exact: true }).isDisabled(), true);
+  assert.equal(await page.getByRole("tab", { name: /当前筛选|入选旗标/ }).count(), 0);
+  assert.deepEqual(readdirSync(out), ["a.jpg"]);
+  await page.keyboard.press("Escape");
   await exportTo(".toolbar-export", ["a.jpg", "d.jpg"]);
   await page.locator(".lib-search-clear").click();
   await check("ab");

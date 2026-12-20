@@ -103,6 +103,22 @@ export function CommandPalette() {
     if (folder) {
       list.push(
         {
+          id: "undo-edit",
+          group: t.commandGroupActions,
+          label: t.undoEdit,
+          keys: "Mod+Z",
+          keywords: "undo 撤销",
+          run: st.undoEdit,
+        },
+        {
+          id: "redo-edit",
+          group: t.commandGroupActions,
+          label: t.redoEdit,
+          keys: "Mod+Shift+Z",
+          keywords: "redo 重做",
+          run: st.redoEdit,
+        },
+        {
           id: "export",
           group: t.commandGroupActions,
           label: t.export,

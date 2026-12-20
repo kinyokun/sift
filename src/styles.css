@@ -5282,6 +5282,65 @@ button.crumb:hover {
 }
 
 
+/* Compare: selections stay together until the scope is cleared. */
+.button.compare-scope {
+  margin-left: 4px;
+  height: var(--ctl-sm);
+  border-radius: var(--r-full);
+  padding: 0 9px;
+  font-size: 12px;
+  color: var(--tint);
+  background: var(--tint-soft);
+}
+
+.review-role {
+  flex: none;
+  margin-left: 6px;
+  color: var(--gold);
+}
+
+.reviewing .slot-bar {
+  padding-right: 9px;
+}
+
+.review-bar {
+  max-width: 100%;
+  gap: 4px;
+}
+
+.review-bar .button {
+  padding: 0 12px;
+  border-radius: var(--r-full);
+}
+
+.review-progress {
+  display: grid;
+  gap: 5px;
+  padding: 0 10px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+.review-progress progress {
+  width: 100%;
+  min-width: 48px;
+  height: 3px;
+  border: 0;
+  appearance: none;
+  border-radius: var(--r-full);
+  overflow: hidden;
+}
+
+.review-progress progress::-webkit-progress-bar {
+  background: var(--fill-2);
+}
+
+.review-progress progress::-webkit-progress-value {
+  background: var(--gold);
+}
+
 /* Compare: each pane has a bar of its own, and a picker to put any photo in it. */
 .slot-bar {
   position: absolute;
@@ -8433,6 +8492,20 @@ textarea.text {
 
   .dock {
     gap: 5px;
+  }
+
+  .review-bar .button {
+    font-size: 12px;
+    padding: 0 8px;
+  }
+
+  .review-bar kbd {
+    display: none;
+  }
+
+  .review-progress {
+    padding: 0 3px;
+    font-size: 11px;
   }
 
   .dock-capsule {

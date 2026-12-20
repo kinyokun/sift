@@ -190,7 +190,10 @@ pub struct FolderChanges {
 }
 
 /// [`folder_stamp`], and whether results files changed, from the same listing.
-pub fn changes_of(state: &AppState, dir: &Path, deep: bool) -> CmdResult<FolderChanges> {
+pub fn changes_of(state: &AppState, dir: &Path, deep: bool, shared: bool) -> CmdResult<FolderChanges> {
+    if !shared {
+        return Ok(FolderChanges { stamp: folder_stamp(dir, deep)?, results: false });
+    }
     let mut found = Listing { results: Some(HashMap::new()), ..Listing::default() };
     found.read(dir, if deep { MAX_DEPTH } else { 0 }).map_err(err)?;
     let results = results::note_listing(state, dir, deep, found.results.as_ref().unwrap_or(&HashMap::new()));
@@ -298,10 +301,10 @@ pub async fn scan_folder(app: AppHandle, path: String, pair: bool, prefer_raw: b
 }
 
 #[tauri::command]
-pub async fn folder_changes(app: AppHandle, path: String, deep: bool) -> CmdResult<FolderChanges> {
+pub async fn folder_changes(app: AppHandle, path: String, deep: bool, shared: Option<bool>) -> CmdResult<FolderChanges> {
     blocking(move || {
         let state = app.state::<AppState>();
-        changes_of(&state, &state.check(&path)?, deep)
+        changes_of(&state, &state.check(&path)?, deep, shared.unwrap_or(true))
     })
     .await
 }
@@ -477,8 +480,8 @@ pub async fn save_live_photo(app: AppHandle, frames: Vec<String>, key: usize, tu
     .await
 }
 #[tauri::command]
-pub async fn read_briefs(app: AppHandle, paths: Vec<String>, fresh: Option<bool>, background: Option<bool>) -> CmdResult<Vec<meta::Brief>> {
-    blocking(move || Ok(briefs_of_with(&app.state::<AppState>(), &paths, fresh.unwrap_or(false), background.unwrap_or(false)))).await
+pub async fn read_briefs(app: AppHandle, paths: Vec<String>, fresh: Option<bool>, background: Option<bool>, batch: Option<crate::briefs::Batch>) -> CmdResult<Vec<Option<meta::Brief>>> {
+    blocking(move || Ok(briefs_of_with(&app.state::<AppState>(), &paths, fresh.unwrap_or(false), background.unwrap_or(false), batch))).await
 }
 
 /// Starts making the grid's thumbnails of `paths` ahead, in the background;
@@ -804,14 +807,16 @@ pub struct Output {
     /// Long edge in pixels; 0 keeps the size.
     pub size: u32,
     pub quality: u8,
-    /// Leave out what the camera recorded (EXIF, XMP, place).
+    /// Leave capture metadata out of the output JPEG. Companion files keep theirs.
     pub strip: bool,
+    /// Make only a metadata-free SDR JPEG, never originals or companion files.
+    pub share_jpeg: bool,
     pub watermark: Option<Mark>,
 }
 
 impl Default for Output {
     fn default() -> Self {
-        Output { size: 0, quality: FRAMED_QUALITY, strip: false, watermark: None }
+        Output { size: 0, quality: FRAMED_QUALITY, strip: false, share_jpeg: false, watermark: None }
     }
 }
 
@@ -917,7 +922,7 @@ fn finished_hdr(path: &Path, turn: u8, crop: Option<([f32; 4], f32)>, output: &O
 fn encoded(img: &image::RgbImage, output: &Output, source: Option<&Path>) -> CmdResult<Vec<u8>> {
     let jpeg = preview::encode_jpeg(img, output.quality.clamp(1, 100)).map_err(err)?;
     Ok(match source {
-        Some(source) if !output.strip => sift_core::live::described(jpeg, source),
+        Some(source) if !output.strip && !output.share_jpeg => sift_core::live::described(jpeg, source),
         _ => jpeg,
     })
 }
@@ -1016,7 +1021,9 @@ fn look_source(shot: &[PathBuf]) -> Option<&PathBuf> {
 /// JPEG rendered that way instead of a copy of the camera's JPEG.
 pub fn export_shots(state: &AppState, shots: &[Vec<String>], dest: &str, plan: &ExportPlan, mut on_progress: impl FnMut(Progress) + Send) -> CmdResult<CopyReport> {
     let ExportPlan { kind, looks, exposures, curves, crops, turns, output, .. } = plan;
-    let kind = *kind;
+    // Enforce the privacy boundary here even if the caller left the RAW
+    // selector on, passed a Live Photo movie, or forgot to set `strip`.
+    let kind = if output.share_jpeg { export::Kind::Jpeg } else { *kind };
     let all = checked_shots(state, shots)?;
     let mark = if kind == export::Kind::Raw { None } else { mark_of(state, output)? };
     state.cancel.store(false, AtomicOrdering::Relaxed);
@@ -1041,7 +1048,11 @@ pub fn export_shots(state: &AppState, shots: &[Vec<String>], dest: &str, plan: &
             let turn = first.and_then(|p| turns.get(p)).map_or(0, |t| t % 4);
             // RAW files are never changed; anything else that cannot be done to the JPEG's bytes is rendered.
             let picture = shot.iter().find(|p| !formats::is_raw(p) && formats::is_supported(p));
-            let job = if kind == export::Kind::Raw {
+            let job = if output.share_jpeg {
+                // A fresh JPEG from upright pixels carries no source metadata,
+                // appended movie or gain-map XMP, even for RAW-only shots.
+                Job::Render
+            } else if kind == export::Kind::Raw {
                 Job::Plain
             } else if look.is_some() || !tone.is_plain() || crop.is_some() || output.size > 0 || mark.is_some() {
                 Job::Render
@@ -1063,7 +1074,7 @@ pub fn export_shots(state: &AppState, shots: &[Vec<String>], dest: &str, plan: &
             }
         }
         let started = std::sync::Mutex::new((0, &mut step));
-        let made = crate::briefs::each(&work, renderers(), |w| -> Option<(PathBuf, CmdResult<()>)> {
+        let made = crate::briefs::each(&work, renderers(), |w| -> Option<(PathBuf, CmdResult<export::Saved>)> {
             if state.cancel.load(AtomicOrdering::Relaxed) {
                 return None;
             }
@@ -1088,14 +1099,17 @@ pub fn export_shots(state: &AppState, shots: &[Vec<String>], dest: &str, plan: &
                 }
                 _ => (part.dir.join(format!("{}.jpg", stems[n])), Err(None)),
             };
+            if target.symlink_metadata().is_ok() {
+                return Some((target, Ok(export::Saved::Skipped)));
+            }
             let written = match (rendered.get(&i), made) {
                 (Some(first), _) => export::copy_file(first, &target, &state.cancel).map_err(err),
-                (None, Ok(bytes)) => fs::write(&target, bytes).map_err(err),
+                (None, Ok(bytes)) => export::write_bytes(&target, &bytes, &state.cancel).map_err(err),
                 (None, Err(Some(e))) => Err(e),
                 (None, Err(None)) => {
                     // A look or a tone adjustment is rendered to an SDR JPEG.
                     let hdr = match (look, tone.is_plain(), shot.first()) {
-                        (None, true, Some(first)) if hdr::kind(first).is_some() => finished_hdr(first, turn, crop, output, mark.as_ref()),
+                        (None, true, Some(first)) if !output.share_jpeg && hdr::kind(first).is_some() => finished_hdr(first, turn, crop, output, mark.as_ref()),
                         _ => Ok(None),
                     };
                     match hdr {
@@ -1105,23 +1119,21 @@ pub fn export_shots(state: &AppState, shots: &[Vec<String>], dest: &str, plan: &
                             .and_then(|img| encoded(&img, output, look_source(shot).map(PathBuf::as_path))),
                         Err(e) => Err(e),
                     }
-                    .and_then(|jpeg| fs::write(&target, jpeg).map_err(err))
+                    .and_then(|jpeg| export::write_bytes(&target, &jpeg, &state.cancel).map_err(err))
                 }
             };
             Some((target, written))
         });
         drop(started);
-        if state.cancel.load(AtomicOrdering::Relaxed) {
-            report.cancelled = true;
-            return Ok(report);
-        }
         for (w, made) in work.iter().zip(made) {
             let Some((target, written)) = made else { continue };
             match written {
-                Ok(()) => {
+                Ok(export::Saved::Created) => {
                     report.copied += 1;
                     rendered.entry(w.i).or_insert(target);
                 }
+                Ok(export::Saved::Skipped) => report.skipped += 1,
+                Err(_) if state.cancel.load(AtomicOrdering::Relaxed) => continue,
                 Err(e) => report.failed.push(format!("{}: {e}", stems[w.n])),
             }
             // The other files travel along unchanged: the RAW when RAW files are wanted, and next to
@@ -1139,6 +1151,10 @@ pub fn export_shots(state: &AppState, shots: &[Vec<String>], dest: &str, plan: &
                 plain.push(rest);
                 names.push(stems[w.n].clone());
             }
+        }
+        if state.cancel.load(AtomicOrdering::Relaxed) {
+            report.cancelled = true;
+            break;
         }
         let copied = export::export_named(&plain, &names, &part.dir, kind, &state.cancel, step).map_err(err)?;
         report.copied += copied.copied;
@@ -1475,7 +1491,7 @@ pub fn frame_files(state: &AppState, request: &FramedRequest, on_progress: impl 
         let picked: Vec<Vec<PathBuf>> = part.shots.iter().map(|i| all[*i].clone()).collect();
         let stems = export::stems(&picked, part.rename.as_ref());
         let jobs: Vec<(usize, usize)> = part.shots.iter().copied().enumerate().collect();
-        let made = crate::briefs::each(&jobs, renderers(), |&(n, i)| -> Option<(PathBuf, sift_core::Result<()>)> {
+        let made = crate::briefs::each(&jobs, renderers(), |&(n, i)| -> Option<(PathBuf, sift_core::Result<export::Saved>)> {
             if state.cancel.load(AtomicOrdering::Relaxed) {
                 return None;
             }
@@ -1487,9 +1503,12 @@ pub fn frame_files(state: &AppState, request: &FramedRequest, on_progress: impl 
                 started.0 += 1;
             }
             let target = part.dir.join(if part.rename.is_some() { format!("{}.jpg", stems[n]) } else { format!("{}_framed.jpg", stems[n]) });
+            if target.symlink_metadata().is_ok() {
+                return Some((target, Ok(export::Saved::Skipped)));
+            }
             let result = match framed.get(&i) {
                 Some(first) => export::copy_file(first, &target, &state.cancel),
-                None => (|| -> sift_core::Result<()> {
+                None => (|| -> sift_core::Result<export::Saved> {
                     let m = meta::read(path)?;
                     let look = request.looks.get(f);
                     let tone = protocol::Tone::new(request.exposures.get(f).copied().unwrap_or(0.0), request.curves.get(f).map(String::as_str));
@@ -1504,8 +1523,7 @@ pub fn frame_files(state: &AppState, request: &FramedRequest, on_progress: impl 
                     img = finished(shaped(img, turn, crop), &output, mark.as_ref(), path);
                     let picture = frame::render(&img, &m.exif, &request.options);
                     let jpeg = encoded(&picture, &output, Some(path)).map_err(sift_core::Error::Decode)?;
-                    fs::write(&target, jpeg)?;
-                    Ok(())
+                    export::write_bytes(&target, &jpeg, &state.cancel)
                 })(),
             };
             Some((target, result))
@@ -1513,10 +1531,12 @@ pub fn frame_files(state: &AppState, request: &FramedRequest, on_progress: impl 
         for (&(_, i), made) in jobs.iter().zip(made) {
             let Some((target, result)) = made else { continue };
             match result {
-                Ok(()) => {
+                Ok(export::Saved::Created) => {
                     report.copied += 1;
                     framed.entry(i).or_insert(target);
                 }
+                Ok(export::Saved::Skipped) => report.skipped += 1,
+                Err(sift_core::Error::Cancelled) => report.cancelled = true,
                 Err(e) => report.failed.push(format!("{}: {e}", all[i][0].file_name().unwrap_or_default().to_string_lossy())),
             }
         }
@@ -1694,20 +1714,50 @@ pub fn session_of(state: &AppState, folder: &str) -> serde_json::Value {
     fs::read(session_file(state, folder)).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
 }
 
-/// Stores a folder's progress and remembers it as the folder being worked on. With `dirs`
+/// Stores a folder's progress. With `dirs`
 /// (the folders its photos are in), the results files beside them are synced too
 /// ([`results::sync`]); what they had that the session had not comes back, and is stored with it.
 pub fn store_session(state: &AppState, folder: &str, mut session: serde_json::Value, dirs: Option<&[String]>) -> CmdResult<Option<serde_json::Value>> {
-    let changes = dirs.and_then(|dirs| results::sync(state, Path::new(folder), &session, dirs, || session_of(state, folder)["saved"].as_u64().unwrap_or(0)));
+    let root = Path::new(folder);
+    let dirs = dirs.filter(|dirs| !dirs.is_empty());
+    let previous = std::cell::OnceCell::new();
+    let stored = || previous.get_or_init(|| session_of(state, folder));
+    let last_shared = || stored()["saved"].as_u64().unwrap_or(0);
+    // A local-only save did not read the share. Preserve its previous merge
+    // date (zero on a new device) and any retries, even across restarts.
+    if dirs.is_some() && !state.shared.has_session(root) {
+        if let Some(pending) = stored().get("pendingResults") {
+            session["pendingResults"] = pending.clone();
+        }
+    }
+    let mut changes = dirs.and_then(|dirs| results::sync(state, root, &session, dirs, last_shared));
+    // Keep retry bases in the local session only, not in the UI response
+    // or in the shared files themselves.
+    let pending = if dirs.is_some() {
+        changes.as_mut().and_then(|c| c.as_object_mut()?.remove("pendingResults"))
+    } else {
+        stored().get("pendingResults").cloned()
+    };
     if let Some(changes) = &changes {
         results::apply(&mut session, changes);
     }
     if let Some(fields) = session.as_object_mut() {
-        let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        fields.insert("saved".into(), now.into());
+        if let Some(pending) = pending {
+            fields.insert("pendingResults".into(), pending);
+        } else {
+            fields.remove("pendingResults");
+        }
+        let saved = if dirs.is_some() {
+            std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+        } else {
+            last_shared()
+        };
+        fields.insert("saved".into(), saved.into());
     }
-    write_atomic(&session_file(state, folder), &serde_json::to_vec(&session).map_err(err)?).map_err(err)?;
-    write_atomic(&last_file(state), &serde_json::to_vec(folder).map_err(err)?).map_err(err)?;
+    if write_atomic(&session_file(state, folder), &serde_json::to_vec(&session).map_err(err)?).is_err() {
+        // A failed local save must not discard a successful remote merge.
+        changes.get_or_insert_with(|| serde_json::json!({}))["sessionFailed"] = serde_json::Value::Bool(true);
+    }
     Ok(changes)
 }
 
@@ -1717,8 +1767,18 @@ pub fn last_folder(state: &AppState) -> Option<String> {
     Path::new(&folder).is_dir().then_some(folder)
 }
 
-pub fn forget_last(state: &AppState) {
-    let _ = fs::remove_file(last_file(state));
+/// Only navigation changes the resume target. An old folder's background
+/// save can finish much later, even after the window is back at Welcome.
+pub fn remember_folder(state: &AppState, folder: &str) -> CmdResult<()> {
+    state.check(folder)?;
+    write_atomic(&last_file(state), &serde_json::to_vec(folder).map_err(err)?).map_err(err)
+}
+
+pub fn forget_last(state: &AppState) -> CmdResult<()> {
+    match fs::remove_file(last_file(state)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(err(e)),
+        _ => Ok(()),
+    }
 }
 
 #[tauri::command]
@@ -1737,8 +1797,13 @@ pub fn last_session(state: State<AppState>) -> Option<String> {
 }
 
 #[tauri::command]
-pub fn clear_last_session(state: State<AppState>) {
-    forget_last(&state)
+pub async fn set_last_session(app: AppHandle, folder: String) -> CmdResult<()> {
+    blocking(move || remember_folder(&app.state::<AppState>(), &folder)).await
+}
+
+#[tauri::command]
+pub async fn clear_last_session(app: AppHandle) -> CmdResult<()> {
+    blocking(move || forget_last(&app.state::<AppState>())).await
 }
 
 #[derive(Serialize)]
@@ -1817,7 +1882,16 @@ pub async fn release_render_memory(app: AppHandle) -> CmdResult<bool> {
 /// Counting every cached file can take longer than restoring the first grid.
 #[tauri::command]
 pub async fn cache_size(app: AppHandle) -> CmdResult<u64> {
-    blocking(move || Ok(crate::state::dir_size(&app.state::<AppState>().cache_dir))).await
+    blocking(move || Ok(crate::state::cache_size(&app.state::<AppState>().cache_dir))).await
+}
+
+#[tauri::command]
+pub async fn photo_workspace_size(app: AppHandle) -> CmdResult<u64> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        Ok(crate::state::dir_size(&state.data_dir.join("apple-photos")) + crate::state::dir_size(&state.cache_dir.join("apple-photos")))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1832,8 +1906,7 @@ pub async fn clear_cache(app: AppHandle) -> CmdResult<()> {
         state.stat_cache.write().unwrap().clear();
         state.look_base.lock().unwrap().clear();
         state.eyes.lock().unwrap().clear();
-        let _ = fs::remove_dir_all(&state.cache_dir);
-        fs::create_dir_all(&state.cache_dir).map_err(err)
+        crate::state::clear_cache_files(&state.cache_dir).map_err(err)
     })
     .await
 }
@@ -1921,7 +1994,7 @@ pub async fn apple_photos_albums() -> CmdResult<Vec<crate::photos::AppleAlbum>> 
 }
 
 /// Exports original image assets (still + RAW counterpart + Live Photo movie) from a
-/// macOS Photos album into a workspace directory inside Sift's cache and returns its path.
+/// macOS Photos album into a persistent workspace and returns its path.
 #[tauri::command]
 pub async fn apple_photos_open(app: AppHandle, album_id: String, album_title: String, limit: usize) -> CmdResult<String> {
     blocking(move || {
@@ -1930,12 +2003,18 @@ pub async fn apple_photos_open(app: AppHandle, album_id: String, album_title: St
             .chars()
             .filter(|c| !matches!(c, '/' | '\\' | ':' | '\0'))
             .collect();
-        let folder_name = if clean_title.trim().is_empty() {
+        let folder_name = if matches!(clean_title.trim(), "" | "." | "..") {
             "Apple Photos".to_string()
         } else {
             clean_title.trim().to_string()
         };
-        let dir = state.cache_dir.join("apple-photos").join(&folder_name);
+        // Keep the original session path for albums imported before the move to application data.
+        let legacy = state.cache_dir.join("apple-photos").join(&folder_name);
+        let dir = if legacy.is_dir() {
+            legacy
+        } else {
+            state.data_dir.join("apple-photos").join(path_hash(Path::new(&album_id))).join(&folder_name)
+        };
         fs::create_dir_all(&dir).map_err(err)?;
 
         state.cancel.store(false, AtomicOrdering::Relaxed);
@@ -2018,6 +2097,71 @@ pub async fn import_files(app: AppHandle, sources: Vec<String>, album: String) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_never_overwrites_sources_or_prior_outputs() {
+        let root = std::env::temp_dir().join(format!("sift-output-{}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let state = AppState::new(root.join("cache"), root.join("data"));
+        state.allow(&root);
+        let original = root.join("a.jpg");
+        let bytes = preview::encode_jpeg(&image::RgbImage::new(160, 96), 93).unwrap();
+        fs::write(&original, &bytes).unwrap();
+        let path = original.to_string_lossy().into_owned();
+        let shots = [vec![path.clone()]];
+        let mut plan = ExportPlan::default();
+        let check = |plan: &ExportPlan| {
+            let report = export_shots(&state, &shots, &root.to_string_lossy(), plan, |_| {}).unwrap();
+            assert_eq!((report.copied, report.skipped, report.failed), (0, 1, vec![]));
+            assert_eq!(fs::read(&original).unwrap(), bytes);
+        };
+        check(&plan);
+        plan.output.strip = true;
+        check(&plan);
+        plan.crops.insert(path.clone(), vec![0.0, 0.0, 0.5, 0.5]);
+        check(&plan);
+        plan.output.share_jpeg = true;
+        check(&plan);
+        let request: FramedRequest = serde_json::from_value(serde_json::json!({
+            "dest": root, "files": [path], "max_edge": 0, "options": { "style": "bar" }
+        })).unwrap();
+        let framed = root.join("a_framed.jpg");
+        fs::write(&framed, b"old").unwrap();
+        let report = frame_files(&state, &request, |_| {}).unwrap();
+        assert_eq!((report.copied, report.skipped, report.failed), (0, 1, vec![]));
+        assert_eq!(fs::read(framed).unwrap(), b"old");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn export_share_jpeg_never_copies_metadata_or_companions() {
+        let root = std::env::temp_dir().join(format!("sift-share-{}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let state = AppState::new(root.join("cache"), root.join("data"));
+        state.allow(&root);
+        let src = root.join("a.jpg");
+        let out = root.join("out");
+        let jpeg = preview::encode_jpeg(&image::RgbImage::new(160, 96), 93).unwrap();
+        fs::write(&src, edit::reoriented(&jpeg, 6).unwrap()).unwrap();
+        rating::write_subjects(&src, &["PrivateTag".into()]).unwrap();
+        let before = fs::read(&src).unwrap();
+        assert!(sift_core::io::find(&before, b"PrivateTag").is_some());
+        assert!(sift_core::io::find(&before, b"Exif\0\0").is_some());
+        touch(&root, &["a.nef", "a.xmp", "a.mov"]);
+        let shots = [vec!["a.jpg", "a.nef", "a.mov"].into_iter().map(|f| root.join(f).to_string_lossy().into_owned()).collect()];
+        // The backend enforces this even without the UI's redundant strip flag.
+        let plan: ExportPlan = serde_json::from_value(serde_json::json!({"kind":"all","output":{"share_jpeg":true}})).unwrap();
+        let report = export_shots(&state, &shots, &out.to_string_lossy(), &plan, |_| {}).unwrap();
+        assert_eq!((report.copied, report.skipped, report.failed), (1, 0, vec![]));
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+        let result = fs::read(out.join("a.jpg")).unwrap();
+        assert_eq!(preview::decode_upright(&result).unwrap().dimensions(), (96, 160));
+        assert!(sift_core::io::find(&result, b"PrivateTag").is_none());
+        assert!(sift_core::io::find(&result, b"Exif\0\0").is_none());
+        assert!(sift_core::io::find(&result, b"http://ns.adobe.com/xap/").is_none());
+        assert_eq!(fs::read(src).unwrap(), before);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_crop_is_developed_large_enough_to_fill_the_output() {

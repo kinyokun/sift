@@ -23,6 +23,7 @@ jpeg-encoder = { version = "=0.7.1", features = ["simd"] }
 fast_image_resize = "=6.2.0"
 rayon = "1"
 filetime = "0.2"
+tempfile = "=3.27.0"
 ab_glyph = { version = "0.2", features = ["variable-fonts"] }
 tract-onnx = { version = "=0.23.11", optional = true }
 rawler = { version = "0.8", optional = true }

@@ -20,7 +20,7 @@ import { LookWall } from "./LookWall";
 import { LiveEditor, LiveMovie, LivePreview, MIN_LIVE_FRAMES, type LiveDraft } from "./Live";
 import { StackStrip } from "./StackStrip";
 import { Filmstrip } from "./Filmstrip";
-import { ComparePicker, MAX_PANES, SLOT_BAR, SlotBar, paneGrid } from "./Compare";
+import { ComparePicker, MAX_PANES, ReviewBar, SLOT_BAR, SlotBar, paneGrid, useCompareScope, type Round } from "./Compare";
 import { Pane, fullUrlOf, lookSource, screenUrlOf, wheelNotch, type Nudge, type PaneHandle, type PaneStatus } from "./Pane";
 import { TagDot, TagMenu, tagsOn, type TagMenuHandle } from "./Tags";
 
@@ -110,7 +110,11 @@ type Ahead = { url: string; picture: HTMLImageElement; since: number; done: bool
 
 export function Viewer() {
   const t = useT();
-  const viewer = useStore((s) => s.viewer)!;
+  const { viewer, scoped, setIndex, readIndex, release } = useCompareScope();
+  const reviewing = scoped && viewer.ids.length > MAX_PANES;
+  const [round, setRound] = useState<Round>({ best: 0, next: 1, previous: null });
+  const [reviewShown, setReviewShown] = useState<string[]>([]);
+  const finalRound = reviewing && round.next >= viewer.ids.length;
   const byId = useStore((s) => s.itemById);
   const metas = useStore((s) => s.metas);
   const ratings = useStore((s) => s.ratings);
@@ -137,12 +141,7 @@ export function Viewer() {
   const [focusRatio, setFocusRatio] = useState(false);
   const [eye, setEye] = useState(false);
   // Compare: the first pane is the viewer's own position, these are the others.
-  const [extra, setExtra] = useState<number[]>(() =>
-    (viewer.compare ?? [])
-      .slice(1, MAX_PANES)
-      .map((id) => viewer.ids.indexOf(id))
-      .filter((i) => i >= 0),
-  );
+  const [extra, setExtra] = useState<number[]>(() => scoped && !reviewing ? viewer.ids.map((_, i) => i).slice(1) : []);
   const [link, setLink] = useState(true);
   const [curtain, setCurtain] = useState(false);
   const [split, setSplit] = useState(50);
@@ -162,7 +161,7 @@ export function Viewer() {
   if (paneIds !== viewer.ids) {
     setPaneIds(viewer.ids);
     const moved = extra.map((i) => viewer.ids.indexOf(paneIds[i])).filter((i) => i >= 0);
-    if (moved.length !== extra.length || moved.some((i, k) => i !== extra[k])) {
+    if (active > moved.length || moved.length !== extra.length || moved.some((i, k) => i !== extra[k])) {
       setExtra(moved);
       setActive((a) => Math.min(a, moved.length));
       setPicking(null);
@@ -206,9 +205,10 @@ export function Viewer() {
   const strip = useRef<HTMLDivElement>(null);
   const tagMenu = useRef<TagMenuHandle>(null);
 
-  const compare = extra.length > 0;
-  const indices = [viewer.index, ...extra];
+  const compare = reviewing || extra.length > 0;
+  const indices = reviewing ? (finalRound ? [round.best] : [round.best, round.next]) : [viewer.index, ...extra];
   const slotItems = indices.map((i) => byId.get(viewer.ids[i]));
+  const reviewReady = reviewing && slotItems.every((it, i) => it && reviewShown[i] === it.id);
   const slotKey = slotItems.map((it) => it?.id).join("\n");
   const leftItem = slotItems[0];
   const current = slotItems[active] ?? leftItem;
@@ -249,8 +249,8 @@ export function Viewer() {
   useEffect(() => {
     const st = useStore.getState();
     slotItems.forEach((it) => it && st.loadMeta(it.id));
-    const at = indices[active] ?? viewer.index;
-    const dir = heading.current;
+    const at = reviewing ? round.next : indices[active] ?? viewer.index;
+    const dir = reviewing ? 1 : heading.current;
     const beside = (d: number) => byId.get(viewer.ids[at + d]);
     const near = [...Array.from({ length: mobile ? 1 : AHEAD }, (_, i) => beside((i + 1) * dir)), beside(-dir)].filter((it) => !!it);
     near.forEach(fetchAhead);
@@ -289,7 +289,7 @@ export function Viewer() {
       passed = true;
       clearTimeout(timer);
     };
-  }, [slotKey, active]);
+  }, [slotKey, active, scoped]);
 
   // The frames of the stack the photo on screen is in, as far as the viewer holds them.
   const inViewer = useMemo(() => new Set(viewer.ids), [viewer.ids]);
@@ -299,15 +299,15 @@ export function Viewer() {
     const frames = (stack?.ids ?? []).filter((id) => inViewer.has(id)).map((id) => byId.get(id)!).filter(Boolean);
     return frames.length > 1 ? frames : [];
   }, [stack, inViewer, byId]);
-  const showStrip = stackFrames.length > 0 && !crop && !immersive;
+  const showStrip = !reviewing && stackFrames.length > 0 && !crop && !immersive;
   // Burst frames picked in the strip to be edited together; another stack forgets them.
   const [picked, setPicked] = useState<string[]>([]);
   const stackKey = stack?.ids[0];
   useEffect(() => setPicked([]), [stackKey]);
   /** The photos an edit made in the viewer goes to: every picked frame when the one on screen is among them. */
   const editTargets = (it: Item) => (picked.length > 1 && picked.includes(it.id) ? picked : [it.id]);
-  const filmstripItems = useMemo(() => viewer.ids.map((id) => byId.get(id)!).filter(Boolean), [viewer.ids, byId]);
-  const showFilmstrip = !mobile && !immersive && !crop && !live && !showStrip && settings.filmstrip && filmstripItems.length > 1;
+  const filmstripItems = useMemo(() => reviewing ? [] : viewer.ids.map((id) => byId.get(id)!).filter(Boolean), [reviewing, viewer.ids, byId]);
+  const showFilmstrip = !reviewing && !mobile && !immersive && !crop && !live && !showStrip && settings.filmstrip && filmstripItems.length > 1;
 
   useLayoutEffect(() => {
     const measure = () => {
@@ -369,7 +369,8 @@ export function Viewer() {
   }, []);
 
   // Eye zoom follows the photo: stepping through a burst keeps the eyes centred.
-  const focusEyes = useCallback(async (item: Item, pane: PaneHandle | null, announce: boolean) => {
+  const eyed = useRef<(string | undefined)[]>([]);
+  const focusEyes = useCallback(async (item: Item, pane: PaneHandle | null, slot: number, announce: boolean) => {
     const st = useStore.getState();
     const meta = await st.loadMeta(item.id);
     if (!meta || !pane) return;
@@ -378,6 +379,8 @@ export function Viewer() {
     const focused = boxes.find((b) => b.focused) ?? boxes[0];
     // Let the pane take its size from the freshly loaded metadata first.
     requestAnimationFrame(() => {
+      // A previous round's result must not pan the replacement candidate.
+      if (eyed.current[slot] !== item.id) return;
       if (target) pane.zoomTo(target.x, target.y);
       else if (focused) {
         pane.zoomTo(focused.x + focused.w / 2, focused.y + focused.h / 2);
@@ -387,14 +390,13 @@ export function Viewer() {
   }, []);
 
   // Each pane follows the eyes of its own photo; only a new photo is looked at again.
-  const eyed = useRef<(string | undefined)[]>([]);
   useEffect(() => {
     if (!eye) {
       eyed.current = [];
       return;
     }
     slotItems.forEach((it, i) => {
-      if (it && eyed.current[i] !== it.id) focusEyes(it, panes[i].current, i === active);
+      if (it && eyed.current[i] !== it.id) focusEyes(it, panes[i].current, i, i === active);
     });
     eyed.current = slotItems.map((it) => it?.id);
   }, [eye, slotKey]);
@@ -411,13 +413,13 @@ export function Viewer() {
     else drafts.delete(id);
   };
   useEffect(() => {
-    if (cropFor.current === current?.id) return;
+    if (reviewing || cropFor.current === current?.id) return;
     keepDraft();
     cropFor.current = current?.id;
     const back = current ? drafts.get(current.id) : undefined;
     setDraftCrop(back?.crop ?? null);
     setCropRatio(back?.ratio ?? null);
-  }, [current?.id]);
+  }, [current?.id, reviewing]);
   useEffect(() => keepDraft, []);
 
   const toggleEye = () => {
@@ -427,16 +429,27 @@ export function Viewer() {
     useStore.getState().flashHud({ icon: "eye", label: t.eyeZoom, tone: next ? "tint" : "neutral" });
   };
 
+  const extraNow = useRef(extra);
+  extraNow.current = extra;
+  // A selection can already fill every pane. Swap places instead of showing the same photo twice.
+  const movePane = useCallback((slot: number, index: number) => {
+    const positions = [readIndex(), ...extraNow.current];
+    const other = scoped ? positions.indexOf(index) : -1;
+    if (other >= 0) positions[other] = positions[slot];
+    positions[slot] = index;
+    if (slot !== 0 || other > 0) setExtra((extraNow.current = positions.slice(1)));
+    if (slot === 0 || other === 0) setIndex(positions[0]);
+  }, [readIndex, scoped, setIndex]);
+
   /** Puts the photo at `index` in one pane; the first pane is the viewer's own position. */
   const setSlot = useCallback(
     (slot: number, index: number) => {
       // A photo chosen by hand is where the pages turn from; those still to turn are forgotten.
       turns.current.steps = 0;
-      if (index < 0 || index >= viewer.ids.length) return;
-      if (slot === 0) useStore.getState().setViewerIndex(index);
-      else setExtra((e) => e.map((v, i) => (i === slot - 1 ? index : v)));
+      if (reviewing || index < 0 || index >= viewer.ids.length) return;
+      movePane(slot, index);
     },
-    [viewer.ids.length],
+    [viewer.ids.length, reviewing, movePane],
   );
 
   /** Shows another photo in the pane that has the keyboard. */
@@ -455,22 +468,19 @@ export function Viewer() {
   // Makes the next page turn that was asked for, once the photo it leads to has arrived and the
   // one on screen has been shown: holding a key or spinning the wheel passes no photo unseen and
   // never shows an empty pane. The photos are fetched ahead, so a turn normally waits for nothing.
-  const extraNow = useRef(extra);
-  extraNow.current = extra;
   pump.current = () => {
     const q = turns.current;
-    const now = useStore.getState().viewer;
     clearTimeout(q.timer);
-    if (!q.steps || !now) return;
+    if (!q.steps || reviewing || !useStore.getState().viewer) return;
     const dir = q.steps > 0 ? 1 : -1;
-    const at = active === 0 ? now.index : extraNow.current[active - 1];
-    const to = q.stacks ? stackBeside(now.ids, at, dir) : at + dir;
-    const next = byId.get(now.ids[to]);
+    const at = active === 0 ? readIndex() : extraNow.current[active - 1];
+    const to = q.stacks ? stackBeside(viewer.ids, at, dir) : at + dir;
+    const next = byId.get(viewer.ids[to]);
     // The end of the folder.
     if (!next) return void (q.steps = 0);
     // Each of the two pictures is waited for, but not for ever.
     const coming = fetchAhead(next);
-    const awaited = [...(coming.done ? [] : [coming.since]), ...(shown.current[active] === now.ids[at] ? [] : [placed.current.at])];
+    const awaited = [...(coming.done ? [] : [coming.since]), ...(shown.current[active] === viewer.ids[at] ? [] : [placed.current.at])];
     const wait = awaited.length ? Math.max(...awaited) + TURN_PATIENCE_MS - performance.now() : 0;
     if (wait > 0) {
       q.timer = window.setTimeout(() => pump.current(), wait);
@@ -479,19 +489,19 @@ export function Viewer() {
     q.steps -= dir;
     heading.current = dir;
     placed.current = { id: next.id, at: performance.now() };
-    if (active === 0) useStore.getState().setViewerIndex(to);
-    else setExtra((extraNow.current = extraNow.current.map((v, i) => (i === active - 1 ? to : v))));
+    movePane(active, to);
     if (q.steps) q.timer = window.setTimeout(() => pump.current(), TURN_PATIENCE_MS);
   };
   useEffect(() => {
     turns.current.steps = 0;
-  }, [active]);
+  }, [active, scoped]);
   useEffect(() => () => clearTimeout(turns.current.timer), []);
 
   /** Turns a page in the pane that has the keyboard, or with `stacks` goes on to the next
    * stack. Steps asked for one by one are all made, a few of them waiting their turn; a key
    * that is `held` asks to keep going, not for a page per repeat. */
   const step = useCallback((delta: number, held = false, stacks = false) => {
+    if (reviewing) return;
     const q = turns.current;
     const dir = delta > 0 ? 1 : -1;
     // Turning the other way forgets what was still to come.
@@ -499,7 +509,7 @@ export function Viewer() {
     q.steps = !onward ? dir : held ? q.steps : Math.max(-TURNS_AHEAD, Math.min(TURNS_AHEAD, q.steps + dir));
     q.stacks = stacks;
     pump.current();
-  }, []);
+  }, [reviewing]);
 
   // Making a Live Photo from the burst on screen. A file that is a second copy
   // of an exposure is not a frame of it. Indices are into `liveSource`.
@@ -514,7 +524,7 @@ export function Viewer() {
     const origin = copies?.[current.id] ?? current.id;
     const at = Math.max(0, liveSource.findIndex((f) => f.id === origin));
     // The editor works on one photo: the burst frame of the pane in use.
-    if (compare || origin !== current.id) useStore.getState().setViewerIndex(viewer.ids.indexOf(origin));
+    if (compare || origin !== current.id) setIndex(viewer.ids.indexOf(origin));
     setExtra([]);
     setActive(0);
     setPicking(null);
@@ -557,6 +567,7 @@ export function Viewer() {
     if (frame) show(viewer.ids.indexOf(frame.id));
   };
   const saveLive = async () => {
+    if (settings.localOnly) return useStore.getState().notify("readOnly");
     if (!live || saving) return;
     setSaving(true);
     setPlaying(false);
@@ -586,9 +597,30 @@ export function Viewer() {
 
   const curtainOn = curtain && compare && indices.length === 2;
 
+  const goToRound = (next: Round) => {
+    setRound(next);
+    setActive(0);
+    setIndex(next.best);
+    if (next.next >= viewer.ids.length) setImmersive(false);
+  };
+  const choose = (second: boolean) => {
+    if (!reviewReady || finalRound) return;
+    goToRound({ best: second ? round.next : round.best, next: round.next + 1, previous: round });
+  };
+  const undoRound = () => { if (round.previous) goToRound(round.previous); };
+  const confirmPick = () => {
+    const st = useStore.getState();
+    if (!finalRound || !reviewReady || !leftItem || !st.itemById.has(leftItem.id)) return;
+    if (flagOf(st.flags, leftItem) !== 1) st.flag([leftItem.id], 1);
+    st.closeViewer();
+    st.flashHud({ icon: "check", label: `${t.pick} · ${leftItem.name}`, tone: "pick" });
+  };
+
   /** Leaves compare on the photo of the pane in use. */
   const endCompare = () => {
-    if (active > 0) useStore.getState().setViewerIndex(indices[active]);
+    if (reviewing) return useStore.getState().closeViewer();
+    if (active > 0) setIndex(indices[active]);
+    release();
     setExtra([]);
     setCurtain(false);
     setActive(0);
@@ -598,6 +630,7 @@ export function Viewer() {
   /** Compares `n` photos. Panes that stay keep their photos; new ones take the
    * photos after the last one shown (before the first, near the end of the folder). */
   const setPaneCount = (n: number) => {
+    if (reviewing) return;
     if (n <= 1) return endCompare();
     if (n !== 2) setCurtain(false);
     const next = indices.slice(0, n);
@@ -608,7 +641,8 @@ export function Viewer() {
       while (used.has(after)) after++;
       while (used.has(before)) before--;
       // A folder with fewer photos than panes shows the last one again.
-      const index = after < viewer.ids.length ? after++ : before >= 0 ? before-- : next[next.length - 1];
+      const unused = scoped ? viewer.ids.findIndex((_, i) => !used.has(i)) : -1;
+      const index = after < viewer.ids.length ? after++ : before >= 0 ? before-- : unused >= 0 ? unused : next[next.length - 1];
       used.add(index);
       next.push(index);
     }
@@ -618,7 +652,8 @@ export function Viewer() {
   };
 
   const toggleCompare = () => (compare ? endCompare() : setPaneCount(2));
-  const cyclePanes = () => setPaneCount(!compare || indices.length >= MAX_PANES ? 2 : indices.length + 1);
+  const paneLimit = scoped ? Math.min(MAX_PANES, viewer.ids.length) : MAX_PANES;
+  const cyclePanes = () => setPaneCount(!compare || indices.length >= paneLimit ? 2 : indices.length + 1);
   const toggleCurtain = () => {
     if (!compare || indices.length !== 2) return;
     if (curtainOn) {
@@ -868,7 +903,7 @@ export function Viewer() {
   const [slideshow, setSlideshow] = useState(false);
   const beforeSlideshow = useRef<{ immersive: boolean; fullscreen: boolean }>({ immersive: false, fullscreen: true });
   const startSlideshow = () => {
-    if (mobile || crop || live || slideshow) return;
+    if (mobile || crop || live || slideshow || reviewing) return;
     if (compare) endCompare();
     setEye(false);
     // Each photo is shown whole, and a zoom held from photo to photo ends.
@@ -958,6 +993,29 @@ export function Viewer() {
         return;
       }
       const action = actionFor(st.settings.keys, e);
+      if (reviewing) {
+        const plain = !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+        if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && keyOf(e) === "Z") {
+          e.preventDefault();
+          if (!e.repeat) undoRound();
+          return;
+        }
+        if (plain && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
+          e.preventDefault();
+          if (!e.repeat) choose(e.key === "ArrowRight" || e.key === "ArrowDown");
+          return;
+        }
+        if (plain && e.key === "Enter" && finalRound && !(e.target as Element)?.closest?.("button:not(.review-confirm)")) {
+          e.preventDefault();
+          if (!e.repeat) confirmPick();
+          return;
+        }
+        // Only the confirmation marks a photo. Edits, deletes and page turns stay outside a round.
+        if (action && !["eye", "zoom", "af", "clipping", "level", "guides", "guidesPrev", "flip", "compare", "side", "link", "info", "immersive", "zoomIn", "zoomOut", "copy", "reveal", "fullscreen"].includes(action)) {
+          e.preventDefault();
+          return;
+        }
+      }
       if (!action) {
         const mod = APPLE ? e.metaKey : e.ctrlKey;
         if (mod && !e.altKey && keyOf(e) === "0") {
@@ -1262,7 +1320,7 @@ export function Viewer() {
   });
 
   return (
-    <div className={`viewer ${immersive ? "immersive" : ""} ${slideshow ? "slideshow" : ""} ${compare ? "comparing" : ""} ${docked ? "with-info" : ""}`}>
+    <div className={`viewer ${reviewing ? "reviewing" : ""} ${immersive ? "immersive" : ""} ${slideshow ? "slideshow" : ""} ${compare ? "comparing" : ""} ${docked ? "with-info" : ""}`}>
       <div className="viewer-main">
         <div
           className={`stage ${curtainOn ? "curtain" : `panes-${indices.length}`}`}
@@ -1282,7 +1340,7 @@ export function Viewer() {
                     item={item}
                     meta={metas[item.id] ?? null}
                     active={!curtainOn && active === i}
-                    dimmed={flagOf(flags, item) === -1}
+                    dimmed={!scoped && flagOf(flags, item) === -1}
                     look={lookOf(looks, item)}
                     lookRevision={revisions.get(lookOf(looks, item) ?? "")}
                     savedEv={exposureOf(exposures, item)}
@@ -1291,7 +1349,7 @@ export function Viewer() {
                     ev={active === i && draftEv?.id === item.id ? draftEv.value : exposureOf(exposures, item)}
                     frame={crop ? null : cropOf(crops, item)}
                     turn={turnOf(quarters, item)}
-                    onSwipeV={cycleLook}
+                    onSwipeV={reviewing ? undefined : cycleLook}
                     {...paneProps}
                     insets={insetsOf(i)}
                     crop={active === i ? crop : null}
@@ -1302,11 +1360,18 @@ export function Viewer() {
                     onStatus={reportStatus(i)}
                     onShown={(id) => {
                       shown.current[i] = id;
+                      if (reviewing) setReviewShown((seen) => {
+                        if (seen[i] === id) return seen;
+                        const next = [...seen];
+                        next[i] = id;
+                        return next;
+                      });
                       pump.current();
                     }}
                   />
                   {compare && !curtainOn && !immersive && (
                     <SlotBar
+                      review={reviewing}
                       number={i + 1}
                       item={item}
                       index={indices[i]}
@@ -1577,6 +1642,27 @@ export function Viewer() {
             </div>
           )}
 
+          {reviewing ? (
+            <>
+              <ReviewBar
+                round={round}
+                count={viewer.ids.length}
+                vertical={cols === 1}
+                mobile={mobile}
+                ready={reviewReady}
+                choose={choose}
+                undo={undoRound}
+                confirm={confirmPick}
+                cancel={endCompare}
+              />
+              <div className="dock-capsule glass">
+                <IconButton icon="focus" label={t.focusPoints} active={settings.focusPoints && !!currentMeta?.af} onClick={toggleAf} keys={[keys.af]} />
+                <IconButton icon="eye" label={t.eyeZoom} active={eye} onClick={toggleEye} keys={[keys.eye]} />
+                {!finalRound && <IconButton icon="link" label={t.link} active={link} onClick={() => setLink(!link)} keys={[keys.link]} />}
+              </div>
+            </>
+          ) : (
+          <>
           <div className="dock-capsule glass">
             <Stars value={ratings[current.id] || 0} onChange={setRating} size={19} tips={RATE_ACTIONS.slice(1).map((a) => ({ label: t.actions[a], key: keys[a] }))} />
             <i className="dock-sep" />
@@ -1627,13 +1713,20 @@ export function Viewer() {
               )}
               {!curtainOn && <IconButton icon="link" label={t.link} active={link} onClick={() => setLink(!link)} keys={[keys.link]} />}
               <div className="segmented pane-count" role="group" aria-label={t.actions.panes}>
-                {[2, 3, 4].map((n) => (
+                {[2, 3, 4].filter((n) => n <= paneLimit).map((n) => (
                   <button key={n} className={indices.length === n ? "on" : ""} aria-pressed={indices.length === n} {...tipProps(t.comparePanes(n), [keys.panes])} onClick={() => setPaneCount(n)}>
                     {n}
                   </button>
                 ))}
               </div>
+              {scoped && (
+                <button className="button compare-scope" aria-label={t.compareFree} {...tipProps(t.compareFree)} onClick={() => { setPicking(null); release(); }}>
+                  {t.compareScope}<Icon name="x" size={12} />
+                </button>
+              )}
             </div>
+          )}
+          </>
           )}
         </div>
       </div>
@@ -1739,7 +1832,7 @@ export function Viewer() {
             />
           )}
           {info?.save_to_photos && <IconButton icon="save" label={t.saveToPhotos} onClick={() => useStore.getState().saveToPhotos([current])} />}
-          <IconButton icon="export" label={t.exportPhoto} disabled={!!crop || !!live} onClick={exportPhoto} />
+          {!reviewing && <IconButton icon="export" label={t.exportPhoto} disabled={!!crop || !!live} onClick={exportPhoto} />}
           {!mobile && filmstripItems.length > 1 && (
             <IconButton
               icon="filmstrip"
@@ -1749,7 +1842,7 @@ export function Viewer() {
             />
           )}
           <IconButton icon="inspector" label={t.info} active={showInfo} onClick={toggleInfo} keys={[keys.info]} />
-          <Menu label={t.more} items={viewerMoreItems} button={<Icon name="more" />} />
+          {!reviewing && <Menu label={t.more} items={viewerMoreItems} button={<Icon name="more" />} />}
         </div>
       </header>
     </div>

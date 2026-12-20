@@ -10,7 +10,7 @@ use sift_core::hdr::Hdr;
 use sift_core::io::Src;
 use sift_core::{formats, meta, nksc, rating, sidecar, stack};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -133,11 +133,17 @@ impl Index {
 /// Briefs kept by folder, then by file name. Only folder handles are shared
 /// under this lock. Loading a large log leaves other folders available.
 #[derive(Default)]
-pub struct Kept(Mutex<HashMap<PathBuf, Arc<Index>>>);
+pub struct Kept {
+    indexes: Mutex<HashMap<PathBuf, Arc<Index>>>,
+    /// A scan is in folder order. Only its last directory can straddle a
+    /// batch boundary. Keep it until the next batch of that same scan.
+    sidecars: Mutex<BTreeMap<u64, (PathBuf, Arc<Beside>)>>,
+}
 
 impl Kept {
     pub fn clear(&self) {
-        let old = std::mem::take(&mut *self.0.lock().unwrap());
+        self.sidecars.lock().unwrap().clear();
+        let old = std::mem::take(&mut *self.indexes.lock().unwrap());
         // A background batch may still own a handle. Stop new writes from
         // those handles and finish any append before the caller clears disk.
         for index in old.into_values() {
@@ -149,7 +155,7 @@ impl Kept {
     }
 
     fn index(&self, cache_dir: &Path, dir: &Path) -> Arc<Index> {
-        let mut kept = self.0.lock().unwrap();
+        let mut kept = self.indexes.lock().unwrap();
         if let Some(index) = kept.get(dir) {
             return Arc::clone(index);
         }
@@ -162,7 +168,7 @@ impl Kept {
     /// avoiding a redundant file open on every `sift://screen` / `sift://full` request.
     pub fn known_hdr(&self, path: &Path) -> Option<Option<Hdr>> {
         let (dir, name) = split(path)?;
-        let index = self.0.lock().unwrap().get(dir).cloned()?;
+        let index = self.indexes.lock().unwrap().get(dir).cloned()?;
         let entries = index.folder.get()?.entries.read().unwrap();
         entries.get(name.as_ref()).map(|e| e.hdr)
     }
@@ -526,6 +532,40 @@ impl Beside {
     }
 }
 
+#[derive(Clone, Copy, serde::Deserialize)]
+pub struct Batch {
+    pass: u64,
+    last: bool,
+}
+
+fn sidecars_for<'a>(kept: &Kept, dirs: &[&'a Path], threads: usize, batch: Option<Batch>) -> HashMap<&'a Path, Arc<Beside>> {
+    let previous = batch.and_then(|b| kept.sidecars.lock().unwrap().remove(&b.pass));
+    let mut found = HashMap::new();
+    let missing = dirs.iter().copied().filter(|dir| {
+        if let Some((_, index)) = previous.as_ref().filter(|(path, _)| path == dir) {
+            found.insert(*dir, Arc::clone(index));
+            false
+        } else {
+            true
+        }
+    }).collect::<Vec<_>>();
+    if !missing.is_empty() {
+        let loaded = each(&missing, threads, |d| Some(Arc::new(Beside::of(d))));
+        found.extend(missing.into_iter().zip(loaded).filter_map(|(dir, index)| Some((dir, index?))));
+    }
+    if let Some(b) = batch.filter(|b| !b.last) {
+        if let Some(dir) = dirs.last() {
+            let mut pending = kept.sidecars.lock().unwrap();
+            pending.insert(b.pass, (dir.to_path_buf(), Arc::clone(&found[dir])));
+            // Abandoned scans (folder changes or a webview reload) have no last batch.
+            while pending.len() > 4 {
+                pending.pop_first();
+            }
+        }
+    }
+    found
+}
+
 /// Runs `f` on every item on up to `threads` threads, each taking the next
 /// item when it is done, so a slow file holds up no others. Results in input order.
 pub fn each<I: Sync, T: Send + Default>(items: &[I], threads: usize, f: impl Fn(&I) -> T + Sync) -> Vec<T> {
@@ -548,11 +588,12 @@ pub fn each<I: Sync, T: Send + Default>(items: &[I], threads: usize, f: impl Fn(
     out
 }
 
-/// The folders `files` are in, each once.
+/// The folders `files` are in, each once. Keep the actual last directory
+/// last, even if natural filename order differs from path order.
 fn dirs_of(files: &[Option<PathBuf>]) -> Vec<&Path> {
-    let mut dirs: Vec<&Path> = files.iter().flatten().filter_map(|f| f.parent()).collect();
-    dirs.sort_unstable();
-    dirs.dedup();
+    let mut seen = HashSet::new();
+    let mut dirs: Vec<&Path> = files.iter().rev().flatten().filter_map(|f| f.parent()).filter(|dir| seen.insert(*dir)).collect();
+    dirs.reverse();
     dirs
 }
 
@@ -635,16 +676,16 @@ pub fn kept_of(state: &AppState, paths: &[String]) -> Vec<Option<meta::Brief>> {
 /// Rating, XMP label/tags, EXIF filter fields, and capture time for many files
 /// at once, in input order. `fresh` reads every file whole again.
 pub fn briefs_of(state: &AppState, paths: &[String], fresh: bool) -> Vec<meta::Brief> {
-    briefs_of_with(state, paths, fresh, false)
+    briefs_of_with(state, paths, fresh, false, None).into_iter().map(Option::unwrap_or_default).collect()
 }
 
 /// Like [`briefs_of`], with optional `background` throttling so post-open XMP
 /// re-checks yield to foreground image loads over slow network shares.
-pub fn briefs_of_with(state: &AppState, paths: &[String], fresh: bool, background: bool) -> Vec<meta::Brief> {
+pub fn briefs_of_with(state: &AppState, paths: &[String], fresh: bool, background: bool, batch: Option<Batch>) -> Vec<Option<meta::Brief>> {
     let files: Vec<Option<PathBuf>> = paths.iter().map(|p| state.check(p).ok()).collect();
     let dirs = dirs_of(&files);
     let threads = if background { BG_READERS } else { READERS };
-    let beside: HashMap<&Path, Beside> = dirs.iter().copied().zip(each(&dirs, threads, |d| Some(Beside::of(d)))).filter_map(|(d, b)| Some((d, b?))).collect();
+    let beside = sidecars_for(&state.briefs, &dirs, threads, batch);
     let known = known_of(state, &dirs);
     let read = each(&files, threads, |f| -> Option<(meta::Brief, Option<Entry>)> {
         if background {
@@ -689,16 +730,19 @@ pub fn briefs_of_with(state: &AppState, paths: &[String], fresh: bool, backgroun
     let mut out = Vec::with_capacity(read.len());
     let mut changed: HashMap<&Path, Vec<(String, Entry)>> = HashMap::new();
     for (f, r) in files.iter().zip(read) {
-        let (brief, entry) = r.unwrap_or_default();
+        let Some((brief, entry)) = r else {
+            out.push(None);
+            continue;
+        };
         if let (Some((dir, name)), Some(e)) = (f.as_deref().and_then(split), entry) {
             changed.entry(dir).or_default().push((name.into_owned(), e));
         }
-        out.push(brief);
+        out.push(Some(brief));
     }
     for (dir, entries) in changed {
         persist_changes(&known[dir], entries);
     }
-    note_series(state, paths.iter().zip(&out));
+    note_series(state, paths.iter().zip(&out).filter_map(|(p, b)| Some((p, b.as_ref()?))));
     out
 }
 
@@ -708,6 +752,39 @@ mod tests {
 
     fn brief(state: &AppState, file: &Path, fresh: bool) -> meta::Brief {
         briefs_of(state, &[file.to_string_lossy().into_owned()], fresh).remove(0)
+    }
+
+    #[test]
+    fn ten_thousand_shots_reuse_one_sidecar_index_only_within_their_pass() {
+        let root = std::env::temp_dir().join(format!("sift-beside-{}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let dir = root.as_path();
+        let kept = Kept::default();
+        let load = |pass, last| sidecars_for(&kept, &[dir], 6, Some(Batch { pass, last }))[dir].clone();
+        let first = load(1, false);
+        // A separate refresh started halfway through must see a new name.
+        let photo = root.join("a.nef");
+        let xmp = root.join("a.xmp");
+        fs::write(&xmp, []).unwrap();
+        assert_eq!(load(2, true).sidecar(&photo), Some(xmp.as_path()));
+        for batch in 1..84 {
+            assert!(Arc::ptr_eq(&first, &load(1, batch == 83)));
+        }
+        assert!(kept.sidecars.lock().unwrap().is_empty());
+        assert_eq!(load(3, true).sidecar(&photo), Some(xmp.as_path()));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_photo_does_not_look_like_a_successful_zero_star_refresh() {
+        let root = std::env::temp_dir().join(format!("sift-no-read-{}", rand::random::<u64>()));
+        let state = AppState::new(root.join("cache"), root.join("data"));
+        state.allow(&root);
+        let missing = root.join("missing.nef").to_string_lossy().into_owned();
+        assert!(briefs_of_with(&state, &[missing], false, true, None)[0].is_none());
+        if root.exists() {
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]

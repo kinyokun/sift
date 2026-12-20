@@ -718,6 +718,37 @@ pub fn put_whole(file: &Path, data: &[u8]) {
     }
 }
 
+// Only these versioned directories hold rebuildable data. Unknown directories, in
+// particular legacy Apple Photos workspaces, can contain the user's only copy of an edit.
+fn cache_dirs(root: &Path, include_indexes: bool) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(root).into_iter().flatten().flatten().filter_map(move |entry| {
+        if !entry.file_type().ok()?.is_dir() {
+            return None;
+        }
+        let name = entry.file_name();
+        let name = name.to_str()?;
+        let rendition = ["thumb", "screen", "dev", "orig", "look", "hdr", "hdrfull", "heiffull"]
+            .iter().any(|prefix| name.strip_prefix(prefix).is_some_and(|tail| tail.starts_with(|c: char| c.is_ascii_digit())));
+        let index = name.starts_with("briefs") || name.starts_with("eyes");
+        (rendition || (include_indexes && index)).then(|| entry.path())
+    })
+}
+
+pub fn cache_size(root: &Path) -> u64 {
+    cache_dirs(root, true).map(|path| dir_size(&path)).sum()
+}
+
+pub fn clear_cache_files(root: &Path) -> std::io::Result<()> {
+    for dir in cache_dirs(root, true) {
+        if let Err(e) = fs::remove_dir_all(dir) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Default automatic disk cache cap (3 GiB). Older cached renditions are
 /// pruned in the background on startup down to 80% of this cap.
 pub const DEFAULT_CACHE_CAP: u64 = 3 * 1024 * 1024 * 1024;
@@ -739,19 +770,9 @@ pub fn prune_cache(cache_dir: &Path, max_bytes: u64) -> u64 {
             }
         }
     }
-    let Ok(rd) = fs::read_dir(cache_dir) else { return 0 };
     let mut files = Vec::new();
-    for entry in rd.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        // Keep tiny metadata indexes; prune only image/export caches.
-        if name.starts_with("briefs") || name.starts_with("eyes") {
-            continue;
-        }
-        let p = entry.path();
-        if p.is_dir() {
-            collect(&p, &mut files);
-        }
+    for dir in cache_dirs(cache_dir, false) {
+        collect(&dir, &mut files);
     }
     let mut total: u64 = files.iter().map(|(_, len, _)| *len).sum();
     if total <= max_bytes {
@@ -952,6 +973,29 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1, "concurrent callers must share one render");
         assert!(state.mem_get(&key).is_some(), "result must be warm in RAM LRU");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clearing_cache_never_touches_apple_photo_workspaces() {
+        let root = std::env::temp_dir().join(format!("sift-album-{}", rand::random::<u64>()));
+        let album = root.join("apple-photos/Trip");
+        fs::create_dir_all(&album).unwrap();
+        for name in ["a.jpg", "a.xmp", ".sift.json"] {
+            fs::write(album.join(name), b"precious").unwrap();
+        }
+        for name in ["thumb3", "look4-test", "eyes1", "briefs1"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(root.join(name).join("tmp"), b"data").unwrap();
+        }
+        assert_eq!(cache_size(&root), 16);
+        assert_eq!(prune_cache(&root, 1), 8);
+        assert_eq!(cache_size(&root), 8);
+        clear_cache_files(&root).unwrap();
+        assert_eq!(cache_size(&root), 0);
+        for name in ["a.jpg", "a.xmp", ".sift.json"] {
+            assert_eq!(fs::read(album.join(name)).unwrap(), b"precious");
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -24,6 +24,7 @@ import {
   type UpdateProgress,
 } from "./api";
 import { encodeCurve, isLinear, parseCurve } from "./curve";
+import { changesFor, restoreEdit, withLocalRatings, type Edit, type EditMaps, type RatingEdit } from "./history";
 import { nearestFolder } from "./folders";
 import { DEFAULT_KEYS, OLD_DEFAULT_KEYS, resolveKeys, type Action } from "./shortcuts";
 import { quarter, turnRect } from "./turn";
@@ -58,7 +59,7 @@ export function focalBandOf(mm: number | undefined): FocalBand | null {
 }
 /** "custom": the order the photos were dragged into in the grid (`State.order`). */
 export type SortBy = "name" | "time" | "rating" | "size" | "custom";
-export type SheetName = "export" | "rename" | "findraw" | "transfer" | "settings" | "help" | "keys" | "update" | "changelog" | "privacy" | "delete" | "unlock" | "photos" | "looks";
+export type SheetName = "export" | "exportSelection" | "rename" | "findraw" | "transfer" | "settings" | "help" | "keys" | "update" | "changelog" | "privacy" | "delete" | "unlock" | "photos" | "looks";
 /** What the user keeps about a look of the library. `source` is where it came from when that was not a file:
  * a photo's own Picture Control, or one of the camera's presets. `used`: when it was last put on a photo (ms). */
 export type LookMeta = { group?: string; note?: string; pinned?: boolean; starred?: boolean; used?: number; source?: "photo" | "preset" };
@@ -238,6 +239,8 @@ export type Settings = {
   /** Keep flags, tags, looks, crops and turns in a `.sift.json` beside the photos too, so another computer
    * opening the same folder finds them (`results.rs`). */
   folderResults: boolean;
+  /** Keep culling edits in the local session. Never change source files in this mode. */
+  localOnly: boolean;
   /** Sync picks/rejects to `xmp:Label` and tags to `dc:subject` (RAW always writes `.xmp` sidecar). */
   xmpSync: boolean;
   /** Look for a newer release at launch and every few hours, and download it in the background
@@ -325,6 +328,7 @@ const defaults: Settings = {
   onboarded: false,
   recents: [],
   folderResults: true,
+  localOnly: false,
   xmpSync: true,
   checkUpdates: true,
   skippedUpdate: null,
@@ -383,6 +387,13 @@ type State = {
   /** While a folder is opened: how many of its photos have been read. */
   reading: { done: number; total: number } | null;
   ratings: Record<string, number>;
+  localRatings: Record<string, number>;
+  failedRatings: Record<string, number>;
+  pendingRatings: number;
+  retryRatings: () => Promise<void>;
+  publishRatings: () => Promise<void>;
+  undoEdit: () => void;
+  redoEdit: () => void;
   /** Capture time of each photo ("YYYY-MM-DD HH:MM:SS"), where the file records one. */
   dates: Record<string, string>;
   /** The HDR photos, and what kind of HDR each is. */
@@ -470,6 +481,8 @@ type State = {
   /** Opens what the system or the user handed over: a folder, or a photo in the viewer among the rest of its folder. */
   openPath: (path: string) => Promise<void>;
   closeFolder: () => void;
+  /** Finish queued metadata writes, the resulting session changes and pending navigation. */
+  flushEdits: () => Promise<void>;
   reload: () => Promise<void>;
   /** Lists the folder again: photos that appeared are added, ones that are gone leave the grid and the
    * viewer, and everything else on screen stays as it is. `manual` says what was found even when nothing changed. */
@@ -882,58 +895,59 @@ export const useStore = create<State>((set, get) => {
     return item ? shotKey(item.dir, item.id) : null;
   };
 
-  /** Writes pick/reject to `xmp:Label` on the serialized metadata queue when XMP sync is enabled. */
-  const syncFlagXmp = (ids: string[], value: number) => {
-    if (!get().settings.xmpSync) return;
-    const { itemById } = get();
-    const pathsList = ids.map((id) => itemById.get(id)?.paths).filter((p): p is string[] => !!p?.length);
-    if (!pathsList.length) return;
-    metadataWrites = metadataWrites
-      .then(async () => {
-        for (const paths of pathsList) await api.syncXmpFlag(paths, value).catch(() => {});
-      })
-      .catch(() => {});
+  // Snapshot the payload when queued. A later local-only edit must never leak
+  // into an older XMP job, even across a quick off/on toggle.
+  let syncGeneration = 0;
+  const queueXmp = (write: () => Promise<unknown>) => {
+    const generation = syncGeneration;
+    metadataWrites = metadataWrites.then(async () => {
+      const { localOnly, xmpSync } = get().settings;
+      if (generation !== syncGeneration || localOnly || !xmpSync) return;
+      await write();
+    }).catch(() => get().notify("xmpFailed"));
   };
-
-  /** Writes current tag names to `dc:subject` on the serialized metadata queue when XMP sync is enabled. */
+  const syncFlagXmp = (ids: string[], value: number) => {
+    const { settings, itemById } = get();
+    if (settings.localOnly || !settings.xmpSync) return;
+    for (const id of ids) {
+      const paths = itemById.get(id)?.paths;
+      if (paths?.length) queueXmp(() => api.syncXmpFlag(paths, value));
+    }
+  };
   const syncTagsXmp = (ids: string[]) => {
-    if (!get().settings.xmpSync || !ids.length) return;
-    metadataWrites = metadataWrites
-      .then(async () => {
-        const { itemById, tags, tagged } = get();
-        const byTagId = new Map(tags.map((t) => [t.id, t.name]));
-        for (const id of ids) {
-          const item = itemById.get(id);
-          if (!item) continue;
-          const names = tagsOf(tagged, item)
-            .map((tid) => byTagId.get(tid))
-            .filter((n): n is string => !!n);
-          await api.syncXmpTags(item.paths, names).catch(() => {});
-        }
-      })
-      .catch(() => {});
+    const { settings, itemById, tags, tagged } = get();
+    if (settings.localOnly || !settings.xmpSync) return;
+    const byTagId = new Map(tags.map((t) => [t.id, t.name]));
+    for (const id of ids) {
+      const item = itemById.get(id);
+      if (!item) continue;
+      const names = tagsOf(tagged, item).map((tid) => byTagId.get(tid)).filter((n): n is string => !!n);
+      queueXmp(() => api.syncXmpTags(item.paths, names));
+    }
   };
 
   /** The folders the photos are in, when results are kept beside them; on phones the library is the app's own. */
+  const shareResults = () => get().settings.folderResults && !get().settings.localOnly && !get().info?.mobile;
   const resultDirs = (items: Item[]): string[] | null =>
-    get().settings.folderResults && !get().info?.mobile ? [...new Set(items.map((it) => it.dir ?? ""))] : null;
+    shareResults() ? [...new Set(items.map((it) => it.dir ?? ""))] : null;
 
-  /** Takes in what the results files beside the photos had, for what was not changed here since `sent` was saved. */
+  /** Rebase a remote response onto the UI or a queued save without undoing newer local edits. */
+  type Results = Partial<Pick<Session, "flags" | "looks" | "exposures" | "curves" | "crops" | "turns" | "tagged" | "tags" | "order">>;
+  const resultsPatch = (s: Results, sent: Results, changes: SessionChanges) => ({
+    flags: patched(s.flags ?? {}, changes.flags, sent.flags ?? {}),
+    looks: patched(s.looks ?? {}, changes.looks, sent.looks ?? {}),
+    exposures: patched(s.exposures ?? {}, changes.exposures, sent.exposures ?? {}),
+    curves: patched(s.curves ?? {}, changes.curves, sent.curves ?? {}),
+    crops: patched(s.crops ?? {}, changes.crops, sent.crops ?? {}),
+    turns: patched(s.turns ?? {}, changes.turns, sent.turns ?? {}),
+    tagged: patched(s.tagged ?? {}, changes.tagged, sent.tagged ?? {}),
+    tags: withTags(s.tags ?? [], changes.tags),
+    ...(changes.order && (s.order ?? []).join("\u0001") === (sent.order ?? []).join("\u0001") ? { order: changes.order } : {}),
+  });
+
   const takeResults = (folder: string, sent: Partial<Session>, changes: SessionChanges) => {
     const s = get();
-    if (s.folder !== folder) return;
-    set({
-      flags: patched(s.flags, changes.flags, sent.flags),
-      looks: patched(s.looks, changes.looks, sent.looks),
-      exposures: patched(s.exposures, changes.exposures, sent.exposures),
-      curves: patched(s.curves, changes.curves, sent.curves),
-      crops: patched(s.crops, changes.crops, sent.crops),
-      turns: patched(s.turns, changes.turns, sent.turns),
-      tagged: patched(s.tagged, changes.tagged, sent.tagged),
-      tags: withTags(s.tags, changes.tags),
-      // The order comes whole: take it only while ours has not changed since it was sent.
-      ...(changes.order && s.order.join("\u0001") === (sent.order ?? []).join("\u0001") ? { order: changes.order } : {}),
-    });
+    if (s.folder === folder && !s.loading) applyVisiblePatch(resultsPatch(s, sent, changes));
   };
 
   /** Lists `folder` the way the settings say, with the folders inside it. */
@@ -945,7 +959,7 @@ export const useStore = create<State>((set, get) => {
     // Record the folder's baseline stamp asynchronously so opening a NAS folder never waits
     // for a second full directory listing before showing the grid.
     seen = { folder, deep, stamp: "", unsettled: unsettled(items) };
-    void api.folderChanges(folder, deep).then(
+    void api.folderChanges(folder, deep, shareResults()).then(
       (c) => {
         if (seen && seen.folder === folder && seen.deep === deep) seen.stamp = c.stamp;
       },
@@ -968,7 +982,7 @@ export const useStore = create<State>((set, get) => {
     watching = true;
     try {
       const began = Date.now();
-      const { stamp, results } = await api.folderChanges(folder, deep);
+      const { stamp, results } = await api.folderChanges(folder, deep, shareResults());
       nextWatch = Date.now() + Math.max(WATCH_MS, (Date.now() - began) * 20);
       if (results) saveNow();
       const known = seen && seen.folder === folder && seen.deep === deep ? seen.stamp : null;
@@ -984,15 +998,64 @@ export const useStore = create<State>((set, get) => {
     }
   };
 
+  // One in-flight request and at most one more snapshot per folder. A slow
+  // first sync can finish after the grid (and its first autosave) is ready.
+  // Merge its answer into the queued snapshot before letting that one write.
+  type Snapshot = { session: Partial<Session>; dirs: string[] | null };
+  type Saves = { done: Promise<void>; next?: Snapshot };
+  const saving = new Map<string, Saves>();
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let warned = "";
+  const persist = (folder: string, first: Snapshot, onFirst?: (changes: SessionChanges) => void) => {
+    const active = saving.get(folder);
+    if (active) {
+      active.next = first;
+      return active.done;
+    }
+    const queue: Saves = { done: Promise.resolve() };
+    saving.set(folder, queue);
+    queue.done = (async () => {
+      try {
+        let request: Snapshot | undefined = first;
+        while (request) {
+          const sent: Partial<Session> = request.session;
+          const changes = await api.saveSession(folder, sent, shareResults() ? request.dirs : null).catch(() => undefined);
+          request = queue.next;
+          queue.next = undefined;
+          if (changes && shareResults() && Object.keys(changes).some((key) => key !== "resultsPending" && key !== "sessionFailed")) {
+            if (onFirst) onFirst(changes);
+            else takeResults(folder, sent, changes);
+            if (request) request.session = { ...request.session, ...resultsPatch(request.session, sent, changes) };
+          }
+          onFirst = undefined;
+          if (get().folder !== folder) continue;
+          const warning = changes === undefined || changes?.sessionFailed ? "sessionFailed" : changes?.resultsPending && shareResults() ? "resultsPending" : "";
+          if (warning && warning !== warned) get().notify(warning);
+          warned = warning;
+          if (!warning) {
+            clearTimeout(retry);
+            retry = undefined;
+          } else if (!retry) {
+            retry = setTimeout(() => {
+              retry = undefined;
+              if (get().folder === folder && (warning === "sessionFailed" || shareResults())) saveNow();
+            }, 10000);
+          }
+        }
+      } finally {
+        saving.delete(folder);
+      }
+    })();
+    return queue.done;
+  };
+
   const saveNow = () => {
     clearTimeout(saveTimer);
+    saveTimer = undefined;
     const { folder, flags, looks, exposures, curves, crops, turns, viewer, filter, starFilter, hdrOnly, loading, subfolder, tags, tagged, tagFilter, order } = get();
     if (!folder || loading) return;
-    const session: Session = { flags, looks, exposures, curves, crops, turns, cursor: position(), viewer: !!viewer, filter, starFilter, hdrOnly, subfolder, tags, tagged, tagFilter, order };
-    api
-      .saveSession(folder, session, resultDirs(get().items))
-      .then((changes) => changes && takeResults(folder, session, changes))
-      .catch(() => {});
+    const session: Session = { flags, localRatings: get().localRatings, looks, exposures, curves, crops, turns, cursor: position(), viewer: !!viewer, filter, starFilter, hdrOnly, subfolder, tags, tagged, tagFilter, order };
+    void persist(folder, { session, dirs: resultDirs(get().items) });
   };
 
   /** Saves progress shortly after a change; a crash loses at most this window. */
@@ -1001,11 +1064,34 @@ export const useStore = create<State>((set, get) => {
     saveTimer = setTimeout(saveNow, SAVE_DELAY_MS);
   };
 
+  // Resume follows navigation order, independently of slow saves to previous shares.
+  let navigation = Promise.resolve();
+  const rememberFolder = (folder: string | null) => {
+    navigation = navigation
+      .then(() => folder ? api.setLastSession(folder) : api.clearLastSession())
+      .catch(() => {
+        if (get().folder === folder) get().notify("sessionFailed");
+      });
+  };
+
+  const flushEdits = async () => {
+    // A metadata write may schedule another save when its result is known.
+    // Also drain work queued while waiting for the share to respond.
+    for (;;) {
+      const writes = metadataWrites;
+      await writes;
+      saveNow();
+      const nav = navigation;
+      await Promise.all([nav, ...[...saving.values()].map((queue) => queue.done)]);
+      if (writes === metadataWrites && nav === navigation && !saving.size && saveTimer === undefined) break;
+    }
+  };
+
   /** Puts a downloaded release in place; the app restarts, so progress is written first. */
   const restartIntoUpdate = async (offer: UpdateOffer) => {
-    saveNow();
     set({ update: { ...NO_UPDATE, phase: "installing", offer } });
     try {
+      await flushEdits();
       await api.updateInstall();
     } catch (e) {
       set({ update: { ...NO_UPDATE, phase: "failed", offer, error: String(e) } });
@@ -1018,6 +1104,7 @@ export const useStore = create<State>((set, get) => {
     setSettings({ tagNames: [name, ...settings.tagNames.filter((n) => !sameName(n, name))].slice(0, MAX_TAG_NAMES) });
   };
 
+  let briefPass = Date.now();
   /** Reads ratings, capture times and what is HDR from the files, in batches (`onBatch` hears how many of how
    * many are done), and resolves to what to set then, all at once, `null` when that changes nothing: the grid is
    * sorted once, not batch by batch. Photos `known` has a brief for are not read. `again` is for photos read
@@ -1036,10 +1123,12 @@ export const useStore = create<State>((set, get) => {
     const before = get().ratings;
     const values: (Brief | null | undefined)[] = items.map((_, k) => known?.[k]);
     const unread = items.flatMap((_, k) => (values[k] ? [] : [k]));
+    const pass = ++briefPass;
     for (let i = 0; i < unread.length; i += BRIEF_BATCH) {
       const part = unread.slice(i, i + BRIEF_BATCH);
       const ids = part.map((k) => items[k].id);
-      const got = await (again ? api.readBriefs(ids, true, background).catch(() => []) : api.readBriefs(ids, false, background));
+      const read = api.readBriefs(ids, again, background, { pass, last: i + part.length === unread.length });
+      const got = await (again ? read.catch(() => []) : read);
       if (get().folder !== path) return null;
       part.forEach((k, j) => (values[k] = got[j]));
       onBatch?.(i + part.length, unread.length);
@@ -1085,7 +1174,7 @@ export const useStore = create<State>((set, get) => {
         // Stars given while the files were being read are the newer ones.
         if (ratings[it.id] === before[it.id]) {
           if (value.rating) put(ratings, it.id, value.rating);
-          else if (again) put(ratings, it.id, undefined);
+          else if (again || background) put(ratings, it.id, undefined);
         }
         if (value.date) put(dates, it.id, value.date);
         put(hdr, it.id, value.hdr ?? undefined);
@@ -1095,12 +1184,12 @@ export const useStore = create<State>((set, get) => {
         put(focals, it.id, value.focal ?? undefined);
         if (value.motion_photo && !it.live) motionPhotoIds.add(it.id);
         // Import standard XMP `xmp:Label` when bidirectional sync is on and photo has no flag yet in Sift.
-        if (cur.settings.xmpSync && value.flag && !flagTouched.has(it.id) && flagOf(flags, it) === 0) {
+        if (cur.settings.xmpSync && !cur.settings.localOnly && value.flag && !flagTouched.has(it.id) && flagOf(flags, it) === 0) {
           for (const p of it.paths) flags[shotKey(it.dir, p)] = value.flag;
           flagsChanged = true;
         }
         // Import standard XMP `dc:subject` keywords into session tags when bidirectional sync is on.
-        if (cur.settings.xmpSync && value.subjects?.length && !tagTouched.has(it.id)) {
+        if (cur.settings.xmpSync && !cur.settings.localOnly && value.subjects?.length && !tagTouched.has(it.id)) {
           const existingIds = tagsOf(tagged, it);
           const merged = [...existingIds];
           let addedAny = false;
@@ -1133,7 +1222,7 @@ export const useStore = create<State>((set, get) => {
         if (updatedAny) livePatch = { items: nextItems, itemById: indexOf(nextItems) };
       }
       return {
-        ...(changed ? { ratings, dates, hdr, rawCameras, serials, cameras, lenses, focals } : {}),
+        ...(changed ? { ratings: withLocalRatings(items, ratings, cur.localRatings), dates, hdr, rawCameras, serials, cameras, lenses, focals } : {}),
         ...(flagsChanged ? { flags } : {}),
         ...(tagsChanged ? { tags } : {}),
         ...(taggedChanged ? { tagged } : {}),
@@ -1147,7 +1236,7 @@ export const useStore = create<State>((set, get) => {
     const briefs = await briefsOf(path, items, { again, background });
     if (!briefs) return false;
     const changed = briefs();
-    if (changed) set(changed);
+    if (changed) applyVisiblePatch(changed);
     return true;
   };
 
@@ -1303,7 +1392,7 @@ export const useStore = create<State>((set, get) => {
     let items: Item[];
     let stamp: string;
     try {
-      const changes = await api.folderChanges(folder, deep);
+      const changes = await api.folderChanges(folder, deep, shareResults());
       stamp = changes.stamp;
       if (changes.results) saveNow();
       items = await api.scanFolder(folder, settings.pair, settings.preferRaw, deep);
@@ -1318,6 +1407,7 @@ export const useStore = create<State>((set, get) => {
     seen = { folder, deep, stamp, unsettled: unsettled(reread) };
     const same = !reread.length && !removed.length;
     // Photos arriving from a card come in over many looks at the folder; only a refresh that was asked for reports.
+    if (removed.length) clearHistory();
     if (manual) get().notify(same ? "refreshedSame" : `refreshed:${added.length},${removed.length}`);
     else if (lost) get().notify("photoGone");
     if (reread.length && !(await readBriefs(folder, reread, true))) return;
@@ -1347,6 +1437,7 @@ export const useStore = create<State>((set, get) => {
     if (locked.size) set({ items: get().items.map((it) => (locked.has(it.id) ? { ...it, locked: true } : it)) });
     const gone = new Set(shots.filter((it) => !stuck.has(it.id) && !locked.has(it.id)).map((it) => it.id));
     if (gone.size) {
+      clearHistory();
       // In turn with the refreshes: one that listed the folder before the photos went would bring them back.
       const run = refreshing.then(() => void (get().folder === folder && adopt(get().items.filter((it) => !gone.has(it.id)))));
       refreshing = run.catch(() => {});
@@ -1365,6 +1456,7 @@ export const useStore = create<State>((set, get) => {
 
   /** Takes in files that were renamed (`moves`: from, to): every photo, and what is known and kept about it, under its new name. */
   const takeMoves = (moves: [string, string][]) => {
+    clearHistory();
     const to = new Map(moves);
     const p = (path: string) => to.get(path) ?? path;
     const s = get();
@@ -1381,6 +1473,8 @@ export const useStore = create<State>((set, get) => {
       items,
       itemById: indexOf(items),
       flags: rekey(s.flags, keys),
+      localRatings: rekey(s.localRatings, keys),
+      failedRatings: rekey(s.failedRatings, to),
       looks: rekey(s.looks, keys),
       exposures: rekey(s.exposures, keys),
       curves: rekey(s.curves, keys),
@@ -1431,7 +1525,7 @@ export const useStore = create<State>((set, get) => {
 
   /** Store only visible cell IDs in selection: shortcuts, export and the command palette all use it.
    * Remember actual frame IDs across filters, since a folded stack can change its first frame. */
-  const filterGrid = (patch: Partial<Pick<State, "filter" | "starFilter" | "hdrOnly" | "cameraFilter" | "lensFilter" | "focalFilter" | "typeFilter" | "query" | "subfolder" | "tagFilter">>, focusFirst = false) => {
+  const filterGrid = (patch: Partial<State>, focusFirst = false) => {
     const s = get();
     if (!s.settings.keepSelectionOnFilter || (!s.selection.length && !s.hiddenSelection.length)) {
       const cursor = focusFirst ? visibleEntries({ ...s, ...patch })[0]?.id ?? null : null;
@@ -1470,6 +1564,172 @@ export const useStore = create<State>((set, get) => {
     });
   };
 
+  // Retain real frame IDs even when an edit makes a photo leave the active filter.
+  function applyVisiblePatch(patch: Partial<State>) {
+    const s = get();
+    const changesFilter = (patch.ratings && s.starFilter.length) || (patch.flags && s.filter !== "all")
+      || (patch.tagged && s.tagFilter.length) || patch.tagFilter;
+    if (!changesFilter) return set(patch);
+    const old = visibleEntries(s);
+    const at = old.findIndex((cell) => cell.id === s.cursor);
+    filterGrid(patch);
+    if (!get().cursor && at >= 0) {
+      const cells = visibleEntries(get());
+      set({ cursor: cells[Math.min(at, cells.length - 1)]?.id ?? null });
+    }
+  }
+
+  const past: Edit[] = [], future: Edit[] = [];
+  function clearHistory() {
+    past.length = future.length = 0;
+  }
+  function record(entry: Edit) {
+    if (!entry.changes.length && !entry.ratings.length) return;
+    past.push(entry);
+    if (past.length > 50) past.shift();
+    future.length = 0;
+  }
+  function edit(ids: string[], patch: Partial<EditMaps>) {
+    record(changesFor(get(), patch, ids));
+    applyVisiblePatch(patch);
+  }
+
+  // Keep a single queue for forward edits, undo, redo and retries. Read back a failed
+  // pair: one of its two files may already have been written. A later key press wins.
+  const revisions = new Map<string, number>();
+  const committed = new Map<string, number>();
+  let revision = 0;
+  async function rateTargets(entries: [string, number][], remember: boolean, replaying?: { entry: Edit; redo: boolean }) {
+    const s = get();
+    const jobs: { item: Item; value: number; version: number }[] = [];
+    const ratings = { ...s.ratings };
+    const failedRatings = { ...s.failedRatings };
+    const localRatings = { ...s.localRatings };
+    const deltas: RatingEdit[] = [];
+    // Pending local grades can only be published by the explicit write-back button.
+    if (!s.settings.localOnly && entries.some(([id]) => s.itemById.get(id)?.paths.some((p) =>
+      shotKey(s.itemById.get(id)?.dir, p) in localRatings))) return s.notify("localPending");
+    for (const [id, value] of new Map(entries)) {
+      const item = s.itemById.get(id);
+      if (!item || !Number.isInteger(value) || value < 0 || value > 5) continue;
+      const before = ratings[id] ?? 0;
+      if (before !== value) deltas.push({ id, before, after: value });
+      ratings[id] = value;
+      delete failedRatings[id];
+      if (s.settings.localOnly) {
+        for (const p of item.paths) localRatings[shotKey(item.dir, p)] = value;
+      } else {
+        if (!revisions.has(id)) committed.set(id, before);
+        revisions.set(id, ++revision);
+        jobs.push({ item, value, version: revision });
+      }
+    }
+    const entry: Edit = s.settings.localOnly
+      ? { ...changesFor(s, { localRatings }, entries.map(([id]) => id)), ratings: deltas }
+      : { ratings: deltas, changes: [], ids: [] };
+    if (remember) record(entry);
+    applyVisiblePatch({ ratings, failedRatings, localRatings, pendingRatings: s.pendingRatings + jobs.length });
+    if (!jobs.length) return save();
+    const write = metadataWrites.then(async () => {
+      const failed = new Map<string, number>();
+      const changesById = new Map(deltas.map((d) => [d.id, d]));
+      let sidecar = false;
+      for (const { item, value } of jobs) {
+        const prior = committed.get(item.id);
+        if (prior !== undefined) {
+          const delta = changesById.get(item.id);
+          if (delta) delta.before = prior;
+        }
+        try {
+          if (await api.setRating(item.paths, value) === "sidecar" && value) sidecar = true;
+          committed.set(item.id, value);
+        } catch {
+          const actual = await api.readBriefs([item.id], true).catch(() => []);
+          const current = actual[0]?.rating ?? prior ?? 0;
+          failed.set(item.id, current);
+          committed.set(item.id, current);
+        }
+      }
+      const cur = get();
+      set({ pendingRatings: cur.pendingRatings - jobs.length });
+      if (replaying) {
+        const { entry: prior, redo } = replaying;
+        const moved = prior.ratings.filter((r) => !failed.has(r.id));
+        const stuck = prior.ratings.filter((r) => failed.has(r.id));
+        if (moved.length) (redo ? past : future).push({ ...prior, ratings: moved });
+        if (stuck.length) (redo ? future : past).push({ ...prior, ratings: stuck });
+        else cur.notify(redo ? "redone" : "undone");
+      }
+      entry.ratings = entry.ratings.filter((d) => !failed.has(d.id) && d.before !== d.after);
+      if (!entry.ratings.length) {
+        const index = past.indexOf(entry);
+        if (index >= 0) past.splice(index, 1);
+      }
+      const next = { ...cur.ratings }, retry = { ...cur.failedRatings }, local = { ...cur.localRatings };
+      let changed = false;
+      for (const { item, value, version } of jobs) {
+        if (revisions.get(item.id) !== version) continue;
+        revisions.delete(item.id);
+        committed.delete(item.id);
+        if (cur.folder !== s.folder || !cur.itemById.has(item.id)) continue;
+        changed = true;
+        if (failed.has(item.id)) {
+          next[item.id] = failed.get(item.id)!;
+          retry[item.id] = value;
+        } else {
+          next[item.id] = value;
+          for (const p of item.paths) delete local[shotKey(item.dir, p)];
+        }
+      }
+      if (!changed) return;
+      applyVisiblePatch({ ratings: withLocalRatings(cur.items, next, local), failedRatings: retry, localRatings: local });
+      save();
+      if (failed.size) get().notify(`ratingPartial:${jobs.length - failed.size},${failed.size}`);
+      else if (sidecar) get().notify(jobs.some((j) => j.item.locked) ? "sidecarLocked" : "sidecar");
+    });
+    metadataWrites = write.catch(() => {});
+    await write;
+  }
+
+  function replay(redo: boolean) {
+    const s = get();
+    if (s.pendingRatings) return s.notify("ratingBusy");
+    const entry = (redo ? future : past).pop();
+    if (!entry) return s.notify(redo ? "noRedo" : "noUndo");
+    if (entry.ratings.length && !entry.changes.length) {
+      void rateTargets(entry.ratings.map((r) => [r.id, redo ? r.after : r.before]), false, { entry, redo });
+      return;
+    }
+    (redo ? past : future).push(entry);
+    const patch = restoreEdit(s, entry.changes, redo);
+    if (patch.localRatings) {
+      const ratings = { ...s.ratings };
+      for (const r of entry.ratings) ratings[r.id] = redo ? r.after : r.before;
+      applyVisiblePatch({ ...patch, ratings });
+    } else applyVisiblePatch(patch);
+    const now = get();
+    if (!now.settings.localOnly && now.settings.xmpSync) {
+      const names = new Map(now.tags.map((t) => [t.id, t.name]));
+      for (const id of entry.ids) {
+        const item = now.itemById.get(id);
+        if (!item) continue;
+        for (const path of item.paths) {
+          const key = shotKey(item.dir, path);
+          if (patch.flags) queueXmp(() => api.syncXmpFlag([path], now.flags[key] ?? 0));
+          if (patch.tagged) {
+            const list = (now.tagged[key] ?? []).flatMap((tag) => names.get(tag) ?? []);
+            queueXmp(() => api.syncXmpTags([path], list));
+          }
+          if (!isRawPath(path)) continue;
+          if (patch.exposures) queueXmp(() => api.syncXmpExposure([path], now.exposures[key] ?? 0));
+          if (patch.curves) queueXmp(() => api.syncXmpCurve([path], now.curves[key] ?? null));
+        }
+      }
+    }
+    save();
+    s.notify(redo ? "redone" : "undone");
+  }
+
   /** After stacks fold or open, selection and cursor move to the cells their photos are in now. */
   const settle = () => {
     const { selection, cursor, viewer } = get();
@@ -1491,6 +1751,40 @@ export const useStore = create<State>((set, get) => {
     loading: false,
     reading: null,
     ratings: {},
+    localRatings: {},
+    failedRatings: {},
+    pendingRatings: 0,
+    retryRatings: () => rateTargets(Object.entries(get().failedRatings), true),
+    publishRatings: async () => {
+      const { items, localRatings, settings, pendingRatings } = get();
+      if (settings.localOnly || pendingRatings) return;
+      const jobs = items.flatMap((item) => item.paths.flatMap((path) => {
+        const key = shotKey(item.dir, path);
+        return key in localRatings ? [{ path, key, stars: localRatings[key] }] : [];
+      }));
+      if (!jobs.length) return;
+      set({ pendingRatings: jobs.length });
+      const write = metadataWrites.then(async () => {
+        const left = { ...localRatings };
+        let failed = 0;
+        for (const { path, key, stars } of jobs) {
+          try {
+            await api.setRating([path], stars);
+            delete left[key];
+          } catch {
+            failed++;
+          }
+        }
+        set({ localRatings: left, pendingRatings: 0 });
+        saveNow();
+        if (failed) get().notify(`publishPartial:${jobs.length - failed},${failed}`);
+        else get().notify("ratingsPublished");
+      });
+      metadataWrites = write.catch(() => {});
+      await write;
+    },
+    undoEdit: () => replay(false),
+    redoEdit: () => replay(true),
     dates: {},
     hdr: {},
     cameras: {},
@@ -1578,14 +1872,21 @@ export const useStore = create<State>((set, get) => {
     },
 
     setSettings: (patch) => {
+      if (patch.localOnly !== undefined && patch.localOnly !== get().settings.localOnly) {
+        if (get().pendingRatings) return get().notify("ratingBusy");
+        clearHistory();
+      }
+      if ("localOnly" in patch || "xmpSync" in patch) syncGeneration++;
       const settings = { ...get().settings, ...patch };
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
       if ("theme" in patch) applyTheme(settings.theme);
       set({ settings, ...(!settings.keepSelectionOnFilter && { hiddenSelection: [] }) });
       if ("stacks" in patch) settle();
+      if ("localOnly" in patch) save();
     },
 
     openFolder: async (path, file) => {
+      if (get().pendingRatings) return get().notify("ratingBusy");
       // Another photo of the folder that is open: no need to read the folder again, unless the photo is new.
       if (file && get().folder === path && !get().loading) {
         if (showFile(file)) return;
@@ -1594,6 +1895,11 @@ export const useStore = create<State>((set, get) => {
         return;
       }
       saveNow();
+      clearTimeout(retry);
+      retry = undefined;
+      warned = "";
+      clearHistory();
+      set({ failedRatings: {} });
       flagTouched.clear();
       tagTouched.clear();
       set({
@@ -1607,6 +1913,7 @@ export const useStore = create<State>((set, get) => {
         items: [],
         itemById: new Map(),
         ratings: {},
+        localRatings: {},
         dates: {},
         hdr: {},
         cameras: {},
@@ -1640,44 +1947,35 @@ export const useStore = create<State>((set, get) => {
         viewer: null,
       });
       try {
-        const [{ items, deep }, stored] = await Promise.all([scanFolder(path), api.loadSession(path)]);
+        // A parent and its children may be writing the same results file.
+        // Wait only for those saves, while the scan runs in parallel.
+        const below = (a: string, b: string) => a === b || a.startsWith(b + "/") || a.startsWith(b + "\\");
+        const related = [...saving].filter(([key]) => below(key, path) || below(path, key)).map(([, queue]) => queue.done);
+        const load = Promise.all(related).then(() => api.loadSession(path));
+        const [{ items, deep }, stored] = await Promise.all([scanFolder(path), load]);
         if (get().folder !== path) return;
         let saved = stored;
         // Sync `.sift.json` from another computer without blocking slow NAS opens for seconds.
         const dirs = resultDirs(items);
-        let changes: SessionChanges | null = null;
+        let shown = false;
         if (dirs) {
-          const syncReq = api.saveSession(path, saved ?? {}, dirs).catch(() => null);
-          const timedOut = Symbol("timeout");
-          const raced = await Promise.race([syncReq, new Promise<typeof timedOut>((r) => setTimeout(() => r(timedOut), 350))]);
+          const sent = stored ?? {};
+          const syncReq = persist(path, { session: sent, dirs }, (changes) => {
+            // Layout may still be working after the 350 ms deadline. Update
+            // the snapshot it will show, not the temporary empty grid.
+            if (!shown) saved = { ...sent, ...resultsPatch(sent, sent, changes) };
+            else takeResults(path, sent, changes);
+          });
+          await Promise.race([syncReq, new Promise<void>((resolve) => setTimeout(resolve, 350))]);
           if (get().folder !== path) return;
-          if (raced !== timedOut) {
-            changes = raced;
-          } else {
-            // Merge asynchronously once the network share finishes replying.
-            void syncReq.then((late) => late && takeResults(path, saved ?? {}, late));
-          }
-        }
-        if (changes) {
-          saved = {
-            ...saved,
-            flags: patched(saved?.flags ?? {}, changes.flags),
-            looks: patched(saved?.looks ?? {}, changes.looks),
-            exposures: patched(saved?.exposures ?? {}, changes.exposures),
-            curves: patched(saved?.curves ?? {}, changes.curves),
-            crops: patched(saved?.crops ?? {}, changes.crops),
-            turns: patched(saved?.turns ?? {}, changes.turns),
-            tagged: patched(saved?.tagged ?? {}, changes.tagged),
-            tags: withTags(saved?.tags ?? [], changes.tags),
-            order: changes.order ?? saved?.order,
-          };
         }
         const at = items.find((it) => it.paths.some((p) => shotKey(it.dir, p) === saved?.cursor));
         const tree = treeFor(deep);
         const subfolder = folderFor(items, saved?.subfolder, tree);
-        const tags = saved?.tags ?? [];
         /** Shows the folder, with what it is sorted and stacked by when that has been read. */
         const show = (layout?: (seed?: XmpSeed) => Partial<State>) => {
+          shown = true;
+          const tags = saved?.tags ?? [];
           const baseFlags = saved?.flags ?? {};
           const baseTagged = saved?.tagged ?? {};
           const patch = layout ? layout({ flags: baseFlags, tags, tagged: baseTagged }) : undefined;
@@ -1707,8 +2005,11 @@ export const useStore = create<State>((set, get) => {
             hiddenSelection: [],
             cursor: at?.id ?? null,
             ...patch,
+            localRatings: saved?.localRatings ?? {},
+            ratings: withLocalRatings(items, patch?.ratings ?? {}, saved?.localRatings ?? {}),
           });
           const opened = !!file && showFile(file);
+          rememberFolder(path);
           if (!opened && at && saved?.viewer) get().openViewer(at.id);
           // A fresh folder starts on its first photo, so keys work straight away; nothing is selected until the user selects it.
           const first = at || opened ? null : visibleEntries(get())[0];
@@ -1747,15 +2048,23 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
+    flushEdits,
     closeFolder: () => {
+      if (get().pendingRatings) return get().notify("ratingBusy");
       saveNow();
+      clearTimeout(retry);
+      retry = undefined;
+      warned = "";
+      clearHistory();
+      set({ failedRatings: {} });
       flagTouched.clear();
       tagTouched.clear();
-      api.clearLastSession().catch(() => {});
+      rememberFolder(null);
       set({
         folder: null,
         loading: false,
         reading: null,
+        localRatings: {},
         deep: false,
         tree: false,
         subfolder: null,
@@ -1785,6 +2094,8 @@ export const useStore = create<State>((set, get) => {
     },
 
     reload: async () => {
+      if (get().pendingRatings) return get().notify("ratingBusy");
+      clearHistory();
       const { folder } = get();
       if (!folder) return;
       const at = position();
@@ -1933,6 +2244,8 @@ export const useStore = create<State>((set, get) => {
       save();
     },
     renamePhotos: async (ids, rule) => {
+      if (get().pendingRatings) { get().notify("ratingBusy"); return false; }
+      if (get().settings.localOnly) { get().notify("readOnly"); return false; }
       const { folder, itemById } = get();
       const shots = ids.flatMap((id) => itemById.get(id) ?? []);
       if (!folder || !shots.length) return false;
@@ -1951,6 +2264,8 @@ export const useStore = create<State>((set, get) => {
       return true;
     },
     undoRename: async () => {
+      if (get().pendingRatings) return get().notify("ratingBusy");
+      if (get().settings.localOnly) return get().notify("readOnly");
       const { renamed, folder } = get();
       if (!renamed || !folder) return;
       try {
@@ -1979,7 +2294,8 @@ export const useStore = create<State>((set, get) => {
 
     openViewer: (id, compare) => {
       const ids = visibleItems(get()).map((it) => it.id);
-      const shown = (compare ?? []).filter((c) => ids.includes(c)).sort((a, b) => ids.indexOf(a) - ids.indexOf(b));
+      const candidates = new Set(compare);
+      const shown = compare ? ids.filter((c) => candidates.has(c)) : [];
       const index = ids.indexOf(shown.length > 1 ? shown[0] : id);
       if (index >= 0) set({ viewer: shown.length > 1 ? { ids, index, compare: shown } : { ids, index } });
       save();
@@ -2000,35 +2316,7 @@ export const useStore = create<State>((set, get) => {
       save();
     },
 
-    rate: async (ids, stars) => {
-      const { itemById, ratings } = get();
-      const previous = { ...ratings };
-      const next = { ...ratings };
-      ids.forEach((id) => (next[id] = stars));
-      set({ ratings: next });
-      const write = metadataWrites.then(async () => {
-        let sidecar = false;
-        for (const id of ids) {
-          const item = itemById.get(id);
-          if (item && (await api.setRating(item.paths, stars)) === "sidecar") sidecar = true;
-        }
-        return sidecar;
-      });
-      metadataWrites = write.catch(() => {});
-      try {
-        if ((await write) && stars > 0) get().notify(ids.some((id) => itemById.get(id)?.locked) ? "sidecarLocked" : "sidecar");
-      } catch (e) {
-        // Stars given since then stay.
-        const now = { ...get().ratings };
-        for (const id of ids) {
-          if (now[id] !== stars) continue;
-          if (previous[id] === undefined) delete now[id];
-          else now[id] = previous[id];
-        }
-        set({ ratings: now });
-        get().notify(`ratingFailed:${e}`);
-      }
-    },
+    rate: (ids, stars) => rateTargets(ids.map((id) => [id, stars]), true),
 
     flag: (ids, value) => {
       const { itemById, flags } = get();
@@ -2041,12 +2329,14 @@ export const useStore = create<State>((set, get) => {
           else next[shotKey(item!.dir, p)] = value;
         }
       }
-      set({ flags: next });
+      edit(ids, { flags: next });
       save();
       syncFlagXmp(ids, value);
     },
 
     deletePhotos: (ids, ask) => {
+      if (get().pendingRatings) return get().notify("ratingBusy");
+      if (get().settings.localOnly) return get().notify("readOnly");
       const { info, itemById, doomed } = get();
       if (doomed?.busy) return;
       ids = ids.filter((id) => itemById.has(id));
@@ -2062,6 +2352,7 @@ export const useStore = create<State>((set, get) => {
     },
 
     confirmDelete: async () => {
+      if (get().settings.localOnly) return get().notify("readOnly");
       const asked = get().doomed;
       if (!asked || asked.busy) return;
       set({ doomed: { ...asked, busy: true } });
@@ -2080,6 +2371,7 @@ export const useStore = create<State>((set, get) => {
     },
 
     unlockPhotos: (ids) => {
+      if (get().settings.localOnly) return get().notify("readOnly");
       const { itemById, unlocking } = get();
       if (unlocking?.busy) return;
       ids = ids.filter((id) => itemById.get(id)?.locked);
@@ -2089,6 +2381,7 @@ export const useStore = create<State>((set, get) => {
     },
 
     confirmUnlock: async () => {
+      if (get().settings.localOnly) return get().notify("readOnly");
       const asked = get().unlocking;
       const folder = get().folder;
       if (!asked || asked.busy || !folder) return;
@@ -2150,6 +2443,7 @@ export const useStore = create<State>((set, get) => {
     },
 
     removeTag: (id) => {
+      clearHistory();
       const { tags, tagged, tagFilter, items } = get();
       const affected = items.filter((it) => tagsOf(tagged, it).includes(id)).map((it) => it.id);
       affected.forEach((itemId) => tagTouched.add(itemId));
@@ -2158,7 +2452,7 @@ export const useStore = create<State>((set, get) => {
         const kept = ids.filter((t) => t !== id);
         if (kept.length) next[key] = kept;
       }
-      set({ tags: tags.filter((tag) => tag.id !== id), tagged: next, tagFilter: tagFilter.filter((t) => t !== id) });
+      applyVisiblePatch({ tags: tags.filter((tag) => tag.id !== id), tagged: next, tagFilter: tagFilter.filter((t) => t !== id) });
       save();
       syncTagsXmp(affected);
     },
@@ -2185,7 +2479,7 @@ export const useStore = create<State>((set, get) => {
           else delete next[shotKey(item.dir, p)];
         }
       }
-      set({ tagged: next });
+      edit(targets.map((it) => it.id), { tagged: next });
       save();
       syncTagsXmp(targets.map((it) => it.id));
       return add;
@@ -2206,7 +2500,7 @@ export const useStore = create<State>((set, get) => {
           else delete next[shotKey(item!.dir, p)];
         }
       }
-      set({ looks: next });
+      edit(ids, { looks: next });
       save();
       const { settings } = get();
       if (look && look !== NO_LOOK && ids.length && get().library.some((l) => l.id === look)) {
@@ -2226,10 +2520,10 @@ export const useStore = create<State>((set, get) => {
           if (isRawPath(p)) rawPaths.push(p);
         }
       }
-      set({ exposures: next });
+      edit(ids, { exposures: next });
       save();
-      if (settings.xmpSync && rawPaths.length) {
-        void api.syncXmpExposure(rawPaths, clamped).catch(() => {});
+      if (!settings.localOnly && settings.xmpSync && rawPaths.length) {
+        queueXmp(() => api.syncXmpExposure(rawPaths, clamped));
       }
     },
     setCurve: (ids, curve) => {
@@ -2246,10 +2540,10 @@ export const useStore = create<State>((set, get) => {
           if (isRawPath(p)) rawPaths.push(p);
         }
       }
-      set({ curves: next });
+      edit(ids, { curves: next });
       save();
-      if (settings.xmpSync && rawPaths.length) {
-        void api.syncXmpCurve(rawPaths, value).catch(() => {});
+      if (!settings.localOnly && settings.xmpSync && rawPaths.length) {
+        queueXmp(() => api.syncXmpCurve(rawPaths, value));
       }
     },
     setLibrary: (library) => set({ library }),
@@ -2264,7 +2558,7 @@ export const useStore = create<State>((set, get) => {
           else delete next[shotKey(item!.dir, p)];
         }
       }
-      set({ crops: next });
+      edit(ids, { crops: next });
       save();
     },
 
@@ -2288,7 +2582,7 @@ export const useStore = create<State>((set, get) => {
           if (crop && moved) nextCrops[key] = crop[4] ? [moved.x, moved.y, moved.w, moved.h, crop[4]] : [moved.x, moved.y, moved.w, moved.h];
         }
       }
-      set({ turns: nextTurns, crops: nextCrops });
+      edit(ids, { turns: nextTurns, crops: nextCrops });
       save();
     },
 
@@ -2355,6 +2649,7 @@ export const useStore = create<State>((set, get) => {
     },
 
     setSheet: (sheet) => {
+      if (get().settings.localOnly && (sheet === "rename" || sheet === "transfer")) return get().notify("readOnly");
       if (!sheet && offerWaiting) sheet = "update";
       if (sheet === "update") offerWaiting = false;
       set({ sheet, ...(sheet === "settings" ? { settingsTab: "general" as SettingsTab } : {}) });

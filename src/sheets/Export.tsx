@@ -3,7 +3,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useEffect, useMemo, useState, type PointerEvent } from "react";
 import { api, isRawPath, type CropBox, type CopyReport, type ExportKind, type FrameOptions, type FrameStyle, type Item, type Output, type Progress, type Rename, type TagFolder } from "../lib/api";
-import { useT } from "../lib/i18n";
+import { resolveLang, useT } from "../lib/i18n";
+import { exportText } from "../lib/exportText";
 import { cropOf, curveOf, exposureOf, flagOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries } from "../lib/store";
 import { TagDot } from "../components/Tags";
 import { IconButton, NumberSlider, Row, Segmented, Sheet, Toggle } from "../ui/controls";
@@ -138,11 +139,18 @@ function FolderRow(props: { label: string; value: string; onChange: (dir: string
 
 export function ExportSheet({ onClose }: { onClose: () => void }) {
   const t = useT();
+  const text = exportText[resolveLang(useStore((s) => s.settings.lang))];
   const folder = useStore((s) => s.folder)!;
   const mobile = useStore((s) => !!s.info?.mobile);
+  const selectionOnly = useStore((s) => s.sheet === "exportSelection");
+  const hidden = useStore((s) => s.hiddenSelection.length);
   const { scopes, initial } = useScopes(true);
-  const [scope, setScope] = useState<Scope>(initial);
-  const [mode, setMode] = useState<"copy" | "frame">(mobile ? "frame" : "copy");
+  // The selection bar and inspector never widen an empty selection to the
+  // folder. The toolbar's general export sheet keeps its own scope controls.
+  const [requested, setScope] = useState<Scope>(initial);
+  const scope = selectionOnly ? "selection" : requested;
+  const [mode, setMode] = useState<"copy" | "frame" | "share">(mobile ? "frame" : "copy");
+  const sharing = mode === "share";
   const [dest, setDest] = useState(() => (mobile ? `${folder}/Export` : localStorage.getItem(LAST_DEST_KEY) || ""));
   const [options, setOptions] = useState<FrameOptions>({ style: "bar", dark: false, camera: true, lens: true, params: true, date: true, caption: "" });
   const [saved, setSaved] = useState(savedOutput);
@@ -156,8 +164,9 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
   const mark = saved.marks.find((m) => m.id === saved.markId) ?? saved.marks[0];
   const pictures = usePictures(saved.marks.filter((m) => m.kind === "picture").map((m) => m.picture));
   const marked = saved.marked && markReady(mark, pictures);
-  const output: Output = { size: saved.size, quality: saved.quality, strip: saved.strip, watermark: marked ? toWatermark(mark) : null };
-  const [kind, setKind] = useState<ExportKind>("all");
+  const output: Output = { size: saved.size, quality: saved.quality, strip: sharing || saved.strip, share_jpeg: sharing, watermark: marked ? toWatermark(mark) : null };
+  const [copyKind, setKind] = useState<ExportKind>("all");
+  const kind = mode === "copy" ? copyKind : "all";
   const [renaming, setRenaming] = useState(false);
   const [plainTemplate, setPlainTemplate] = useState(() => localStorage.getItem(LAST_RENAME_KEY) || DEFAULT_TEMPLATE);
   const [tagTemplate, setTagTemplate] = useState(() => localStorage.getItem(LAST_TAG_RENAME_KEY) || DEFAULT_TAG_TEMPLATE);
@@ -225,7 +234,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
   }
   // The copy job gets every file of a shot; a look is rendered from its RAW even when only JPEGs are wanted.
   // The movie of a Live Photo goes with its still.
-  const wanted = kept.map((it) => (it.live && !it.paths.includes(it.live) && kind !== "raw" ? [...it.paths, it.live] : it.paths));
+  const wanted = kept.map((it) => (!sharing && it.live && !it.paths.includes(it.live) && kind !== "raw" ? [...it.paths, it.live] : it.paths));
 
   // Show what the first and last file will be called; sorted by tag, those of the first folder.
   const first = folders[0];
@@ -313,13 +322,14 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
   };
 
   const run = async () => {
+    if (!ready || !dest || busy) return;
     setBusy(true);
     setReport(null);
     try {
       if (!mobile) localStorage.setItem(LAST_DEST_KEY, dest);
       if (rename) localStorage.setItem(byTag ? LAST_TAG_RENAME_KEY : LAST_RENAME_KEY, rename.template);
       const result =
-        mode === "copy"
+        mode !== "frame"
           ? await api.exportFiles(wanted, dest, kind, rename, looks, crops, folders, turns, output, exposures, curves)
           : await api.exportFramed(shots.map((shot) => shot[0]), dest, options, output.size, rename, looks, sources, crops, folders, turns, output, exposures, curves);
       setReport(result);
@@ -338,7 +348,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
       ["shown", t.scopeShown(scopes.shown.length)],
     ] as [Scope, string][]
   )
-    .filter(([id]) => scopes[id].length > 0 || id === "shown")
+    .filter(([id]) => selectionOnly ? id === "selection" : scopes[id].length > 0 || id === "shown" || id === scope)
     .map(([value, label]) => ({ value, label }));
   const set = (patch: Partial<FrameOptions>) => setOptions({ ...options, ...patch });
   const fields: [keyof FrameOptions, string][] = [
@@ -350,7 +360,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
 
   return (
     <Sheet
-      title={t.exportTitle}
+      title={selectionOnly ? t.exportSelected : t.exportTitle}
       onClose={onClose}
       wide={previewing}
       footer={
@@ -363,7 +373,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
           <>
             {!report && ready && (
               <span className="export-summary">
-                {t.exportSummary(kept.length, mode === "frame" ? t.modeFrame : kind === "raw" ? t.kindRaw : kind === "jpeg" ? t.kindJpeg : t.modeCopy)}
+                {t.exportSummary(kept.length, sharing ? text.share : mode === "frame" ? t.modeFrame : kind === "raw" ? t.kindRaw : styled || saved.size || marked || saved.strip ? t.adjustedExport : kind === "jpeg" ? t.kindJpeg : t.modeCopy)}
               </span>
             )}
             <span className="spacer" />
@@ -383,16 +393,19 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
         <div className={previewing ? "split" : ""}>
           <div className="form">
             <Segmented value={scope} options={scopeOptions} onChange={setScope} />
-            {!mobile && (
-              <Segmented
-                value={mode}
-                options={[
-                  { value: "copy", label: t.modeCopy },
-                  { value: "frame", label: t.modeFrame },
-                ]}
-                onChange={setMode}
-              />
-            )}
+            {scope === "selection" && !items.length && <p className="note bad" role="status">{text.emptySelection}</p>}
+            {scope === "selection" && items.length > 0 && hidden > 0 && <p className="note">{text.hidden(hidden)}</p>}
+            <Segmented
+              value={mode}
+              options={[
+                ...(!mobile ? [{ value: "copy" as const, label: t.modeCopy }] : []),
+                { value: "frame", label: t.modeFrame },
+                { value: "share", label: text.share },
+              ]}
+              onChange={setMode}
+            />
+            {sharing && <p className="note">{text.shareHint}</p>}
+            <p className="note">{text.skipHint}</p>
             <div className="group">
               {!mobile && <FolderRow label={t.destination} value={dest} onChange={setDest} />}
               {mode === "copy" && hasRaw && (
@@ -503,9 +516,11 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
                 <Row label={t.quality}>
                   <NumberSlider label={t.quality} min={50} max={100} step={1} value={saved.quality} onChange={(quality) => keep({ quality: Math.round(quality) })} />
                 </Row>
-                <Row label={t.stripMeta} hint={t.stripHint}>
-                  <Toggle checked={saved.strip} onChange={(strip) => keep({ strip })} />
-                </Row>
+                {!sharing && (
+                  <Row label={t.stripMeta} hint={mode === "frame" ? text.frameHint : text.stripHint}>
+                    <Toggle checked={saved.strip} onChange={(strip) => keep({ strip })} />
+                  </Row>
+                )}
                 <Row label={t.watermark}>
                   <Toggle
                     checked={saved.marked}
@@ -534,7 +549,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
             {untaggedLeft > 0 && <p className="note">{t.exportUntaggedLeft(untaggedLeft)}</p>}
             {byTag && shots.length > 0 && !folders.length && <p className="note bad">{t.exportNoTagged}</p>}
             {mode === "copy" && kind !== "raw" && (styled > 0 || saved.size > 0 || saved.marked) && <p className="note">{t.rendersNote}</p>}
-            {!items.length && <p className="note">{t.nothingToExport}</p>}
+            {!items.length && scope !== "selection" && <p className="note">{t.nothingToExport}</p>}
             {items.length > 0 && !shots.length && <p className="note bad">{t.nothingOfKind}</p>}
           </div>
           {previewing && (

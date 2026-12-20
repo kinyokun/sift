@@ -1,8 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { imageUrl, type Item } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { flagOf, turnOf, useStore } from "../lib/store";
-import { tipProps } from "../ui/controls";
+import { IconButton, tipProps } from "../ui/controls";
 import { Icon } from "../ui/Icon";
 
 /** Photos the viewer can put side by side. */
@@ -16,7 +16,86 @@ export function paneGrid(n: number, width: number, height: number): { cols: numb
   return { cols, rows: Math.ceil(n / cols) };
 }
 
+/** The first pane still writes its position in the folder, even when the picker, strip and
+ * page keys are scoped to a selection. A rescan that loses a candidate ends that scope. */
+export function useCompareScope() {
+  const folder = useStore((s) => s.viewer)!;
+  const [chosen, setChosen] = useState(folder.compare);
+  const map = useMemo(() => {
+    if (!chosen || chosen.length !== folder.compare?.length || chosen.some((id, i) => id !== folder.compare?.[i])) return null;
+    const positions = new Map(chosen.map((id, i) => [id, i]));
+    const indices: number[] = [];
+    folder.ids.forEach((id, i) => {
+      const at = positions.get(id);
+      if (at !== undefined) indices[at] = i;
+    });
+    return indices.length === chosen.length ? { positions, indices } : null;
+  }, [chosen, folder.ids, folder.compare]);
+  const at = map?.positions.get(folder.ids[folder.index]);
+  const scoped = at !== undefined;
+  if (chosen && !scoped) setChosen(undefined);
+  const viewer = scoped && chosen ? { ids: chosen, index: at } : folder;
+  const setIndex = useCallback((index: number) => {
+    useStore.getState().setViewerIndex(map ? map.indices[index] : index);
+  }, [map]);
+  const readIndex = useCallback(() => {
+    const now = useStore.getState().viewer;
+    if (!now) return -1;
+    return map ? map.positions.get(now.ids[now.index]) ?? -1 : now.index;
+  }, [map]);
+  return { viewer, scoped, setIndex, readIndex, release: () => setChosen(undefined) };
+}
+
+/** A round keeps just the winning candidate and a link back. No flags change until confirmation. */
+export type Round = { best: number; next: number; previous: Round | null };
+
+type ReviewProps = {
+  round: Round;
+  count: number;
+  vertical: boolean;
+  mobile: boolean;
+  ready: boolean;
+  choose: (right: boolean) => void;
+  undo: () => void;
+  confirm: () => void;
+  cancel: () => void;
+};
+
+export function ReviewBar({ round, count, vertical, mobile, ready, choose, undo, confirm, cancel }: ReviewProps) {
+  const t = useT();
+  const final = round.next === count;
+  const confirmButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (final && ready && !mobile) confirmButton.current?.focus({ preventScroll: true });
+  }, [final, ready, mobile]);
+  return (
+    <div className="dock-capsule glass review-bar" role="group" aria-label={t.compareReview(count)}>
+      <IconButton icon="x" label={t.cancel} keys={["Escape"]} onClick={cancel} />
+      {final ? (
+        <button ref={confirmButton} className="button primary review-confirm" disabled={!ready} {...tipProps(t.compareFinish, ["Enter"])} onClick={confirm}>
+          <Icon name="check" size={15} />{t.compareConfirm}{!mobile && <kbd>↵</kbd>}
+        </button>
+      ) : (
+        <>
+          <button className="button review-first" disabled={!ready} onClick={() => choose(false)}>
+            {!mobile && <kbd>{vertical ? "↑" : "←"}</kbd>}{t.compareKeepFirst(vertical)}
+          </button>
+          <span className="review-progress tabular" aria-live="polite">
+            {t.compareRound(round.next, count - 1)}
+            <progress value={round.next - 1} max={count - 1} aria-label={t.compareReview(count)} />
+          </span>
+          <button className="button review-second" disabled={!ready} onClick={() => choose(true)}>
+            {t.compareKeepSecond(vertical)}{!mobile && <kbd>{vertical ? "↓" : "→"}</kbd>}
+          </button>
+        </>
+      )}
+      <IconButton icon="undo" label={t.compareUndo} disabled={!round.previous} onClick={undo} keys={["Mod+Z"]} />
+    </div>
+  );
+}
+
 type BarProps = {
+  review?: boolean;
   /** 1-based number of the pane, as marked in the burst strip and the picker. */
   number: number;
   item: Item;
@@ -32,29 +111,40 @@ type BarProps = {
 };
 
 /** One pane's own controls in compare: which photo it shows, and stepping it alone. */
-export function SlotBar({ number, item, index, total, active, picking, top, align, onActivate, onStep, onPick }: BarProps) {
+export function SlotBar({ review, number, item, index, total, active, picking, top, align, onActivate, onStep, onPick }: BarProps) {
   const t = useT();
   const flag = useStore((s) => flagOf(s.flags, item));
   const stars = useStore((s) => s.ratings[item.id] || 0);
   return (
     <div className={`slot-bar glass ${active ? "active" : ""} ${align ? `align-${align}` : ""}`} style={{ top: top + 6 }} onPointerDown={onActivate}>
-      <b className="slot-number">{number}</b>
-      <button className="slot-name" data-picker-toggle {...tipProps(t.compareChoose)} aria-label={t.compareChoose} aria-expanded={picking} onClick={onPick}>
-        <span>{item.name}</span>
-        <small>
-          {index + 1}/{total}
-        </small>
-        <Icon name="wall" size={13} />
-      </button>
+      {review ? (
+        <>
+          <b className="review-role">{number === 1 ? t.compareBest : t.compareCandidate}</b>
+          <span className="slot-name"><span>{item.name}</span></span>
+        </>
+      ) : (
+        <>
+          <b className="slot-number">{number}</b>
+          <button className="slot-name" data-picker-toggle {...tipProps(t.compareChoose)} aria-label={t.compareChoose} aria-expanded={picking} onClick={onPick}>
+            <span>{item.name}</span>
+            <small>{index + 1}/{total}</small>
+            <Icon name="wall" size={13} />
+          </button>
+        </>
+      )}
       {flag === 1 && <i className="slot-flag pick" />}
       {flag === -1 && <i className="slot-flag reject" />}
       {stars > 0 && <i className="slot-stars">★{stars}</i>}
-      <button className="slot-step" aria-label={t.actions.prev} disabled={index === 0} onClick={() => onStep(-1)}>
-        <Icon name="back" size={15} />
-      </button>
-      <button className="slot-step" aria-label={t.actions.next} disabled={index >= total - 1} onClick={() => onStep(1)}>
-        <Icon name="forward" size={15} />
-      </button>
+      {!review && (
+        <>
+          <button className="slot-step" aria-label={t.actions.prev} disabled={index === 0} onClick={() => onStep(-1)}>
+            <Icon name="back" size={15} />
+          </button>
+          <button className="slot-step" aria-label={t.actions.next} disabled={index >= total - 1} onClick={() => onStep(1)}>
+            <Icon name="forward" size={15} />
+          </button>
+        </>
+      )}
     </div>
   );
 }

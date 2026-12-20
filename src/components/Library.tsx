@@ -1041,7 +1041,7 @@ export function Library() {
       else if (action === "prev") move(-1);
       else if (action === "stackNext") move(cols);
       else if (action === "stackPrev") move(-cols);
-      else if (action === "compare" && targets.length > 1 && targets.length <= MAX_PANES) st.openViewer(targets[0], targets);
+      else if (action === "compare" && targets.length > 1) st.openViewer(targets[0], targets);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -1259,7 +1259,7 @@ export function Library() {
   const chosen = useMemo(() => frames(s.selection).map((m) => m.id), [frames, s.selection]);
   // One folded stack is already several photos.
   // The bar floats above everything, so it would cover the viewer's dock.
-  const bar = !s.viewing && (mobile ? selecting : s.selection.length > 0);
+  const bar = !s.viewing && (mobile ? selecting : chosen.length > 0);
   const sharedRating = chosen.length && chosen.every((id) => (s.ratings[id] || 0) === (s.ratings[chosen[0]] || 0)) ? s.ratings[chosen[0]] || 0 : 0;
   const flagAll = (value: number) => chosen.length && act.flag(chosen, value);
   // Like a look from the toolbar, a tag goes on what is selected, or on the photo the keys act on.
@@ -1303,7 +1303,7 @@ export function Library() {
       : [];
     return [
       { label: t.openPhoto, icon: "photo", hint: "↩", onSelect: () => act.openViewer(first.id) },
-      ...(ids.length > 1 && ids.length <= MAX_PANES ? [{ label: t.compareSelected, icon: "compare", onSelect: () => act.openViewer(ids[0], ids) } as MenuItem] : []),
+      ...(ids.length > 1 ? [{ label: ids.length > MAX_PANES ? t.compareReview(ids.length) : t.compareSelected, icon: "compare", onSelect: () => act.openViewer(ids[0], ids) } as MenuItem] : []),
       "divider",
       { label: t.pick, icon: "check", checked: allPicked, onSelect: () => act.flag(ids, allPicked ? 0 : 1) },
       { label: t.reject, icon: "x", checked: allRejected, onSelect: () => act.flag(ids, allRejected ? 0 : -1) },
@@ -1330,7 +1330,7 @@ export function Library() {
       ...(s.info?.platform === "windows" ? [{ label: t.copyFiles(ids.length), icon: "folder", onSelect: () => void copyOriginals(ids) } as MenuItem] : []),
       { label: t.revealIn(s.info?.platform), icon: "folder", onSelect: () => void revealItemInDir(first.id).catch((why) => act.notify(String(why))) },
       { label: t.actions.editor, icon: "openIn", onSelect: () => void editIn(members) },
-      { label: ids.length > 1 ? t.exportSelected : t.export, icon: "export", onSelect: () => act.setSheet("export") },
+      { label: ids.length > 1 ? t.exportSelected : t.export, icon: "export", onSelect: () => act.setSheet("exportSelection") },
       "divider",
       ...(lockedCount ? [{ label: t.unlockN(lockedCount), icon: "unlock", onSelect: () => act.unlockPhotos(ids) } as MenuItem] : []),
       { label: t.delete, icon: "trash", danger: true, onSelect: () => act.deletePhotos(ids) },
@@ -2013,12 +2013,12 @@ export function Library() {
             </span>
             <i className="bar-sep" />
             <IconButton icon="rotate" label={t.actions.rotateRight} onClick={() => act.turn(chosen, 1)} />
-            {chosen.length > 1 && chosen.length <= MAX_PANES && (
-              <IconButton icon="compare" label={t.compareSelected} onClick={() => act.openViewer(chosen[0], chosen)} />
+            {chosen.length > 1 && (
+              <IconButton icon="compare" label={chosen.length > MAX_PANES ? t.compareReview(chosen.length) : t.compareSelected} onClick={() => act.openViewer(chosen[0], chosen)} />
             )}
             {!mobile && <IconButton icon="openIn" label={t.actions.editor} onClick={() => void editIn(frames(s.selection))} />}
             {s.info?.save_to_photos && <IconButton icon="save" label={t.saveToPhotos} onClick={() => act.saveToPhotos(frames(s.selection))} />}
-            <IconButton icon="export" label={t.exportSelected} onClick={() => act.setSheet("export")} />
+            <IconButton icon="export" label={t.exportSelected} disabled={!chosen.length} onClick={() => act.setSheet("exportSelection")} />
             <IconButton icon="trash" label={t.delete} className="danger" onClick={() => act.deletePhotos(chosen)} />
           </div>
         )}
@@ -2060,9 +2060,12 @@ export function Library() {
               items={inspectedMembers}
               onRate={(n) => void act.rate(inspectedMembers.map((m) => m.id), n)}
               onFlag={(v) => act.flag(inspectedMembers.map((m) => m.id), v)}
-              onCompare={inspectedMembers.length <= MAX_PANES ? () => act.openViewer(inspectedMembers[0].id, inspectedMembers.map((m) => m.id)) : undefined}
+              onCompare={() => act.openViewer(inspectedMembers[0].id, inspectedMembers.map((m) => m.id))}
               onRotate={() => act.turn(inspectedMembers.map((m) => m.id), 1)}
-              onExport={() => act.setSheet("export")}
+              onExport={() => {
+                if (!s.selection.length && s.cursor) act.select([s.cursor]);
+                act.setSheet("exportSelection");
+              }}
               onDelete={() => act.deletePhotos(inspectedMembers.map((m) => m.id))}
             />
           ) : (

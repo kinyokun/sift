@@ -1,6 +1,6 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { PRESETS, api } from "../lib/api";
+import { PRESETS, api, shotKey } from "../lib/api";
 import { chooseEditor, editorName } from "../lib/editor";
 import { addPresets, importLooks } from "../lib/looks";
 import { resolveLang, useT } from "../lib/i18n";
@@ -371,6 +371,12 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
   const [capturing, setCapturing] = useState<Action | null>(null);
   const [keyQuery, setKeyQuery] = useState("");
   const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [workspaceBytes, setWorkspaceBytes] = useState<number | null>(null);
+  const [confirm, setConfirm] = useState<"resume" | "ratings" | null>(null);
+  const failures = useStore((s) => s.failedRatings);
+  const busy = useStore((s) => !!s.pendingRatings);
+  const pending = useStore((s) => Object.keys(s.localRatings).length
+    ? s.items.filter((it) => it.paths.some((path) => shotKey(it.dir, path) in s.localRatings)).length : 0);
   const [cacheBytes, setCacheBytes] = useState<number | null>(null);
   const mobile = !!info?.mobile;
   const library = useStore((s) => s.library);
@@ -378,11 +384,14 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
     if (tab !== "about") return;
     let current = true;
     setCacheBytes(null);
+    if (info?.apple_photos) api.photoWorkspaceSize().then((n) => {
+      if (current) setWorkspaceBytes(n);
+    }).catch(() => {});
     api.cacheSize().then((bytes) => {
       if (current) setCacheBytes((value) => value ?? bytes);
     }).catch(() => { if (current) setCacheBytes((value) => value ?? -1); });
     return () => { current = false; };
-  }, [tab]);
+  }, [tab, info?.apple_photos]);
 
   // The next key press (with any modifiers) becomes the shortcut. If another
   // action already uses it, the two trade places so nothing is left unbound.
@@ -527,14 +536,45 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
                 />
               </Row>
             )}
-            {!mobile && (
-              <Row label={t.folderResults} hint={t.folderResultsHint}>
-                <Toggle checked={settings.folderResults} onChange={(folderResults) => setSettings({ folderResults })} />
+            <Row label={t.localOnly} hint={t.localOnlyHint}>
+              <Toggle checked={settings.localOnly} onChange={(on) => {
+                if (on) { setConfirm(null); setSettings({ localOnly: true }); }
+                else setConfirm("resume");
+              }} />
+            </Row>
+            {confirm === "resume" && settings.localOnly && (
+              <Row label={t.resumeSyncHint}>
+                <button onClick={() => setConfirm(null)}>{t.cancel}</button>
+                <button className="primary" disabled={busy} onClick={() => { setSettings({ localOnly: false }); setConfirm(null); }}>{t.resumeSync}</button>
               </Row>
             )}
-            <Row label={t.xmpSync} hint={t.xmpSyncHint}>
-              <Toggle checked={settings.xmpSync} onChange={(xmpSync) => setSettings({ xmpSync })} />
-            </Row>
+            {!settings.localOnly && (
+              <>
+                {!mobile && (
+                  <Row label={t.folderResults} hint={t.folderResultsHint}>
+                    <Toggle checked={settings.folderResults} onChange={(folderResults) => setSettings({ folderResults })} />
+                  </Row>
+                )}
+                <Row label={t.xmpSync} hint={t.xmpSyncHint}>
+                  <Toggle checked={settings.xmpSync} onChange={(xmpSync) => setSettings({ xmpSync })} />
+                </Row>
+                {pending > 0 && (
+                  <Row label={t.localStars(pending)} hint={t.writeStarsHint}>
+                    {confirm === "ratings" && <button onClick={() => setConfirm(null)}>{t.cancel}</button>}
+                    <button disabled={busy} onClick={() => {
+                      if (confirm !== "ratings") return setConfirm("ratings");
+                      setConfirm(null);
+                      void useStore.getState().publishRatings();
+                    }}>{confirm === "ratings" ? t.start : t.writeStars}</button>
+                  </Row>
+                )}
+                {Object.keys(failures).length > 0 && (
+                  <Row label={t.ratingsRetry(Object.keys(failures).length)} hint={Object.keys(failures).slice(0, 5).map((id) => id.split(/[\\/]/).pop()).join(" · ")}>
+                    <button disabled={busy} onClick={() => void useStore.getState().retryRatings()}>{t.retry}</button>
+                  </Row>
+                )}
+              </>
+            )}
           </div>
 
           <h4>{t.viewing}</h4>
@@ -713,13 +753,22 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
               <button
                 className="link"
                 onClick={async () => {
-                  await api.clearCache();
-                  setCacheBytes(0);
+                  try {
+                    await api.clearCache();
+                  } catch {
+                    useStore.getState().notify("cacheError");
+                  }
+                  setCacheBytes(await api.cacheSize().catch(() => -1));
                 }}
               >
                 {t.clearCache}
               </button>
             </Row>
+            {info?.apple_photos && workspaceBytes != null && (
+              <Row label={t.workspaceSize} hint={t.cacheSafe}>
+                <span className="dim">{(workspaceBytes / 1048576).toFixed(0)} MB</span>
+              </Row>
+            )}
           </div>
           <div className="group">
             <button className="row tappable privacy-row" onClick={() => setPrivacyOpen(true)}>

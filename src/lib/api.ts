@@ -257,8 +257,9 @@ export type Watermark = {
 /** A watermark picture the app keeps; `backdrop`: it has no transparency but a plain background that can go. */
 export type KeptMark = { id: string; backdrop: boolean };
 /** How exported pictures come out. `size` is the long edge (0: as they are); any size or a watermark
- * renders every photo again, at `quality`. With `strip`, nothing the camera recorded is kept. */
-export type Output = { size: number; quality: number; strip: boolean; watermark: Watermark | null };
+ * renders every photo again, at `quality`. `strip` applies to the JPEG only.
+ * `share_jpeg` always makes a clean JPEG and excludes originals, sidecars and movies. */
+export type Output = { size: number; quality: number; strip: boolean; watermark: Watermark | null; share_jpeg?: boolean };
 export type Rename = { template: string; start: number };
 /** A label for sorting photos into piles: a person, a client, a use. `color` is a place in the palette. */
 export type Tag = { id: string; name: string; color: number };
@@ -267,6 +268,7 @@ export type TagFolder = { tag: string; shots: number[] };
 
 /** Culling progress of one folder, saved continuously. */
 export type Session = {
+  localRatings?: Record<string, number>;
   /** File name ([shotKey]) -> 1 picked, -1 rejected. */
   flags: Record<string, number>;
   /** File name of the photo last looked at. */
@@ -303,6 +305,9 @@ export type Session = {
 /** What the results files beside the photos had that a session had not: keys to set, or to take out (`null`),
  * and tags to add or recolour. */
 export type SessionChanges = {
+  sessionFailed?: boolean;
+  /** The local session was saved but at least one shared result still needs a retry. */
+  resultsPending?: boolean;
   flags?: Record<string, number | null>;
   looks?: Record<string, string | null>;
   exposures?: Record<string, number | null>;
@@ -342,20 +347,22 @@ export function imageUrl(kind: ImageKind, path: string, version: number, edge = 
 
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
+  photoWorkspaceSize: () => invoke<number>("photo_workspace_size"),
   cacheSize: () => invoke<number>("cache_size"),
   releaseRenderMemory: () => invoke<boolean>("release_render_memory"),
   /** The shots in a folder; with `deep` also those in the folders inside it. */
   scanFolder: (path: string, pair: boolean, preferRaw: boolean, deep: boolean) => invoke<Item[]>("scan_folder", { path, pair, preferRaw, deep }),
   /** `stamp` changes when a photo or movie appears in the folder or goes away; `results`: another computer
    * wrote a results file beside the photos since this app last read or wrote it. */
-  folderChanges: (path: string, deep: boolean) => invoke<{ stamp: string; results: boolean }>("folder_changes", { path, deep }),
+  folderChanges: (path: string, deep: boolean, shared = true) => invoke<{ stamp: string; results: boolean }>("folder_changes", { path, deep, shared }),
   readMeta: (path: string) => invoke<Meta>("read_meta", { path }),
   /** Makes the thumbnails of `paths` ahead, in the background; stops the run asked for before. */
   warmThumbs: (paths: string[], edge: number) => invoke<void>("warm_thumbs", { paths, edge }),
   /** What was read before from those of `paths` that have not changed since, without opening them. */
   keptBriefs: (paths: string[]) => invoke<(Brief | null)[]>("kept_briefs", { paths }),
   /** `fresh` reads the files again rather than taking what was read from them before. */
-  readBriefs: (paths: string[], fresh = false, background = false) => invoke<Brief[]>("read_briefs", { paths, fresh, background }),
+  readBriefs: (paths: string[], fresh = false, background = false, batch?: { pass: number; last: boolean }) =>
+    invoke<(Brief | null)[]>("read_briefs", { paths, fresh, background, batch }),
   /** Bursts and pixel-shift series among the displayed files of a folder. */
   groupShots: (paths: string[]) => invoke<Stack[]>("group_shots", { paths }),
   /** Seconds each of `frames` is shown for when they play as a Live Photo. */
@@ -455,6 +462,7 @@ export const api = {
   saveSession: (folder: string, session: Partial<Session>, dirs: string[] | null = null) =>
     invoke<SessionChanges | null>("save_session", { folder, session, dirs }),
   lastSession: () => invoke<string | null>("last_session"),
+  setLastSession: (folder: string) => invoke<void>("set_last_session", { folder }),
   clearLastSession: () => invoke<void>("clear_last_session"),
   clearCache: () => invoke<void>("clear_cache"),
   listAlbums: () => invoke<Album[]>("list_albums"),
