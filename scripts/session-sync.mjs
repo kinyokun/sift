@@ -438,3 +438,87 @@ test("long navigation sessions checkpoint even without a pause in navigation", a
   assert.ok(saves.length>start);
   assert.equal(saves.at(-1).session.workspace.pass.stage,"unseen");
 });
+
+// #32: the first two pairs are bursts, then a bracket and a pixel-shift series.
+// Check the frames a batch action receives, not just the selected cell IDs.
+async function stackGrid(t, folded = true) {
+  const previous = state(), originalApi = { ...api };
+  t.after(() => {
+    Object.assign(api, originalApi);
+    useStore.setState(previous);
+  });
+  const { advance, saves } = setup(t);
+  const { framesOf, visibleEntries } = await import("../src/lib/store.ts");
+  const photos = Array.from({ length: 8 }, (_, i) => photo(i));
+  const id = (i) => photos[i].id;
+  api.scanFolder = async () => photos;
+  api.groupShots = async () => ["burst", "burst", "bracket", "pixelshift"].map((kind, i) =>
+    ({ kind, ids: [id(2 * i), id(2 * i + 1)] }));
+  useStore.setState({ toast: null, settings: { ...state().settings, stacks: folded, stackSeries: folded, keepSelectionOnFilter: false } });
+  await state().openFolder(folder);
+  const check = (sizes, selected) => {
+    const cells = visibleEntries(state());
+    assert.deepEqual(cells.map((cell) => cell.members.length), sizes);
+    assert.deepEqual(framesOf(cells, state().selection).map((it) => it.id).sort(), selected.map(id));
+  };
+  const reopen = async () => {
+    const before = saves.length;
+    await advance(300);
+    assert.ok(saves.length > before, "changing stack display must trigger an autosave");
+    const saved = structuredClone(saves.at(-1).session);
+    api.loadSession = async () => saved;
+    await state().openFolder(folder);
+  };
+  return { check, reopen, advance, select: (...indices) => state().select(indices.map(id)), toggle: (first) => state().toggleStack(id(first)) };
+}
+
+test("#32 burst and series switches are independent and keep whole selections through a reload", async (t) => {
+  const { check, select, reopen, advance } = await stackGrid(t);
+  select(0, 4, 6);
+  const whole = [0, 1, 4, 5, 6, 7];
+  check([2, 2, 2, 2], whole);
+  await advance(300);
+  state().setSettings({ stacks: false });
+  check([1, 1, 1, 1, 2, 2], whole);
+  await reopen();
+  check([1, 1, 1, 1, 2, 2], whole);
+  state().setSettings({ stackSeries: false });
+  check([1, 1, 1, 1, 1, 1, 1, 1], whole);
+  state().setSettings({ stacks: true });
+  check([2, 2, 1, 1, 1, 1], whole);
+});
+
+test("#32 manually expanding a selected burst keeps every frame and folding a partial selection stays safe", async (t) => {
+  const { check, select, toggle, advance, reopen } = await stackGrid(t);
+  select(0);
+  await advance(300);
+  toggle(0);
+  check([1, 1, 2, 2, 2], [0, 1]);
+  assert.equal(state().toast, null);
+  await reopen();
+  check([1, 1, 2, 2, 2], [0, 1]);
+  select(1);
+  toggle(0);
+  check([1, 1, 2, 2, 2], [1]);
+  assert.equal(state().toast?.text, "stackSelection");
+  select(0, 1);
+  toggle(0);
+  check([2, 2, 2, 2], [0, 1]);
+});
+
+test("#32 re-enabling grouping leaves only partially selected groups open, even with filter retention off", async (t) => {
+  const { check, select, advance, reopen } = await stackGrid(t, false);
+  const selected = [1, 2, 3, 5, 6, 7];
+  select(...selected);
+  await advance(300);
+  state().setSettings({ stacks: true });
+  check([1, 1, 2, 1, 1, 1, 1], selected);
+  assert.equal(state().toast?.text, "stackSelection");
+  const burstNotice = state().toast.id;
+  state().setSettings({ stackSeries: true });
+  assert.equal(state().toast?.text, "stackSelection");
+  assert.notEqual(state().toast.id, burstNotice);
+  check([1, 1, 2, 1, 1, 2], selected);
+  await reopen();
+  check([1, 1, 2, 1, 1, 2], selected);
+});

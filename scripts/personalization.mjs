@@ -26,10 +26,11 @@ try {
   await p.waitForLoadState("networkidle");
   await p.evaluate(async()=>{ window.s=(await import("/src/lib/store.ts")).useStore.getState; });
   assert.equal(await p.locator("html").getAttribute("lang"),"zh-CN");
-  await p.evaluate(()=>s().openSettings());
+  await p.evaluate(()=>s().openSettings("editors"));
   await p.getByText("添加编辑软件…",{exact:true}).first().click();
   await p.getByRole("button",{name:"设为默认",exact:true}).click();
   assert.deepEqual(await p.evaluate(()=>[s().settings.editor,s().settings.editors.length]),["/Applications/Second.app",2]);
+  await p.getByRole("tab",{name:"通用",exact:true}).click();
   await p.getByRole("tab",{name:"English",exact:true}).click();
   await p.waitForFunction(()=>document.documentElement.lang==="en");
   await p.getByRole("tab",{name:"Shortcuts",exact:true}).click();
@@ -44,6 +45,7 @@ try {
   await p.waitForTimeout(280);
   assert.equal(launched[0]?.program,"/Applications/Second.app");
   await p.locator(".cell").first().click({button:"right"});
+  await p.getByRole("menuitem",{name:"Open in editor",exact:true}).click();
   await p.locator(".context-menu").getByText("First",{exact:true}).click();
   await p.waitForTimeout(240);
   assert.equal(launched[1]?.program,"/Applications/First.app");

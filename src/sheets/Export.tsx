@@ -14,7 +14,7 @@ import { MarkPanel, photoArea, pickPicture, usePictures, type MarkPreset } from 
 
 const LAST_DEST_KEY = "sift.exportDest";
 const DEFAULT_TEMPLATE = "{date}_{seq}";
-const SIZES = [0, 4096, 3840, 3000, 2560, 2160, 2048, 1920, 1600, 1440, 1200, 1080];
+const SIZES = [4096, 3840, 3000, 2560, 2160, 2048, 1920, 1600, 1440, 1200, 1080];
 type DeliveryReport = CopyReport & { notes?: string[] };
 
 type Scope = "current" | "picked" | "selection" | "shown";
@@ -62,6 +62,7 @@ export function useScopes(viewed = false): { scopes: Record<Scope, Item[]>; init
     s.stacks,
     s.expanded,
     s.settings.stacks,
+    s.settings.stackSeries,
     s.settings.sortBy,
     s.settings.sortDesc,
     s.tagged,
@@ -485,6 +486,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
               </div>)}
               <small>{text.skipHint}</small>
             </div>}
+            <h4>{text.fileSettings}</h4>
             <div className="group">
               {!mobile && <FolderRow label={t.destination} value={dest} onChange={setDest} />}
               {copy && (
@@ -503,6 +505,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
               {tags.length > 0 && (
                 <Row label={t.exportByTag} hint={byTag ? t.exportByTagHint : undefined}>
                   <Toggle
+                    label={t.exportByTag}
                     checked={byTag}
                     onChange={(on) => {
                       keep({ byTag: on });
@@ -529,7 +532,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
                 </div>
               )}
               <Row label={t.renameFiles} hint={renaming ? example && `${t.renameExample}: ${first ? `${first.tag}/` : ""}${example}` : undefined}>
-                <Toggle checked={renaming} onChange={(value) => keep({ renaming: value })} />
+                <Toggle label={t.renameFiles} checked={renaming} onChange={(value) => keep({ renaming: value })} />
               </Row>
               {renaming && (
                 <div className="row rename">
@@ -552,6 +555,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
                 </div>
               )}
             </div>
+            {mode === "frame" && <h4>{text.modes.frame}</h4>}
             {mode === "frame" && (
               <div className="group">
                 <Row label={t.frameStyle}>
@@ -566,7 +570,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
                 </Row>
                 {options.style !== "glass" && (
                   <Row label={t.dark}>
-                    <Toggle checked={options.dark} onChange={(dark) => set({ dark })} />
+                    <Toggle label={t.dark} checked={options.dark} onChange={(dark) => set({ dark })} />
                   </Row>
                 )}
                 <div className="row chips">
@@ -581,20 +585,20 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
                 </div>
               </div>
             )}
+            {!copy && <h4>{text.imageSettings}</h4>}
             {!copy && (
               <div className="group">
                 {sharing && (
                   <Row label={text.center} hint={text.centerHint}>
-                    <Toggle checked={saved.portrait} onChange={(portrait) => keep({ portrait })} />
+                    <Toggle label={text.center} checked={saved.portrait} onChange={(portrait) => keep({ portrait })} />
                   </Row>
                 )}
                 <Row label={t.outputSize}>
-                  <select value={saved.size} onChange={(e) => keep({ size: Number(e.target.value) })}>
-                    {SIZES.map((n) => (
-                      <option key={n} value={n}>
-                        {n ? `${n} px` : t.sizeOriginal}
-                      </option>
-                    ))}
+                  <select aria-label={t.outputSize} value={saved.size} onChange={(e) => keep({ size: Number(e.target.value) })}>
+                    <option value={0}>{t.sizeOriginal}</option>
+                    <optgroup label={text.longEdge}>
+                      {SIZES.map((n) => <option key={n} value={n}>{n} px</option>)}
+                    </optgroup>
                   </select>
                 </Row>
                 <Row label={t.quality}>
@@ -602,11 +606,12 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
                 </Row>
                 {!sharing && (
                   <Row label={t.stripMeta} hint={mode === "frame" ? text.frameHint : text.stripHint}>
-                    <Toggle checked={saved.strip} onChange={(strip) => keep({ strip })} />
+                    <Toggle label={t.stripMeta} checked={saved.strip} onChange={(strip) => keep({ strip })} />
                   </Row>
                 )}
                 <Row label={t.watermark}>
                   <Toggle
+                    label={t.watermark}
                     checked={saved.marked}
                     onChange={(on) => {
                       keep({ marked: on });

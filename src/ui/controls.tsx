@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Icon } from "./Icon";
 import { useT } from "../lib/i18n";
 
@@ -199,282 +199,402 @@ export function IconButton(props: {
 /** The least room kept between a menu and the edge of the window, in pixels. */
 const EDGE = 8;
 
-/** Keeps an open menu inside the window: one that opens upwards is centred on its button whatever its
- * width, and any menu that would cross an edge of the window is moved back inside. A menu opening downwards
- * in a box that scrolls or clips (a sheet) opens upwards instead when it would be cut off below and there is
- * more room above. `again` changes when the menu's contents do. */
-export function useInsideWindow(menu: RefObject<HTMLElement | null>, open: boolean, again?: unknown) {
+/** Keep popovers attached to the trigger (or right-click point) as the
+ * contents, available space and on-screen keyboard change. The top layer
+ * escapes sheet clipping without losing the viewer's theme or DOM ancestry. */
+export function useInsideWindow(menu: RefObject<HTMLElement | null>, open: boolean, again?: unknown, point?: { x: number; y: number }) {
+  const place = useRef<(() => void) | null>(null);
+  const x = point?.x, y = point?.y;
   useLayoutEffect(() => {
     const el = menu.current;
     if (!open || !el) return;
-    el.style.translate = "";
-    el.classList.remove("above");
-    if (el.classList.contains("up")) el.style.marginLeft = `${-el.offsetWidth / 2}px`;
-    const r = el.getBoundingClientRect();
-    // The rectangle is still growing with the opening animation; its centre is not.
-    const left = (r.left + r.right - el.offsetWidth) / 2;
-    const out = Math.max(0, left + el.offsetWidth - (window.innerWidth - EDGE)) || Math.min(0, left - EDGE);
-    if (out) el.style.translate = `${-out}px 0`;
-    const anchor = el.parentElement;
-    if (el.classList.contains("up") || !anchor) return;
-    let box: Element | null = anchor.parentElement;
-    while (box && box !== document.body && getComputedStyle(box).overflowY === "visible") box = box.parentElement;
-    const a = anchor.getBoundingClientRect();
-    const bounds = box && box !== document.body ? box.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
-    const below = Math.min(bounds.bottom, window.innerHeight) - a.bottom;
-    const above = a.top - Math.max(bounds.top, 0);
-    if (el.offsetHeight + EDGE > below && above > below) el.classList.add("above");
-  }, [menu, open, again]);
+    const anchor = x === undefined ? el.parentElement : null;
+    const topLayer = typeof el.showPopover === "function";
+    if (topLayer) {
+      el.popover = "manual";
+      el.showPopover();
+    }
+    const viewport = window.visualViewport;
+    const layout = () => {
+      const a = anchor?.getBoundingClientRect();
+      let left = (viewport?.offsetLeft ?? 0) + EDGE;
+      let top = (viewport?.offsetTop ?? 0) + EDGE;
+      let right = left + (viewport?.width ?? window.innerWidth) - 2 * EDGE;
+      let bottom = top + (viewport?.height ?? window.innerHeight) - 2 * EDGE;
+      if (!topLayer) {
+        // Older WebViews still position menus relative to their anchor.
+        for (let box = anchor?.parentElement; box && box !== document.body; box = box.parentElement) {
+          const css = getComputedStyle(box);
+          if (css.overflowY === "visible" && css.overflowX === "visible") continue;
+          const r = box.getBoundingClientRect();
+          left = Math.max(left, r.left + EDGE);
+          top = Math.max(top, r.top + EDGE);
+          right = Math.min(right, r.right - EDGE);
+          bottom = Math.min(bottom, r.bottom - EDGE);
+        }
+      }
+      const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(n, max));
+      el.style.setProperty("--menu-width", `${Math.max(0, right - left)}px`);
+      const max = Math.min(560, bottom - top);
+      let px = x ?? left, py = y ?? top;
+      if (a) {
+        const up = el.classList.contains("up");
+        const gap = up ? 10 : 6;
+        const above = a.top - gap - top, below = bottom - a.bottom - gap;
+        const needed = Math.min(max, el.scrollHeight + 2);
+        const flip = up ? above >= needed || above >= below : below < needed && above > below;
+        const available = Math.min(max, Math.max(112, flip ? above : below));
+        el.style.maxHeight = `${Math.max(0, available)}px`;
+        px = up ? (a.left + a.right - el.offsetWidth) / 2 : el.classList.contains("left") ? a.left : a.right - el.offsetWidth;
+        py = flip ? a.top - el.offsetHeight - gap : a.bottom + gap;
+      } else {
+        el.style.maxHeight = `${Math.max(0, max)}px`;
+      }
+      const local = a && !topLayer;
+      el.style.left = `${clamp(px, left, right - el.offsetWidth) - (local ? a.left : 0)}px`;
+      el.style.top = `${clamp(py, top, bottom - el.offsetHeight) - (local ? a.top : 0)}px`;
+    };
+    place.current = layout;
+    const observer = new ResizeObserver(layout);
+    observer.observe(el);
+    if (anchor) observer.observe(anchor);
+    const onScroll = (event: Event) => {
+      if (!el.contains(event.target as Node)) layout();
+    };
+    window.addEventListener("resize", layout);
+    document.addEventListener("scroll", onScroll, true);
+    viewport?.addEventListener("resize", layout);
+    viewport?.addEventListener("scroll", layout);
+    return () => {
+      place.current = null;
+      observer.disconnect();
+      window.removeEventListener("resize", layout);
+      document.removeEventListener("scroll", onScroll, true);
+      viewport?.removeEventListener("resize", layout);
+      viewport?.removeEventListener("scroll", layout);
+      if (topLayer && el.isConnected) el.hidePopover();
+    };
+  }, [menu, open, x, y]);
+  useLayoutEffect(() => place.current?.(), [menu, open, again, x, y]);
 }
 
 export type MenuItem =
-  | { label: string; onSelect: () => void; checked?: boolean; icon?: string; badge?: ReactNode; danger?: boolean; hint?: string; disabled?: boolean; keepOpen?: boolean }
-  /** A level further down: choosing it shows `items` in place of the menu, with a way back. */
-  | { label: string; items: MenuItem[]; checked?: boolean; icon?: string; badge?: ReactNode; hint?: string }
+  | { label: string; onSelect: () => void; checked?: boolean | "mixed"; toggle?: boolean; icon?: string; badge?: ReactNode; danger?: boolean; hint?: string; disabled?: boolean; keepOpen?: boolean }
+  | { label: string; items: MenuItem[]; search?: MenuSearch; checked?: boolean; icon?: string; badge?: ReactNode; hint?: string; disabled?: boolean }
   | { section: string }
   | { custom: ReactNode }
   | "divider";
 
-/** A field at the top of a menu: while something is typed in it the menu shows what `find` gives. */
 export type MenuSearch = { placeholder: string; find: (query: string) => MenuItem[] };
 
-/** The entries of a menu. `close` runs before an entry's action unless it keeps the menu open; `down` opens a level. */
-function MenuEntries(props: { items: MenuItem[]; close: () => void; down?: (label: string) => void }) {
+type Branch = Extract<MenuItem, { items: MenuItem[] }>;
+type TrailStep = { label: string; index: number; query: string; scroll: number };
+type Start = "first" | "last" | "search";
+type Snapshot = { items: MenuItem[]; search?: MenuSearch; label?: string };
+
+const branch = (item?: MenuItem): item is Branch => !!item && typeof item === "object" && "items" in item;
+const results = (level: Snapshot, query: string) => level.search && query.trim() ? level.search.find(query.trim()) : level.items;
+
+/** Resolve each step against the current items, so counts, checkmarks and
+ * callbacks stay current. Two adjacent submenus can have the same name. */
+function levelOf(root: Snapshot, trail: TrailStep[]) {
+  let level = root, depth = 0;
+  for (const step of trail) {
+    const list = results(level, step.query);
+    const at = list[step.index];
+    const next = branch(at) && at.label === step.label ? at : list.find((item): item is Branch => branch(item) && item.label === step.label);
+    if (!next || next.disabled) break;
+    level = next;
+    depth++;
+  }
+  return { level, depth };
+}
+
+function MenuEntries(props: { items: MenuItem[]; close: () => void; down: (index: number, label: string) => void }) {
   return (
     <>
-      {props.items.map((item, i) =>
-        item === "divider" ? (
-          <hr key={i} />
-        ) : "section" in item ? (
-          <div key={i} className="menu-section">
-            {item.section}
-          </div>
-        ) : "custom" in item ? (
-          <div key={i} className="menu-custom">
-            {item.custom}
-          </div>
-        ) : "items" in item ? (
-          <button key={i} role="menuitem" aria-haspopup="menu" className="menu-level" onClick={() => props.down?.(item.label)}>
-            <span className="menu-check">{item.icon ? <Icon name={item.icon} size={15} /> : null}</span>
-            {item.badge}
-            <span className="menu-label">{item.label}</span>
-            {item.checked && <span className="menu-dot level-dot" aria-hidden="true" />}
-            {item.hint && <span className="menu-hint">{item.hint}</span>}
-            <Icon name="chevronRight" size={13} />
-          </button>
-        ) : (
+      {props.items.map((item, i) => {
+        if (item === "divider") return <hr key={i} />;
+        if ("section" in item) return <div key={i} className="menu-section">{item.section}</div>;
+        if ("custom" in item) return <div key={i} className="menu-custom">{item.custom}</div>;
+        const deeper = branch(item);
+        const toggle = !deeper && item.checked !== undefined && (item.toggle || item.keepOpen);
+        return (
           <button
             key={i}
-            role="menuitem"
+            type="button"
+            role={toggle ? "menuitemcheckbox" : "menuitem"}
+            aria-checked={toggle ? item.checked : undefined}
+            aria-current={!toggle && item.checked === true ? true : undefined}
+            data-menu-index={i}
+            aria-haspopup={deeper ? "menu" : undefined}
             disabled={item.disabled}
-            className={item.danger ? "danger" : undefined}
+            className={deeper ? "menu-level" : item.danger ? "danger" : undefined}
             onClick={() => {
+              if (deeper) return props.down(i, item.label);
               if (!item.keepOpen) props.close();
               item.onSelect();
             }}
           >
-            <span className="menu-check">{item.checked ? <Icon name="check" size={14} /> : item.icon ? <Icon name={item.icon} size={15} /> : null}</span>
+            <span className="menu-check">
+              {item.checked === "mixed" ? "–" : !deeper && item.checked ? <Icon name="check" size={14} /> : item.icon ? <Icon name={item.icon} size={15} /> : null}
+            </span>
             {item.badge}
             <span className="menu-label">{item.label}</span>
+            {deeper && item.checked && <span className="menu-dot level-dot" aria-hidden="true" />}
             {item.hint && <span className="menu-hint">{item.hint}</span>}
+            {deeper && <Icon name="chevronRight" size={13} />}
           </button>
-        ),
-      )}
+        );
+      })}
     </>
   );
 }
 
-/** The entries `trail` leads to, by the labels of the levels gone down; a level that is no longer there ends it. */
-function levelOf(items: MenuItem[], trail: string[]): { items: MenuItem[]; depth: number } {
-  let at = items;
-  let depth = 0;
-  for (const label of trail) {
-    const next = at.find((i): i is Extract<MenuItem, { items: MenuItem[] }> => typeof i === "object" && "items" in i && i.label === label);
-    if (!next) break;
-    at = next.items;
-    depth++;
-  }
-  return { items: at, depth };
+const controls = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>(
+  'button:enabled, input:enabled:not([type="hidden"]), textarea:enabled, select:enabled, [contenteditable="true"]',
+)].filter((item) => item.getClientRects().length > 0);
+
+/** Only scroll the menu. Scrolling a parent sheet can move the opener. */
+function focusInside(el: HTMLElement, target: HTMLElement) {
+  target.focus({ preventScroll: true });
+  if (target === el || target.closest(".menu-head")) return;
+  const panel = el.getBoundingClientRect();
+  const entry = target.getBoundingClientRect();
+  const top = panel.top + (el.querySelector<HTMLElement>(".menu-head")?.offsetHeight ?? 0) + 5;
+  if (entry.top < top) el.scrollTop -= top - entry.top;
+  else if (entry.bottom > panel.bottom - 5) el.scrollTop += entry.bottom - panel.bottom + 5;
 }
 
-/** Moves keyboard focus among menu items when ArrowUp / ArrowDown / Home / End are pressed. */
-function stepMenuFocus(container: HTMLElement | null, key: string): boolean {
-  if (!container) return false;
-  const buttons = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')];
-  if (!buttons.length) return false;
-  const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
-  let next = -1;
-  if (key === "ArrowDown") next = i < 0 ? 0 : (i + 1) % buttons.length;
-  else if (key === "ArrowUp") next = i <= 0 ? buttons.length - 1 : i - 1;
-  else if (key === "Home") next = 0;
-  else if (key === "End") next = buttons.length - 1;
-  else return false;
-  buttons[next].focus();
-  return true;
-}
-
-/** A button that opens a small popover menu. Entries with `items` lead a level down (→ opens, ← or the first
- * row goes back); with `search` a field at the top finds entries at any level. */
-export function Menu(props: { button: ReactNode; label: string; items: MenuItem[]; align?: "left" | "right"; up?: boolean; className?: string; keys?: string[]; search?: MenuSearch }) {
-  const [open, setOpenState] = useState(false);
-  const [trail, setTrail] = useState<string[]>([]);
-  const [query, setQuery] = useState("");
-  const ref = useRef<HTMLDivElement>(null);
+function MenuSurface(props: Snapshot & {
+  id?: string; trigger?: RefObject<HTMLButtonElement | null>; point?: { x: number; y: number };
+  align?: "left" | "right"; up?: boolean; start: Start; close: () => void;
+}) {
+  const t = useT();
   const menu = useRef<HTMLDivElement>(null);
-  const setOpen = (next: boolean) => {
-    setOpenState(next);
-    setTrail([]);
+  const [trail, setTrail] = useState<TrailStep[]>([]);
+  const [query, setQuery] = useState("");
+  const { level, depth } = levelOf(props, trail);
+  const field = useRef<HTMLInputElement>(null);
+  const pending = useRef<Start | TrailStep | null>(props.start);
+  const opener = useRef<HTMLElement | null>(null);
+  const release = useRef(true);
+  const dismiss = (restore = true) => {
+    release.current = restore;
+    props.close();
+  };
+  const back = () => {
+    const previous = trail[depth - 1];
+    if (!previous) return dismiss();
+    pending.current = previous;
+    setQuery(previous.query);
+    setTrail(trail.slice(0, depth - 1));
+  };
+  const enter = (index: number, label: string) => {
+    pending.current = window.matchMedia("(pointer: coarse)").matches ? "first" : "search";
+    setTrail([...trail.slice(0, depth), { label, index, query, scroll: menu.current?.scrollTop ?? 0 }]);
     setQuery("");
   };
-  const level = levelOf(props.items, trail);
-  const searching = !!props.search && !!query.trim() && !level.depth;
-  const shown = searching ? props.search!.find(query.trim()) : level.items;
-  const up = () => setTrail((t) => t.slice(0, level.depth - 1));
-  const down = (label: string) => setTrail((t) => [...t.slice(0, level.depth), label]);
-  useInsideWindow(menu, open, `${trail.join("/")}|${searching}`);
-  // A level that opens starts at its first entry for the keys, and the menu keeps its corner on screen.
-  const moved = useRef(false);
+
   useLayoutEffect(() => {
-    if (!moved.current) return;
-    moved.current = false;
-    menu.current?.querySelector<HTMLButtonElement>(level.depth ? '.menu-back + [role="menuitem"], .menu-back ~ [role="menuitem"]' : '[role="menuitem"]')?.focus();
-  }, [trail, level.depth]);
-  useEffect(() => {
-    if (!open) return;
-    const onEvent = (e: Event) => {
-      if (e instanceof KeyboardEvent) {
-        const field = (e.target as Element | null)?.closest?.(".menu-search");
-        if (e.key === "Escape") {
-          // Escape closes only the menu, not the screen underneath, nor full screen; a level or a search goes first.
-          e.stopPropagation();
-          e.preventDefault();
-          if (field && (e.target as HTMLInputElement).value) setQuery("");
-          else if (level.depth) {
-            moved.current = true;
-            up();
-          } else setOpen(false);
-          return;
-        }
-        const focused = document.activeElement as HTMLElement | null;
-        if (!field && e.key === "ArrowRight" && focused?.getAttribute("aria-haspopup") === "menu") {
-          e.stopPropagation();
-          e.preventDefault();
-          moved.current = true;
-          focused.click();
-          return;
-        }
-        if (!field && (e.key === "ArrowLeft" || e.key === "Backspace") && level.depth) {
-          e.stopPropagation();
-          e.preventDefault();
-          moved.current = true;
-          up();
-          return;
-        }
-        if (stepMenuFocus(menu.current, e.key)) {
-          e.stopPropagation();
-          e.preventDefault();
-        }
-      } else if (!ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    window.addEventListener("pointerdown", onEvent, true);
-    window.addEventListener("keydown", onEvent, true);
+    const el = menu.current!;
+    const active = document.activeElement;
+    opener.current = props.trigger?.current ?? (active instanceof HTMLElement ? active : null);
     return () => {
-      window.removeEventListener("pointerdown", onEvent, true);
-      window.removeEventListener("keydown", onEvent, true);
+      const target = opener.current;
+      if (release.current && target?.isConnected && (el.contains(document.activeElement) || document.activeElement === document.body)) {
+        target.focus({ preventScroll: true });
+      }
     };
-  }, [open, level.depth]);
+  }, [props.trigger]);
+  useInsideWindow(menu, true, `${depth}:${query}`, props.point);
+
+  useLayoutEffect(() => {
+    const el = menu.current!;
+    if (trail.length !== depth) {
+      pending.current = trail[depth];
+      setQuery(trail[depth].query);
+      setTrail(trail.slice(0, depth));
+      return;
+    }
+    const next = pending.current;
+    if (!next && el.contains(document.activeElement)) return;
+    pending.current = null;
+    const list = controls(el).filter((entry) => !entry.closest(".menu-head"));
+    const restore = typeof next === "object" && next;
+    if (next) el.scrollTop = restore ? restore.scroll : 0;
+    const parent = restore && (list.find((b) => b.dataset.menuIndex === String(restore.index) && b.querySelector(".menu-label")?.textContent === restore.label)
+      ?? list.find((b) => b.classList.contains("menu-level") && b.querySelector(".menu-label")?.textContent === restore.label));
+    const target = parent || (next === "search" && field.current) || (next === "last" ? list.at(-1) : list[0]);
+    focusInside(el, target || field.current || el.querySelector<HTMLElement>(".menu-back") || el);
+  });
+
+  useEffect(() => {
+    const el = menu.current!;
+    const outside = (event: Event) => {
+      const target = event.target instanceof Node ? event.target : null;
+      if (!el.contains(target) && !props.trigger?.current?.contains(target)) dismiss(event.type === "wheel");
+    };
+    const blur = () => dismiss(false);
+    window.addEventListener("pointerdown", outside, true);
+    window.addEventListener("wheel", outside, { capture: true, passive: true });
+    window.addEventListener("blur", blur);
+    return () => {
+      window.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("wheel", outside, true);
+      window.removeEventListener("blur", blur);
+    };
+  }, [props.close, props.trigger]);
+
+  const onKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    // Let native editing and custom controls process their own keys first.
+    // Nothing from this menu should trigger photo, viewer or app commands.
+    e.stopPropagation();
+    if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229) return;
+    const el = e.currentTarget;
+    const active = e.target as HTMLElement;
+    const searching = active === field.current;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (query) {
+        setQuery("");
+        el.scrollTop = 0;
+        field.current?.focus({ preventScroll: true });
+      } else back();
+      return;
+    }
+    if (e.key === "Tab") {
+      const list = controls(el);
+      const next = list.indexOf(active) + (e.shiftKey ? -1 : 1);
+      if (list[next]) {
+        e.preventDefault();
+        focusInside(el, list[next]);
+      } else {
+        dismiss();
+      }
+      return;
+    }
+    if (searching) {
+      if (depth && !query && e.key === "ArrowLeft") {
+        e.preventDefault();
+        return back();
+      }
+      if (!["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) return;
+      e.preventDefault();
+      const list = controls(el).filter((b) => !b.closest(".menu-head"));
+      if (e.key === "Enter") list.find((b) => b.matches("[data-menu-index]"))?.click();
+      else {
+        const target = e.key === "ArrowUp" ? list.at(-1) : list[0];
+        if (target) focusInside(el, target);
+      }
+      return;
+    }
+    if (active.closest("input,textarea,select,[contenteditable=true],[role=slider]")) return;
+    if ((e.key === "ArrowLeft" || e.key === "Backspace") && depth) {
+      e.preventDefault();
+      back();
+    } else if (e.key === "ArrowRight" && active.matches(".menu-level")) {
+      e.preventDefault();
+      active.click();
+    } else if (["Home", "End", "ArrowUp", "ArrowDown"].includes(e.key)) {
+      e.preventDefault();
+      const list = controls(el);
+      const i = list.indexOf(active);
+      const next = e.key === "Home" ? 0 : e.key === "End" ? list.length - 1 : e.key === "ArrowUp" ? i - 1 : i + 1;
+      const target = list[(next + list.length) % list.length];
+      if (target) focusInside(el, target);
+    }
+  };
   return (
-    <div className={`menu-anchor ${props.className ?? ""}`} ref={ref}>
-      <button className={`icon-button ${open ? "on" : ""}`} {...tipProps(props.label, props.keys)} aria-label={props.label} aria-expanded={open} onClick={() => setOpen(!open)}>
-        {props.button}
-      </button>
-      {open && (
-        <div ref={menu} className={`menu solid ${props.align === "left" ? "left" : "right"} ${props.up ? "up" : ""} ${props.search ? "searchable" : ""}`} role="menu">
-          {props.search && !level.depth && (
+    <div
+      ref={menu}
+      id={props.id}
+      className={`menu solid menu-panel ${props.point ? "context-menu" : props.align === "left" ? "left" : "right"} ${props.up ? "up" : ""} ${level.search ? "searchable" : ""}`}
+      role="menu"
+      aria-label={level.label ?? t.more}
+      data-own-escape=""
+      tabIndex={-1}
+      onKeyDown={onKey}
+      onKeyUp={(e) => e.stopPropagation()}
+      onBlur={(e) => {
+        // A number field commits or cancels by blurring itself. Keep the next
+        // key (especially Escape in a sheet) inside this level.
+        const el = e.currentTarget;
+        if (!e.relatedTarget) queueMicrotask(() => {
+          if (el.isConnected && release.current && document.activeElement === document.body) el.focus({ preventScroll: true });
+        });
+      }}
+      onWheel={(e) => e.stopPropagation()}
+      onMouseDown={(e) => { if (!(e.target as HTMLElement).closest("button,input,label,textarea,select,[contenteditable=true]")) e.preventDefault(); }}
+    >
+      {(depth > 0 || level.search) && (
+        <div className="menu-head">
+          {depth > 0 && (
+            <button type="button" role="menuitem" className="menu-back" onClick={back}>
+              <span className="menu-check"><Icon name="back" size={14} /></span>
+              <span className="menu-label">{level.label}</span>
+              <span className="menu-hint">{t.back}</span>
+            </button>
+          )}
+          {level.search && (
             <label className="menu-search">
               <Icon name="search" size={13} />
               <input
+                ref={field}
                 value={query}
-                placeholder={props.search.placeholder}
-                aria-label={props.search.placeholder}
+                placeholder={level.search.placeholder}
+                aria-label={level.search.placeholder}
                 spellCheck={false}
                 autoComplete="off"
-                data-own-escape=""
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key !== "Enter") return;
-                  e.preventDefault();
-                  menu.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.click();
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  if (menu.current) menu.current.scrollTop = 0;
                 }}
               />
             </label>
           )}
-          {level.depth > 0 && (
-            <>
-              <button role="menuitem" className="menu-back" onClick={() => ((moved.current = true), up())}>
-                <span className="menu-check">
-                  <Icon name="back" size={14} />
-                </span>
-                <span className="menu-label">{trail[level.depth - 1]}</span>
-              </button>
-              <hr />
-            </>
-          )}
-          <MenuEntries items={shown} close={() => setOpen(false)} down={(label) => ((moved.current = true), down(label))} />
         </div>
       )}
+      <MenuEntries key={depth} items={results(level, query)} close={dismiss} down={enter} />
     </div>
   );
 }
 
-/** A menu opened at pointer coordinates (right-click), clamped inside the window. */
-export function ContextMenu(props: { x: number; y: number; items: MenuItem[]; onClose: () => void }) {
-  const menu = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const el = menu.current;
-    if (!el) return;
-    const w = el.offsetWidth;
-    const h = el.offsetHeight;
-    const left = Math.min(window.innerWidth - w - EDGE, Math.max(EDGE, props.x));
-    const top = Math.min(window.innerHeight - h - EDGE, Math.max(EDGE, props.y));
-    el.style.left = `${left}px`;
-    el.style.top = `${top}px`;
-  }, [props.x, props.y, props.items.length]);
-
-  useEffect(() => {
-    const onEvent = (e: Event) => {
-      if (e instanceof KeyboardEvent) {
-        if (e.key === "Escape") {
-          e.stopPropagation();
-          e.preventDefault();
-          props.onClose();
-          return;
-        }
-        if (stepMenuFocus(menu.current, e.key)) {
-          e.stopPropagation();
-          e.preventDefault();
-        }
-      } else if (!menu.current?.contains(e.target as Node)) {
-        props.onClose();
-      }
-    };
-    window.addEventListener("pointerdown", onEvent, true);
-    window.addEventListener("keydown", onEvent, true);
-    window.addEventListener("wheel", props.onClose, { capture: true, passive: true });
-    window.addEventListener("blur", props.onClose);
-    return () => {
-      window.removeEventListener("pointerdown", onEvent, true);
-      window.removeEventListener("keydown", onEvent, true);
-      window.removeEventListener("wheel", props.onClose, true);
-      window.removeEventListener("blur", props.onClose);
-    };
-  }, [props.onClose]);
-
+/** A toolbar button and a menu share the anchor so a click on the button toggles the menu. */
+export function Menu(props: { button: ReactNode; label: string; items: MenuItem[]; align?: "left" | "right"; up?: boolean; className?: string; keys?: string[]; search?: MenuSearch }) {
+  const [start, setStart] = useState<Start | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const id = useId();
   return (
-    <div ref={menu} className="menu solid context-menu" role="menu" style={{ left: props.x, top: props.y }}>
-      <MenuEntries items={props.items.filter((i) => typeof i !== "object" || !("items" in i))} close={props.onClose} />
+    <div className={`menu-anchor ${props.className ?? ""}`}>
+      <button
+        ref={trigger}
+        type="button"
+        className={`icon-button ${start ? "on" : ""}`}
+        {...tipProps(props.label, props.keys)}
+        aria-label={props.label}
+        aria-controls={start ? id : undefined}
+        aria-expanded={!!start}
+        aria-haspopup="menu"
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            e.stopPropagation();
+            setStart(e.key === "ArrowUp" ? "last" : "first");
+          } else if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+        }}
+        onClick={(e) => setStart(start ? null : !e.detail || !window.matchMedia("(pointer: coarse)").matches ? "search" : "first")}
+      >
+        {props.button}
+      </button>
+      {start && <MenuSurface {...props} id={id} trigger={trigger} start={start} close={() => setStart(null)} />}
     </div>
   );
+}
+
+/** The same navigation, keyboard handling and positioning at a context-click point. */
+export function ContextMenu(props: { x: number; y: number; items: MenuItem[]; onClose: () => void; label?: string; search?: MenuSearch }) {
+  return <MenuSurface key={`${props.x}:${props.y}`} {...props} point={props} start="first" close={props.onClose} />;
 }
 
 /** Without `onClose` the sheet stays until whatever it shows has finished. `tabs` stay put above what scrolls. */
@@ -483,7 +603,7 @@ export function Sheet(props: { title: string; sectionTitle?: string; onClose?: (
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // A field that puts back what was typed on Escape gets it first.
-      if (e.key === "Escape" && !(e.target as Element | null)?.closest?.("[data-own-escape]")) {
+      if (e.key === "Escape" && !e.isComposing && !(e.target as Element | null)?.closest?.("[data-own-escape]")) {
         e.stopPropagation();
         if (!props.onClose) return;
         e.preventDefault();
@@ -536,8 +656,17 @@ export function Sheet(props: { title: string; sectionTitle?: string; onClose?: (
 }
 
 export function Row(props: { label: ReactNode; hint?: ReactNode; children?: ReactNode; onClick?: () => void }) {
+  if (props.onClick) return (
+    <button type="button" className="row tappable" onClick={props.onClick}>
+      <span className="row-label">
+        <span>{props.label}</span>
+        {props.hint && <small>{props.hint}</small>}
+      </span>
+      {props.children && <span className="row-value">{props.children}</span>}
+    </button>
+  );
   return (
-    <div className={`row ${props.onClick ? "tappable" : ""}`} onClick={props.onClick}>
+    <div className="row">
       <div className="row-label">
         <span>{props.label}</span>
         {props.hint && <small>{props.hint}</small>}

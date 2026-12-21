@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PRESETS, type LookInfo } from "../lib/api";
 import { useT } from "../lib/i18n";
-import { addGroup, addPresets, collectionLooks, collectionName, importLooks, inCollection, lookName, metaOf, patchLooks, removeGroup, removeLooks, renameGroup, type Collection } from "../lib/looks";
+import { SEARCH_GROUPS_AT, addGroup, addPresets, collectionLooks, collectionName, importLooks, inCollection, lookName, metaOf, patchLooks, removeGroup, removeLooks, renameGroup, type Collection } from "../lib/looks";
 import { useStore, type LookSort } from "../lib/store";
 import { Icon } from "../ui/Icon";
 import { Menu, Sheet, tipProps, type MenuItem } from "../ui/controls";
@@ -69,13 +69,29 @@ export function LooksSheet(props: { onClose: () => void }) {
     }
     setNaming(null);
   };
-  const groupItems = (ids: string[], current?: string): MenuItem[] => [
-    { label: t.lookNoGroup, checked: ids.length === 1 && !current, onSelect: () => patchLooks(ids, (m) => ({ ...m, group: undefined })) },
-    ...(groups.length ? ["divider" as const] : []),
-    ...groups.map((g) => ({ label: g, icon: "folder", checked: ids.length === 1 && current === g, onSelect: () => patchLooks(ids, (m) => ({ ...m, group: g })) })),
-    "divider",
-    { label: t.lookNewGroup, icon: "plus", onSelect: () => setNaming({ text: "", assign: ids }) },
-  ];
+  const groupMenu = (ids: string[]) => {
+    const current = metaOf(meta, ids[0]).group;
+    const shared = ids.every((id) => metaOf(meta, id).group === current);
+    const move = (group?: string) => patchLooks(ids, (m) => ({ ...m, group }));
+    const create = (text = ""): MenuItem => ({
+      label: t.lookNewGroup, icon: "plus", onSelect: () => setNaming({ text: text.slice(0, 40), assign: ids }),
+    });
+    const rows = groups.map((g) => ({ label: g, icon: "folder", checked: shared && current === g, onSelect: () => move(g) }));
+    const items: MenuItem[] = [
+      create(),
+      { label: t.lookNoGroup, checked: shared && !current, onSelect: () => move() },
+      ...(rows.length ? ["divider" as const, ...rows] : []),
+    ];
+    const search = groups.length < SEARCH_GROUPS_AT ? undefined : {
+      placeholder: t.findLookGroup,
+      find: (query: string): MenuItem[] => {
+        const q = query.trim().toLocaleLowerCase();
+        const matches = rows.filter((row) => row.label.toLocaleLowerCase().includes(q));
+        return matches.length ? matches : [{ label: t.menuGroups.empty, disabled: true, onSelect: () => {} }, create(query.trim())];
+      },
+    };
+    return { items, search };
+  };
   const presetItems: MenuItem[] = [
     ...PRESETS.map((key) => {
       const have = library.some((l) => l.preset === key);
@@ -87,6 +103,7 @@ export function LooksSheet(props: { onClose: () => void }) {
   const addItems: MenuItem[] = [
     { label: t.lookImport, icon: "plus", onSelect: importLooks },
     { label: t.presetsAdd, icon: "camera", items: presetItems },
+    ...(mobile ? [{ label: t.lookNewGroup, icon: "folder", onSelect: () => setNaming({ text: "" }) }] : []),
   ];
   const sortItems: MenuItem[] = SORTS.map((s) => ({ label: t.lookSorts[s], checked: sort === s, onSelect: () => useStore.getState().setSettings({ lookSort: s }) }));
 
@@ -153,7 +170,7 @@ export function LooksSheet(props: { onClose: () => void }) {
   );
   const tabs = mobile ? (
     <div className="chips looks-chips">
-      {[...SMART, ...(kinds.length > 1 ? kinds : []), ...(sources.length > 1 ? sources : []), ...groups.map((g) => `group:${g}` as Collection)].map((c) => (
+      {[...SMART, ...(kinds.length > 1 ? kinds : []), ...(sources.length > 1 ? sources : []), ...groups.map((g) => `group:${g}` as Collection), ...(groups.length ? ["ungrouped" as const] : [])].map((c) => (
         <button key={c} className={here === c ? "on" : ""} onClick={() => go(c)}>
           {collectionName(c, t)}
         </button>
@@ -219,7 +236,7 @@ export function LooksSheet(props: { onClose: () => void }) {
         >
           <Icon name="pin" size={14} />
         </button>
-        <Menu label={t.lookMoveTo} items={groupItems([l.id], m.group)} button={<Icon name="folder" size={15} />} className="look-row-menu" />
+        <Menu label={t.lookMoveTo} {...groupMenu([l.id])} button={<Icon name="folder" size={15} />} className="look-row-menu" />
         <button className="look-toggle remove" aria-label={t.remove} {...tipProps(t.remove)} onClick={() => void removeLooks([l.id])}>
           <Icon name="trash" size={14} />
         </button>
@@ -235,7 +252,16 @@ export function LooksSheet(props: { onClose: () => void }) {
       <div className="looks-toolbar">
         <label className="looks-search">
           <Icon name="search" size={13} />
-          <input value={query} placeholder={t.filterLooks} aria-label={t.filterLooks} spellCheck={false} data-own-escape="" onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Escape" && query && (e.preventDefault(), e.stopPropagation(), setQuery(""))} />
+          <input value={query} placeholder={t.filterLooks} aria-label={t.filterLooks} spellCheck={false}
+            data-own-escape={query ? "" : undefined}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape" || e.nativeEvent.isComposing || !query) return;
+              e.preventDefault();
+              e.stopPropagation();
+              setQuery("");
+            }}
+          />
         </label>
         <Menu label={t.lookSortBy} items={sortItems} button={<Icon name="sort" />} />
         <Menu label={t.lookAdd} items={addItems} button={<Icon name="plus" />} />
@@ -267,7 +293,7 @@ export function LooksSheet(props: { onClose: () => void }) {
                 <Icon name="pin" size={13} />
                 {pinAll ? t.lookPin : t.lookUnpin}
               </button>
-              <Menu label={t.lookMoveTo} items={groupItems(chosen)} button={<><Icon name="folder" size={14} /><span>{t.lookMoveTo}</span></>} className="wide" />
+              <Menu label={t.lookMoveTo} {...groupMenu(chosen)} button={<><Icon name="folder" size={14} /><span>{t.lookMoveTo}</span></>} className="wide" />
               <span className="spacer" />
               <button className={`button ${confirming ? "primary danger" : ""}`} onClick={() => (confirming ? (void removeLooks(chosen), setPicked(new Set())) : setConfirming(true))}>
                 <Icon name="trash" size={13} />

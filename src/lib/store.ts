@@ -67,7 +67,7 @@ export type SheetName = "export" | "exportSelection" | "exportWinner" | "pasteEd
 export type LookMeta = { group?: string; note?: string; pinned?: boolean; starred?: boolean; used?: number; source?: "photo" | "preset" };
 /** Order of the looks in the library, the picker and the look wall; pinned looks come first whatever it is. */
 export type LookSort = "name" | "added" | "used" | "kind";
-export type SettingsTab = "general" | "inspector" | "keys" | "looks" | "about";
+export type SettingsTab = "general" | "library" | "viewer" | "inspector" | "keys" | "looks" | "editors" | "storage" | "about";
 
 /** Cards shown in the right-hand Photo Inspector, reorderable and toggleable in Settings. */
 export type InspectorCardId = "histogram" | "exposure" | "tags" | "camera" | "recipe" | "file" | "crop";
@@ -185,8 +185,10 @@ export type Settings = {
   preferRaw: boolean;
   /** How the folders inside the opened one are shown (desktop; phones open albums one at a time). */
   folderView: FolderView;
-  /** Show a burst or a pixel-shift series as one cell in the grid. */
+  /** Show a burst as one cell in the grid. */
   stacks: boolean;
+  /** Fold brackets and pixel-shift series independently of bursts. */
+  stackSeries: boolean;
   /** Write the still of a Live Photo as HEIC instead of JPEG. */
   liveHeif: boolean;
   /** Develop the frames of a Live Photo from their RAW files (slower) instead of using the pictures they show. */
@@ -302,6 +304,7 @@ const defaults: Settings = {
   preferRaw: false,
   folderView: "tree",
   stacks: true,
+  stackSeries: true,
   liveHeif: false,
   liveRaw: false,
   autoDevelop: true,
@@ -363,6 +366,8 @@ function loadSettings(): Settings {
     const sidebarWidth = typeof rest.sidebarWidth === "number" ? Math.max(180, Math.min(360, Math.round(rest.sidebarWidth))) : defaults.sidebarWidth;
     const inspector = normalizeInspectorLayout(rest.inspector);
     const loaded: Settings = { ...defaults, wheel, ...rest, sidebarWidth, inspector, keys, keysVersion: KEYS_VERSION };
+    // Through 0.19.0 the same preference controlled all three kinds of sequence.
+    if (typeof saved.stackSeries !== "boolean") loaded.stackSeries = loaded.stacks;
     applyTheme(loaded.theme);
     return loaded;
   } catch {
@@ -711,8 +716,12 @@ type Shown = Pick<State, "items" | "filter" | "starFilter" | "hdr" | "hdrOnly" |
   lensFilter?: string | null;
   focalFilter?: FocalBand | null;
   typeFilter?: TypeFilter;
-  settings: Pick<Settings, "sortBy" | "sortDesc" | "stacks">;
+  settings: Pick<Settings, "sortBy" | "sortDesc" | "stacks" | "stackSeries">;
 };
+
+export function stackEnabled(kind: StackKind, settings: Pick<Settings, "stacks" | "stackSeries">): boolean {
+  return kind === "burst" ? settings.stacks : settings.stackSeries;
+}
 
 /** The frame a folded stack shows: a pick, else the best rated, else the first that is not rejected. */
 function coverOf(members: Item[], s: Pick<State, "flags" | "ratings">): Item {
@@ -786,13 +795,13 @@ export function visibleEntries(s: Shown): Entry[] {
   const shown = matching(s);
   const single = (it: Item): Entry => ({ id: it.id, item: it, members: [it], stack: null });
   let entries: Entry[];
-  if (!s.settings.stacks || !s.stacks.length) entries = shown.map(single);
+  if ((!s.settings.stacks && !s.settings.stackSeries) || !s.stacks.length) entries = shown.map(single);
   else {
     // A stack is as large as the number of its frames that pass the filters.
     const frames = new Map<number, Item[]>();
     for (const it of shown) {
       const at = s.stackOf[it.id];
-      if (!at) continue;
+      if (!at || !stackEnabled(s.stacks[at[0]].kind, s.settings)) continue;
       const list = frames.get(at[0]);
       if (list) list.push(it);
       else frames.set(at[0], [it]);
@@ -845,7 +854,7 @@ function rankOf(order: string[]): (it: Item) => number {
 
 /** Every photo of the folder in the order shown, whatever the filters hide and with stacks open. */
 function allInOrder(s: State): Item[] {
-  return visibleItems({ ...s, filter: "all", starFilter: [], hdrOnly: false, tagFilter: [], subfolder: null, query: "", cameraFilter: null, lensFilter: null, focalFilter: null, typeFilter: "all", settings: { ...s.settings, stacks: false } });
+  return visibleItems({ ...s, filter: "all", starFilter: [], hdrOnly: false, tagFilter: [], subfolder: null, query: "", cameraFilter: null, lensFilter: null, focalFilter: null, typeFilter: "all", settings: { ...s.settings, stacks: false, stackSeries: false } });
 }
 
 /** Every photo that passes the filters, in grid order; the frames of a stack stay together. Scans arrive sorted by name. */
@@ -865,6 +874,12 @@ export function framesOf(entries: Entry[], ids: string[]): Item[] {
     gridIndex.set(entries, by);
   }
   return ids.flatMap((id) => by.get(id)?.members ?? []);
+}
+
+/** Resolve the old cells before a display change can give their IDs a different meaning. */
+function selectedFrames(s: State): string[] {
+  return s.selection.length && (s.settings.stacks || s.settings.stackSeries) && s.stacks.length
+    ? framesOf(visibleEntries(s), s.selection).map((m) => m.id) : s.selection;
 }
 
 /** `now` with `patch` put in (`null` takes a key out), where a key is still as it was in `was`. */
@@ -1104,8 +1119,7 @@ export const useStore = create<State>((set, get) => {
       const item = s.itemById.get(id);
       return item ? shotKey(item.dir, id) : "";
     };
-    const selection = s.selection.length && s.settings.stacks && s.stacks.length
-      ? framesOf(visibleEntries(s), s.selection).map((m) => m.id) : s.selection;
+    const selection = selectedFrames(s);
     if (viewer?.pass && !queueKeys.has(viewer.ids)) queueKeys.set(viewer.ids, viewer.ids.map(key));
     const workspace: Session["workspace"] = {
       query: s.query, camera: s.cameraFilter, lens: s.lensFilter, focal: s.focalFilter, type: s.typeFilter,
@@ -1331,8 +1345,7 @@ export const useStore = create<State>((set, get) => {
   const group = async (path: string, items: Item[]) => {
     const found = await stacksOf(path, items);
     if (!found) return;
-    set(found);
-    settle();
+    restack(found);
   };
 
   /** Reads ratings, capture times and stacks of a folder that has just been listed, and resolves to what to set
@@ -1621,19 +1634,19 @@ export const useStore = create<State>((set, get) => {
       return;
     }
 
-    const wanted = new Set(exactFrames ?? [...s.hiddenSelection, ...s.selection]);
-    if (!exactFrames && s.settings.stacks && s.stacks.length && s.selection.length) {
-      for (const frame of framesOf(visibleEntries(s), s.selection)) wanted.add(frame.id);
-    }
+    const wanted = new Set(exactFrames ?? [...s.hiddenSelection, ...selectedFrames(s)]);
     const cells = visibleEntries({ ...s, ...patch });
     const visible = new Map<string, string>();
-    const expanded = new Set(s.expanded);
+    const requested = patch.expanded ?? s.expanded;
+    const expanded = new Set(requested);
+    let cursor = s.cursor;
     for (const cell of cells) {
       if (!cell.stack || cell.stack.open) {
         if (wanted.has(cell.id)) visible.set(cell.id, cell.id);
         continue;
       }
       const picked = cell.members.filter((m) => wanted.has(m.id));
+      if (exactFrames && cursor && !picked.length && cell.members.some((m) => m.id === cursor)) cursor = cell.id;
       if (!picked.length) continue;
       // A newly revealed, unselected frame must not become a delete/export target.
       const partial = picked.length < cell.members.length;
@@ -1647,10 +1660,21 @@ export const useStore = create<State>((set, get) => {
       ...patch,
       selection: ids,
       hiddenSelection,
-      expanded: expanded.size === s.expanded.length ? s.expanded : [...expanded],
-      cursor: (s.cursor && visible.get(s.cursor)) ?? (exactFrames ? s.cursor : ids.at(-1) ?? null),
+      expanded: expanded.size === requested.length ? requested : [...expanded],
+      cursor: (s.cursor && visible.get(s.cursor)) ?? (exactFrames ? cursor : ids.at(-1) ?? null),
     });
   };
+
+  /** Folding a partial selection would turn one frame into a whole-stack action.
+   * Keep just those stacks open, even when selection across filters is disabled. */
+  function restack(patch: Partial<State>, interactive = false) {
+    const s = get();
+    const requested = patch.expanded ?? s.expanded;
+    if (!s.selection.length && !s.cursor && !s.hiddenSelection.length) set(patch);
+    else filterGrid(patch, false, [...selectedFrames(s), ...s.hiddenSelection]);
+    if (interactive && get().expanded.length > requested.length) s.notify("stackSelection");
+    if (interactive) save();
+  }
 
   // Retain real frame IDs even when an edit makes a photo leave the active filter.
   function applyVisiblePatch(patch: Partial<State>) {
@@ -2102,9 +2126,18 @@ export const useStore = create<State>((set, get) => {
       const settings = { ...get().settings, ...patch };
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
       if ("theme" in patch) applyTheme(settings.theme);
-      set({ settings, ...(!settings.keepSelectionOnFilter && { hiddenSelection: [] }) });
+      if ("stacks" in patch || "stackSeries" in patch) {
+        const s = get();
+        // Re-enabling folding closes previously opened groups of that kind only.
+        const expanded = s.expanded.filter((key) => {
+          const at = s.stackOf[key];
+          if (!at) return true;
+          const kind = s.stacks[at[0]].kind;
+          return !stackEnabled(kind, settings) || stackEnabled(kind, s.settings);
+        });
+        restack({ settings, expanded }, true);
+      } else set({ settings, ...(!settings.keepSelectionOnFilter && { hiddenSelection: [] }) });
       if ("recents" in patch && !get().info?.mobile) retainSummaries(settings.recents);
-      if ("stacks" in patch) settle();
       if ("localOnly" in patch || "folderResults" in patch) save();
     },
 
@@ -2554,8 +2587,7 @@ export const useStore = create<State>((set, get) => {
     },
     toggleStack: (key) => {
       const { expanded } = get();
-      set({ expanded: expanded.includes(key) ? expanded.filter((k) => k !== key) : [...expanded, key] });
-      settle();
+      restack({ expanded: expanded.includes(key) ? expanded.filter((k) => k !== key) : [...expanded, key] }, true);
     },
 
     openViewer: (id, compare) => {

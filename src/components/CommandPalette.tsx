@@ -4,6 +4,7 @@ import { useT } from "../lib/i18n";
 import { lookName } from "../lib/looks";
 import { findPhotos, previewSearchHit } from "../lib/libraryTools";
 import { keyCaps } from "../lib/shortcuts";
+import { settingsTabs } from "../lib/settingsTabs";
 import { framesOf, lookOf, useStore, visibleEntries, type ThemeMode } from "../lib/store";
 import { Icon } from "../ui/Icon";
 import { TagDot } from "./Tags";
@@ -263,8 +264,17 @@ export function CommandPalette() {
             label: t.stackPhotos,
             icon: "stack",
             active: settings.stacks,
-            keywords: "stack burst bracket pixel shift 连拍 聚合",
+            keywords: "stack unstack fold collapse expand bursts 连拍 聚合 展开连拍 取消折叠 逐张显示",
             run: () => st.setSettings({ stacks: !settings.stacks }),
+          },
+          {
+            id: "toggle-series",
+            group: t.commandGroupView,
+            label: t.stackSeries,
+            icon: "shift",
+            active: settings.stackSeries,
+            keywords: "stack unstack fold collapse expand brackets pixel shift 包围曝光 像素偏移 聚合 展开",
+            run: () => st.setSettings({ stackSeries: !settings.stackSeries }),
           },
         );
       } else {
@@ -345,6 +355,18 @@ export function CommandPalette() {
         active: settings.theme === mode,
         keywords: `theme appearance color mode ${mode} 外观 主题 深色 浅色 自动`,
         run: () => st.setSettings({ theme: mode }),
+      });
+    }
+
+    // Keep the initial list short. Search can jump straight to the pane for a preference.
+    for (const tab of settingsTabs(t, mobile)) {
+      list.push({
+        id: `settings-${tab.value}`,
+        group: t.settings,
+        label: tab.label,
+        icon: tab.icon,
+        keywords: tab.keywords,
+        run: () => st.openSettings(tab.value),
       });
     }
 
@@ -557,7 +579,7 @@ export function CommandPalette() {
     if (!open) return [];
     const q = query.trim().toLowerCase();
     const matched = !q
-      ? commands.slice(0, 18)
+      ? commands.filter((command) => command.group !== t.settings).slice(0, 18)
       : commands.filter((c) => {
           const hay = `${c.label} ${c.sub ?? ""} ${c.keywords ?? ""} ${c.group}`.toLowerCase();
           return q.split(/\s+/).every((part) => hay.includes(part));

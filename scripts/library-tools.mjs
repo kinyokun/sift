@@ -47,6 +47,7 @@ try {
   const btn = (name) => page.getByRole("button", { name, exact: true });
   const menu = async (name) => {
     await page.locator(".toolbar").getByRole("button", { name: "更多", exact: true }).click();
+    await page.getByRole("menuitem", { name: "图库显示", exact: true }).click();
     await page.getByRole("menuitem", { name, exact: true }).click();
   };
   const tools = () => page.locator(".library-options");
@@ -126,6 +127,7 @@ try {
       assert.ok(check[1] <= check[0] + 1, JSON.stringify({ width, check }));
     }
     await page.locator(".toolbar").getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Library view", exact: true }).click();
     await page.getByRole("menuitem", { name: "Customize toolbar" }).click();
     await tools().getByRole("button", { name: "Restore default toolbar" }).click();
     await page.keyboard.press("Escape");
@@ -137,6 +139,7 @@ try {
     assert.match(await page.locator(".cell-caption").first().innerText(), /\d{2}\/\d{2}\/\d{4}/);
     await snap(page, "library-mobile");
     await page.locator(".toolbar").getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Library view", exact: true }).click();
     await page.getByRole("menuitem", { name: "Thumbnail details" }).click();
     assert.equal(await tools().getByRole("switch").count(), 8);
     await tools().getByRole("button", { name: "Done", exact: true }).click();

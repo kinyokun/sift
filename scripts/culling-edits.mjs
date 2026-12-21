@@ -85,7 +85,7 @@ try {
   assert.deepEqual(await p.evaluate(() => [s().turns["a.jpg"], Object.keys(s().tagged).length]), [1,4]);
   assert.deepEqual(writes, []);
   console.log("Local ratings, filter visibility, reversible edits, session restart and source hashes passed.");
-  await p.evaluate(() => s().openSettings("general"));
+  await p.evaluate(() => s().openSettings("storage"));
   await p.locator(".row", {hasText:"仅在本机选片"}).getByRole("switch").click();
   await p.getByRole("button",{name:"恢复写入"}).click();
   await p.getByRole("button",{name:"写回星级"}).click();

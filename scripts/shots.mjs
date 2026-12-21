@@ -119,6 +119,7 @@ await session("desktop", desktop, async (page, shot) => {
   await shot("export-frame");
   await page.keyboard.press("Escape");
   await page.locator('[aria-label="更多"]').click();
+  await page.getByRole("menuitem", { name: "打开与导入", exact: true }).click();
   await page.getByRole("menuitem", { name: "局域网传输" }).click();
   await page.locator(".qr svg").waitFor();
   await shot("transfer");
@@ -141,7 +142,7 @@ await session("hdr", desktop, async (page, shot) => {
   await shot("library");
   await page.locator('[aria-label="星级"]').click();
   await shot("menu");
-  await page.getByRole("menuitem", { name: /只看 HDR/ }).click();
+  await page.getByRole("menuitemcheckbox", { name: /只看 HDR/ }).click();
   await shot("only-hdr");
   await page.locator(".cell").first().dblclick();
   await page.locator(".tier.full.ready").waitFor({ timeout: 30000 });
@@ -150,6 +151,7 @@ await session("hdr", desktop, async (page, shot) => {
   await page.keyboard.press("Escape");
   await page.locator('[aria-label="更多"]').click();
   await page.getByRole("menuitem", { name: "设置" }).click();
+  await page.locator(".settings-nav").getByRole("tab", { name: "查看与操作", exact: true }).click();
   await page.getByText("以 HDR 显示 HDR 照片").scrollIntoViewIfNeeded();
   await shot("settings");
   await page.getByText("以 HDR 显示 HDR 照片").locator("xpath=ancestor::div[contains(concat(' ', @class, ' '), ' row ')][1]").locator('[role="switch"]').click();
@@ -309,6 +311,7 @@ await session("sdk", desktop, async (page, shot) => {
   await openLibrary(page);
   await page.locator('[aria-label="更多"]').click();
   await page.getByRole("menuitem", { name: "设置" }).click();
+  await page.locator(".settings-nav").getByRole("tab", { name: "滤镜", exact: true }).click();
   await page.getByText("已内置", { exact: true }).scrollIntoViewIfNeeded();
   await shot("settings");
   await page.keyboard.press("Escape");
@@ -336,7 +339,7 @@ await session("sdk", desktop, async (page, shot) => {
   await page.keyboard.press("Escape");
   await page.locator('[aria-label="更多"]').click();
   await page.getByRole("menuitem", { name: "设置" }).click();
-  await page.locator(".sheet-tabs").getByRole("tab", { name: "滤镜" }).click();
+  await page.locator(".settings-nav").getByRole("tab", { name: "滤镜" }).click();
   await shot("settings-looks");
 });
 
@@ -496,7 +499,7 @@ await session("select", desktop, async (page, shot) => {
   await page.locator(".grid-scroller").evaluate((el) => (el.scrollTop = 0));
   await page.waitForTimeout(300);
   console.log(`[select] by name: ${await names()}`);
-  await page.locator('.toolbar [aria-label="排序"]').click();
+  await page.locator('.toolbar [aria-label="排序与分组"]').click();
   await shot("sort-menu");
   await page.getByRole("menuitem", { name: "降序" }).click();
   const top = async () => {
@@ -506,17 +509,17 @@ await session("select", desktop, async (page, shot) => {
   };
   await top();
   console.log(`[select] name, descending: ${await names()}`);
-  await page.locator('.toolbar [aria-label="排序"]').click();
+  await page.locator('.toolbar [aria-label="排序与分组"]').click();
   await page.getByRole("menuitem", { name: "星级" }).click();
   await top();
   console.log(`[select] by rating, descending: ${await page.locator(".cell").evaluateAll((cells) => cells.slice(0, 5).map((el) => el.querySelector(".cell-stars")?.textContent ?? "-").join(" "))}`);
   await shot("sorted-by-rating");
-  await page.locator('.toolbar [aria-label="排序"]').click();
+  await page.locator('.toolbar [aria-label="排序与分组"]').click();
   await page.getByRole("menuitem", { name: "拍摄时间" }).click();
   await top();
   console.log(`[select] by time, descending: ${await names()}`);
   // Scrolling: how many thumbnails are asked for when the grid is flung to the end.
-  await page.locator('.toolbar [aria-label="排序"]').click();
+  await page.locator('.toolbar [aria-label="排序与分组"]').click();
   await page.getByRole("menuitem", { name: "文件名" }).click();
   let asked = 0;
   page.on("request", (r) => r.url().includes("/thumb") && asked++);
@@ -671,6 +674,7 @@ await session("mouse", { ...desktop, platform: "windows" }, async (page, shot) =
   const settings = async (...choices) => {
     await page.locator('[aria-label="更多"]').click();
     await page.getByRole("menuitem", { name: "设置" }).click();
+    await page.locator(".settings-nav").getByRole("tab", { name: "查看与操作", exact: true }).click();
     for (const name of choices) await page.locator(".sheet-body").getByRole("tab", { name, exact: true }).click();
     const chosen = await page.locator('.sheet-body [role="tab"][aria-selected="true"]').allTextContents();
     return chosen.slice(1).join(", ");
@@ -1344,6 +1348,7 @@ await session("light", { ...desktop, scheme: "light", lang: "en-US", platform: "
   await page.keyboard.press("5");
   await shot("library");
   await page.locator('[aria-label="More"]').click();
+  await page.getByRole("menuitem", { name: "File actions", exact: true }).click();
   await page.getByRole("menuitem", { name: "Find RAW" }).click();
   await shot("find-raw");
 });
@@ -1564,7 +1569,7 @@ await session("compare-phone", phone, async (page, shot) => {
 const openSettings = async (page, about = "关于", more = "更多", settings = "设置") => {
   await page.locator(`[aria-label="${more}"]`).click();
   await page.getByRole("menuitem", { name: settings }).click();
-  await page.locator(".sheet-tabs").getByRole("tab", { name: about }).click();
+  await page.locator(".settings-nav").getByRole("tab", { name: about }).click();
 };
 
 await session("update", { ...desktop, query: "&update=0.4.1" }, async (page, shot) => {
@@ -1659,7 +1664,7 @@ await session("changelog", { ...desktop }, async (page, shot) => {
   console.log(`[changelog] ${versions.length} releases, from ${versions[0]} to ${versions.at(-1)}`);
   await shot("changelog");
   await page.keyboard.press("Escape");
-  console.log(`[changelog] closed: back in Settings ${await page.locator(".sheet-tabs").count()} (want 1)`);
+  console.log(`[changelog] closed: back in Settings ${await page.locator(".settings-nav").count()} (want 1)`);
 });
 // Nothing newer, a failing check, a build that does not update itself, a phone.
 for (const [name, query, view] of [
@@ -1674,7 +1679,7 @@ for (const [name, query, view] of [
     const prompted = await page.locator(".sheet").count();
     await page.locator('[aria-label="更多"]').click();
     await page.getByRole("menuitem", { name: "设置" }).click();
-    await page.locator(".sheet-tabs").getByRole("tab", { name: "关于" }).click();
+    await page.locator(".settings-nav").getByRole("tab", { name: "关于" }).click();
     const section = page.locator(".sheet h4", { hasText: "软件更新" });
     const shown = await section.count();
     let result = "";
@@ -1794,7 +1799,7 @@ if (!only || only.includes("folders")) {
       await shot("flat-menu");
       await page.getByRole("menuitem", { name: "day 2 · 3" }).click();
       console.log(`[folders] flat, day 2 alone: ${await until(page, 3)} (want 3), "${await page.locator(".toolbar-title > span").textContent()}"`);
-      await page.locator('.toolbar [aria-label="排序"]').click();
+      await page.locator('.toolbar [aria-label="排序与分组"]').click();
       await page.getByRole("menuitem", { name: "文件夹树" }).click();
       console.log(`[folders] back to the tree: "${await crumbs(page)}" (want day 2), ${await photos(page)} photos (want 3)`);
       await page.locator('[aria-label="更多"]').click();
@@ -1986,7 +1991,7 @@ if (!only || only.includes("tags") || only.includes("tags-phone")) {
       await page.keyboard.press("Escape");
       await page.locator('[aria-label="更多"]').click();
       await page.getByRole("menuitem", { name: "设置" }).click();
-      await page.locator(".sheet-tabs").getByRole("tab", { name: "快捷键" }).click();
+      await page.locator(".settings-nav").getByRole("tab", { name: "快捷键" }).click();
       await page.locator(".group.keys .row", { hasText: "打上 / 去掉标签 1" }).scrollIntoViewIfNeeded();
       await shot("settings-keys");
     });
@@ -2166,6 +2171,7 @@ for (const [name, view, query] of [
     await page.locator(".cell").nth(1).click();
     await page.keyboard.press("X");
     await page.locator('[aria-label="更多"]').click();
+    await page.getByRole("menuitem", { name: "文件操作", exact: true }).click();
     console.log(`[${name}] more menu: ${JSON.stringify((await page.getByRole("menuitem").allTextContents()).filter((label) => label.includes("删除")))}`);
     await shot("menu");
     await page.getByRole("menuitem", { name: /删除排除的/ }).click();
@@ -2235,6 +2241,7 @@ await session("copy-windows", { ...desktop, platform: "windows", settings: { sta
   const grid = await copy("image", press);
   if (grid.path !== second || grid.paths) throw Error("grid copied the wrong photo");
   await cells.nth(1).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "文件操作", exact: true }).click();
   const { paths } = await copy("files", () => page.getByText("复制原文件（2 个）").click());
   if (paths.length !== 2 || !paths.includes(first) || !paths.includes(second)) throw Error("incomplete file list");
   await cells.nth(1).dblclick();
@@ -2341,6 +2348,7 @@ if (!only || only.includes("viewer-mode")) {
       await page.keyboard.press("Escape");
       await page.locator('[aria-label="更多"]').click();
       await page.getByRole("menuitem", { name: "设置" }).click();
+      await page.locator(".settings-nav").getByRole("tab", { name: "查看与操作", exact: true }).click();
       await page.getByText("放大小图片").scrollIntoViewIfNeeded();
       await shot("settings");
       await page.getByText("放大小图片").locator("xpath=ancestor::div[contains(concat(' ', @class, ' '), ' row ')][1]").locator('[role="switch"]').click();
@@ -2454,7 +2462,7 @@ if (!only || only.includes("folder-results")) {
       const unstarred = await page.locator(".cell").evaluateAll((cells) => cells.filter((c) => !c.querySelector(".cell-stars")).length);
       await page.getByRole("button", { name: "星级" }).click();
       await shot("stars-menu");
-      await page.getByRole("menuitemradio", { name: "未打星" }).or(page.getByRole("menuitem", { name: "未打星" })).first().click();
+      await page.getByRole("menuitemcheckbox", { name: "未打星" }).click();
       await page.waitForTimeout(300);
       console.log(`[folder-results] 未打星: ${await page.locator(".cell").count()} photos (want ${unstarred}), button "${(await page.getByRole("button", { name: "星级" }).textContent()).trim()}"`);
       await shot("unrated");
@@ -2486,18 +2494,20 @@ if (!only || only.includes("feedback")) {
     await session("feedback", { ...desktop, pick: root }, async (page, shot) => {
       const names = async () => (await page.locator(".cell-name").allTextContents()).join(" ");
       const toast = async () => ((await page.locator(".toast").count()) ? await page.locator(".toast").first().textContent() : "(none)");
-      const menu = async (button, item) => {
+      const menu = async (button, ...path) => {
         await page.locator(`[aria-label="${button}"]`).first().click();
-        await page.getByRole("menuitem", { name: item }).first().click();
+        for (const item of path) await page.getByRole("menuitem", { name: item }).or(page.getByRole("menuitemcheckbox", { name: item })).first().click();
         await page.waitForTimeout(200);
       };
       const tabs = async () => (await page.locator(".sheet .segmented").first().locator("button").evaluateAll((bs) => bs.map((b) => (b.getAttribute("aria-selected") === "true" ? `[${b.textContent}]` : b.textContent)))).join(" ");
       await openLibrary(page);
-      await menu("排序", "显示文件名");
+      await menu("更多", "图库显示", "显示文件名");
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
       console.log(`[feedback] file names: ${await names()}`);
       await shot("names");
 
-      await menu("排序", "自定义顺序");
+      await menu("排序与分组", "自定义顺序");
       console.log(`[feedback] custom order chosen: toast "${await toast()}"`);
       const from = await page.locator(".cell").nth(0).boundingBox();
       const onto = await page.locator(".cell").nth(3).boundingBox();
@@ -2552,7 +2562,7 @@ if (!only || only.includes("feedback")) {
 
       // Renaming in place in the order shown, then undoing it.
       console.log(`[feedback] files before: ${files()}`);
-      await menu("更多", "重命名照片…");
+      await menu("更多", "文件操作", "重命名照片…");
       await page.getByRole("tab", { name: /当前显示/ }).click();
       await page.locator(".sheet input.text").first().fill("trip_{seq}");
       await page.waitForTimeout(600);
@@ -2564,7 +2574,7 @@ if (!only || only.includes("feedback")) {
       console.log(`[feedback] renamed: toast "${await toast()}", files ${files()}`);
       console.log(`[feedback] grid: ${await names()} (want trip_1 … trip_6), picked ${await page.locator(".cell .cell-flag.pick, .cell.picked").count()}, counts ${JSON.stringify(await page.locator(".toolbar-filter i").allTextContents())}`);
       await shot("renamed");
-      await menu("更多", /撤销重命名/);
+      await menu("更多", "文件操作", /撤销重命名/);
       await page.waitForTimeout(500);
       console.log(`[feedback] undone: toast "${await toast()}", files ${files()}`);
       console.log(`[feedback] grid: ${await names()} (want e f b c d a), counts ${JSON.stringify(await page.locator(".toolbar-filter i").allTextContents())}`);

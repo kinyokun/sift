@@ -2,7 +2,7 @@
 
 [中文](PRIVACY.md)
 
-Updated December 21, 2026. This notice covers Sift 0.19.0.
+Updated December 21, 2026. This notice covers Sift 0.19.1.
 
 ## Culling on your device
 
@@ -12,13 +12,13 @@ When you open a folder, Sift scans it and its subfolders for photos and reads fi
 
 ## Where your edits go
 
-By default, the desktop app saves flags, tags, looks, crops, rotations, exposure, curves and custom order in a .sift.json file beside your photos. On a NAS, shared folder or synced drive, other people with access and sync services may also read these records. You can turn off “Keep results in the photo folder” in Settings → General.
+By default, the desktop app saves flags, tags, looks, crops, rotations, exposure, curves and custom order in a .sift.json file beside your photos. On a NAS, shared folder or synced drive, other people with access and sync services may also read these records. You can turn off “Keep results in the photo folder” in Settings → Storage & Sync.
 
 Setting a star rating can change the rating field inside a photo, including some unlocked RAW files. If Sift cannot store it there or the photo is locked, it uses a matching .xmp sidecar. Sift may also update ratings in existing Nikon .nksc, Capture One .cos and DxO .dop files.
 
-“Sync flags & tags with XMP” in Settings → General is on by default. When enabled, Sift reads and writes XMP flags and tags and writes RAW exposure and curve adjustments to XMP sidecars. Rating writes are independent of both settings. Turning these settings off leaves existing records in place.
+“Sync flags & tags with XMP” in Settings → Storage & Sync is on by default. When enabled, Sift reads and writes XMP flags and tags and writes RAW exposure and curve adjustments to XMP sidecars. Rating writes are independent of both settings. Turning these settings off leaves existing records in place.
 
-“Cull on this device only” in Settings → General keeps new marks, ratings and edits local and pauses folder and XMP sync. Operations already sent may still finish. Sift asks before resuming sync. Writing local ratings back takes a separate confirmation. Manual exports still create files in the destination.
+“Cull on this device only” in Settings → Storage & Sync keeps new marks, ratings and edits local and pauses folder and XMP sync. Operations already sent may still finish. Sift asks before resuming sync. Writing local ratings back takes a separate confirmation. Manual exports still create files in the destination.
 
 Sift stores viewing and second-pass status, combined filters, selections, review candidate paths and round progress on this device. They stay out of the shared .sift.json. Face positions and eye detection results may be cached locally. Sift matches nearby positions between photos without building an identity profile.
 
@@ -52,7 +52,7 @@ Share JPEG outputs a JPEG without camera metadata. File names and visible text, 
 
 Preferences, recent folders, per-folder progress, imported looks and watermarks are stored on your device. There is no single automatic expiry period for these records. Clear on the welcome screen removes the recent folders list and its covers, dates, counts and progress summaries. Folder sessions are kept. Filter and export presets, custom shortcuts, toolbar layout and external editor paths are stored locally.
 
-Sift prunes some old cache files based on space usage. Clearing the cache in Settings → About removes thumbnails, previews, indexes and eye locations. Sift keeps Apple Photos working copies during automatic and manual cache cleanup. Back up important data, especially older copies that may still be in a system cache directory. Clearing the cache leaves settings, culling progress and originals, sidecars and exports outside the cache in place. Back up anything you want to keep before removing app data.
+Sift prunes some old cache files based on space usage. Clearing the cache in Settings → Storage & Sync removes thumbnails, previews, indexes and eye locations. Sift keeps Apple Photos working copies during automatic and manual cache cleanup. Back up important data, especially older copies that may still be in a system cache directory. Clearing the cache leaves settings, culling progress and originals, sidecars and exports outside the cache in place. Back up anything you want to keep before removing app data.
 
 ## Contact and feedback
 

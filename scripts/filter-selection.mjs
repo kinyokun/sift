@@ -68,7 +68,7 @@ try {
   const settings = async () => {
     await page.locator('.toolbar [aria-label="更多"]').click();
     await page.getByRole("menuitem", { name: "设置", exact: true }).click();
-    await page.getByRole("tab", { name: "通用" }).click();
+    await page.getByRole("tab", { name: "图库", exact: true }).click();
     return page.locator(".row", { hasText: "切换筛选时保留选择" }).getByRole("switch");
   };
   await page.goto(dev + "/?bridge=" + bridge + "&pick=" + encodeURIComponent(folder) + "&platform=macos");
@@ -178,7 +178,7 @@ try {
   await cell("a").click();
   await remove();
   await check("");
-  console.log("General setting defaults on, persists off and disables retention.");
+  console.log("Library setting defaults on, persists off and disables retention.");
 } finally {
   await browser.close();
   rmSync(root, { recursive: true, force: true });

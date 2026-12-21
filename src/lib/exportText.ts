@@ -1,5 +1,6 @@
 export const exportText = {
   zh: {
+    fileSettings: "文件与命名", imageSettings: "图像输出",
     presets: { jpeg: "客户交付", share: "社交分享", copy: "原片备份", frame: "参数边框" },
     modes: { jpeg: "生成 JPG", share: "分享 JPG", copy: "复制原片", frame: "加参数边框" },
     share: "分享 JPG",
@@ -33,6 +34,7 @@ export const exportText = {
     failedMark: "水印图片无法读取，请重新选择", customSize: "自定义", longEdge: "长边像素",
   },
   en: {
+    fileSettings: "Files and naming", imageSettings: "Image output",
     presets: { jpeg: "Client delivery", share: "Social media", copy: "Originals", frame: "Info frame" },
     modes: { jpeg: "Make JPEG", share: "Share JPEG", copy: "Copy originals", frame: "Add info frame" },
     share: "Share JPEG",
