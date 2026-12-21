@@ -1,0 +1,110 @@
+name: Verify and sign the smaller 0.19.2 Mac update
+on:
+  push:
+    branches: [release/compact-0192]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  validate:
+    if: github.repository == 'kinyokun/sift' && github.actor == 'kinyokun'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 6263e4667815dd9de9f815d427554a7aea2e633f
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-macos
+          path: official
+          run-id: 50764822407
+          github-token: ${{ github.token }}
+      - name: Check the official update packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cp "$(find official -type f -name Sift.app.tar.gz -print -quit)" new.tar.gz
+          gh release download v0.19.1 -R kinyokun/sift -p Sift_0.19.1_universal.app.tar.gz -O old.tar.gz
+          echo '8a6d7c039c69376c489081e476e8001a36676eea75bda66a4ea60379d7b17d34  old.tar.gz' | sha256sum -c -
+          echo '63606409d0dffea5a36500b1b4111559ead4d728b4ecf3b6cf5f285be451ea9f  new.tar.gz' | sha256sum -c -
+      - name: Generate, apply and compare the complete app
+        run: |
+          set -euo pipefail
+          umask 022
+          cargo build --release --locked -p sift-delta
+          mkdir old new
+          tar -xzf old.tar.gz -C old
+          tar -xzf new.tar.gz -C new
+          delta=Sift_0.19.2_from_0.19.1_macos.delta
+          target/release/sift-delta make old/Sift.app new/Sift.app 0.19.1 0.19.2 "$delta"
+          target/release/sift-delta build "$delta" old/Sift.app rebuilt
+          diff -r --no-dereference new/Sift.app rebuilt
+          echo 'fda8d5e017e86dca62a813f99f53f61e1b001c4385c51b0dff7c75514e68dd0d  Sift_0.19.2_from_0.19.1_macos.delta' | sha256sum -c -
+      - uses: actions/upload-artifact@v7
+        with:
+          name: checked-patch
+          path: Sift_0.19.2_from_0.19.1_macos.delta
+          retention-days: 1
+
+  sign:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 23eac2a6ed4d007628c8c75fbc7ae05c33f77f8b
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@v8
+        with:
+          name: checked-patch
+          path: out
+      - name: Read the verified draft catalogue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -H 'Accept: application/octet-stream' repos/kinyokun/sift/releases/assets/915071246 > out/updates.json
+          echo '0b88ddd73fc1dbc6ae42e6fa75427681d628f12beb4690202ef97a099d7acd91  out/updates.json' | sha256sum -c -
+      - name: Sign only the checked Mac patch and its updated catalogue
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          file=out/Sift_0.19.2_from_0.19.1_macos.delta
+          echo 'fda8d5e017e86dca62a813f99f53f61e1b001c4385c51b0dff7c75514e68dd0d  out/Sift_0.19.2_from_0.19.1_macos.delta' | sha256sum -c -
+          pnpm --silent tauri signer sign --app-version 0.19.2 "$file" >/dev/null
+          node <<'JS'
+          const fs = require("node:fs"), assert = require("node:assert/strict");
+          const data = JSON.parse(fs.readFileSync("out/updates.json"));
+          const rows = data.deltas.macos.filter(d => d.from === "0.19.1" && d.to === "0.19.2");
+          assert.equal(rows.length, 1);
+          const file = "Sift_0.19.2_from_0.19.1_macos.delta";
+          assert.equal(rows[0].url, "https://github.com/kinyokun/sift/releases/download/v0.19.2/" + file);
+          rows[0].size = fs.statSync("out/" + file).size;
+          rows[0].signature = fs.readFileSync("out/" + file + ".sig", "utf8").trim();
+          fs.writeFileSync("out/updates.json", JSON.stringify(data, null, 2) + "\n");
+          JS
+          pnpm --silent tauri signer sign --app-version 0.19.2 out/updates.json >/dev/null
+      - uses: actions/upload-artifact@v7
+        with:
+          name: compact-macos-0192
+          path: |
+            out/Sift_0.19.2_from_0.19.1_macos.delta
+            out/updates.json
+            out/updates.json.sig
+          if-no-files-found: error
+          retention-days: 2
