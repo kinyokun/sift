@@ -7,6 +7,8 @@ use std::io::{self, Write};
 use std::path::Path;
 
 const LEVEL: i32 = 19;
+// The extra pass is cheap for large binaries, but not worth doing for tiny patches.
+const RETRY_BYTES: usize = 256 * 1024;
 
 enum Node {
     Dir(u32),
@@ -57,11 +59,11 @@ fn window_log(span: usize) -> u32 {
     (usize::BITS - span.max(1).leading_zeros()).clamp(20, super::WINDOW_LOG_MAX)
 }
 
-fn compress(data: &[u8], base: Option<&[u8]>) -> io::Result<Vec<u8>> {
+fn compress(data: &[u8], base: Option<&[u8]>, level: i32) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut encoder = match base {
-        Some(base) => zstd::stream::write::Encoder::with_ref_prefix(&mut out, LEVEL, base)?,
-        None => zstd::stream::write::Encoder::new(&mut out, LEVEL)?,
+        Some(base) => zstd::stream::write::Encoder::with_ref_prefix(&mut out, level, base)?,
+        None => zstd::stream::write::Encoder::new(&mut out, level)?,
     };
     encoder.include_checksum(true)?;
     encoder.set_pledged_src_size(Some(data.len() as u64))?;
@@ -72,6 +74,36 @@ fn compress(data: &[u8], base: Option<&[u8]>) -> io::Result<Vec<u8>> {
     encoder.write_all(data)?;
     encoder.finish()?;
     Ok(out)
+}
+
+/// Different zstd strategies find different matches in the installed file.
+/// Level 19 produced an 89 MB patch for one Mac executable where level 1
+/// needed only 2.7 MB. Both use the same prefix and decoder.
+fn patch_bytes(data: &[u8], base: &[u8]) -> io::Result<Vec<u8>> {
+    let patch = compress(data, Some(base), LEVEL)?;
+    if patch.len() >= RETRY_BYTES {
+        let fast = compress(data, Some(base), 1)?;
+        if fast.len() < patch.len() {
+            return Ok(fast);
+        }
+    }
+    Ok(patch)
+}
+
+#[test]
+fn large_patches_keep_the_smaller_prefix_encoding() {
+    use std::io::Read;
+    let old = crate::tests::noise(2 * RETRY_BYTES, 29);
+    let mut new = old.clone();
+    new.extend(crate::tests::noise(RETRY_BYTES + 4096, 71));
+    let standard = compress(&new, Some(&old), LEVEL).unwrap();
+    assert!(standard.len() >= RETRY_BYTES);
+    let fast = compress(&new, Some(&old), 1).unwrap();
+    let patch = patch_bytes(&new, &old).unwrap();
+    assert_eq!(patch.len(), standard.len().min(fast.len()));
+    let mut rebuilt = Vec::new();
+    zstd::stream::read::Decoder::with_ref_prefix(&patch[..], &old).unwrap().read_to_end(&mut rebuilt).unwrap();
+    assert_eq!(rebuilt, new);
 }
 
 /// The delta that turns the release laid out under `old` (version `from`)
@@ -94,9 +126,9 @@ pub fn make(old: &Path, new: &Path, from: &str, version: &str) -> io::Result<Vec
                 let source = match base {
                     Some(base) if base == bytes => Source::Same,
                     Some(base) => {
-                        let patch = compress(&bytes, Some(&base))?;
+                        let patch = patch_bytes(&bytes, &base)?;
                         // A patch can lose to the file on its own when little is shared.
-                        let whole = if patch.len() > bytes.len() / 4 { Some(compress(&bytes, None)?) } else { None };
+                        let whole = if patch.len() > bytes.len() / 4 { Some(compress(&bytes, None, LEVEL)?) } else { None };
                         match whole {
                             Some(whole) if whole.len() < patch.len() => {
                                 data.push(whole);
@@ -109,7 +141,7 @@ pub fn make(old: &Path, new: &Path, from: &str, version: &str) -> io::Result<Vec
                         }
                     }
                     None => {
-                        data.push(compress(&bytes, None)?);
+                        data.push(compress(&bytes, None, LEVEL)?);
                         Source::Whole { data: data.len() - 1 }
                     }
                 };
