@@ -90,6 +90,8 @@ brew install --cask kinyokun/tap/sift-cn
 
 在「更多 → 图库显示」自定义工具栏、文件名和缩略图拍摄参数。「设置 → 编辑软件」可添加多个外部编辑器，指定 `⌘E` 打开的默认程序。快捷键有 Sift、Lightroom 风格及 Photo Mechanic 风格三套方案，也可以自定义。
 
+**开发版**支持按后缀选择编辑器。在软件名下输入 `.NEF, NRW` 等后缀并按回车。多选后按 `⌘E`（Windows 用 `Ctrl+E`），Sift 会按软件分批打开文件，未匹配的文件用默认软件打开。配对照片先按「有 RAW 时打开 RAW」选取文件，再匹配后缀。右键手动指定软件只对本次生效。
+
 <p align="center"><img src="docs/readme/v016/selection-zh.webp" alt="清除五星筛选后，图库仍选中了翠鸟、狐狸和松鼠三张照片" width="88%"></p>
 
 ## 看清焦点

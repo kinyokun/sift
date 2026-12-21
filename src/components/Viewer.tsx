@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { NO_LOOK, api, fileName, isHeifPath, isNefPath, isRawPath, type Item, type Meta } from "../lib/api";
 import { copyOriginals, copyPicture } from "../lib/clipboard";
 import { PassStatus } from "./PassPanel";
-import { editIn, editorChoices, editorName } from "../lib/editor";
+import { editIn, editorMenu } from "../lib/editor";
 import { cycleLooks, importLooks, lookName as nameOfLook, lookPicker, saveCameraLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { tiltOf } from "../lib/level";
@@ -1351,15 +1351,15 @@ export function Viewer() {
     { label: t.actions.copyEdits, icon: "copy", hint: hintOf(keys.copyEdits), onSelect: () => useStore.getState().copyEdits(current.id) },
     { label: t.actions.pasteEdits, icon: "sliders", hint: hintOf(keys.pasteEdits), disabled: !!crop || !!live, onSelect: () => useStore.getState().pasteEdits([current.id]) },
   ];
-  // Export is always on the same top bar. Keep the default editor a single
-  // click away and leave the app list, setup and management in one place.
+  // Name the actual destination of the shortcut, keeping a manual override available.
+  const editors = editorMenu([current], settings, t, true);
   const desktopItems: MenuItem[] = mobile ? [] : [
     { label: t.copyImage, icon: "copy", hint: hintOf(keys.copy), onSelect: copyImage },
     ...(info?.platform === "windows" ? [{ label: t.copyFiles(1), icon: "folder", onSelect: () => void copyOriginals([current.id]) }] : []),
     "divider",
     { label: t.menuGroups.edit, icon: "sliders", items: editItems },
-    ...(settings.editor ? [{ label: t.editWithApp(editorName(settings.editor)), icon: "openIn", hint: hintOf(keys.editor), onSelect: () => void editIn([current]) }] : []),
-    { label: settings.editor ? t.moreEditors : t.menuGroups.editors, icon: "openIn", items: editorChoices([current], { omitDefault: true }) },
+    ...(editors.automatic ? [{ label: editors.label, icon: "openIn", hint: hintOf(keys.editor), onSelect: () => void editIn([current]) }] : []),
+    { label: editors.automatic ? t.moreEditors : t.menuGroups.editors, icon: "openIn", items: editors.choices },
     "divider",
     { label: t.slideshow, icon: "play", hint: hintOf(keys.slideshow), disabled: !!crop || !!live, onSelect: startSlideshow },
     { label: t.revealIn(info?.platform), icon: "folder", hint: hintOf(keys.reveal), onSelect: reveal },

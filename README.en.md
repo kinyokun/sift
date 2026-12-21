@@ -90,6 +90,8 @@ Keep selections across filters. Export selected only includes visible photos. Sa
 
 Use **More → Library view** to customize the toolbar, file names and thumbnail details. Under **Settings → Editors**, choose the default app for `⌘E`. **Settings → Shortcuts** offers Sift, Lightroom-style, Photo Mechanic-style and custom layouts.
 
+**Development builds** support per-extension editors. Enter extensions such as `.NEF, NRW` under an app and press Return. Press `⌘E` (`Ctrl+E` on Windows) to send a mixed selection to the assigned editors in batches. Other files open in the default app. For pairs, Sift chooses the RAW or JPEG before matching the extension. A manual choice in the context menu applies only once.
+
 <p align="center"><img src="docs/readme/v016/selection-en.webp" alt="A kingfisher, a fox and a squirrel stay selected after clearing the five-star filter" width="88%"></p>
 
 ## Check focus

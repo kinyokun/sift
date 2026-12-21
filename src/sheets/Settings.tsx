@@ -1,7 +1,8 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PRESETS, api, shotKey } from "../lib/api";
-import { chooseEditor, editorName, editorList } from "../lib/editor";
+import { chooseEditor, editorName } from "../lib/editor";
+import { editorList, parseExtensions } from "../lib/editorRules";
 import { addPresets, importLooks } from "../lib/looks";
 import { resolveLang, useT } from "../lib/i18n";
 import { settingsTabs } from "../lib/settingsTabs";
@@ -509,6 +510,91 @@ function ViewerSettings() {
   );
 }
 
+function EditorRule({ app, remove }: { app: string; remove: () => void }) {
+  const t = useT();
+  const name = editorName(app);
+  const isDefault = useStore((s) => s.settings.editor === app);
+  const rules = useStore((s) => s.settings.editorByExtension);
+  const setSettings = useStore((s) => s.setSettings);
+  const [draft, setDraft] = useState("");
+  const field = useRef<HTMLInputElement>(null);
+  const message = useId();
+  const attached = Object.keys(rules).filter((ext) => rules[ext] === app);
+  const parsed = parseExtensions(draft);
+  const conflicts = (parsed ?? []).filter((ext) => typeof rules[ext] === "string" && rules[ext] !== app);
+  const clear = () => setDraft("");
+  const add = (reassign = false) => {
+    if (!parsed?.length || (conflicts.length && !reassign)) return;
+    const editorByExtension = { ...rules };
+    for (const ext of parsed) editorByExtension[ext] = app;
+    setSettings({ editorByExtension });
+    clear();
+  };
+  const detach = (ext: string) => {
+    const editorByExtension = { ...rules };
+    delete editorByExtension[ext];
+    setSettings({ editorByExtension });
+    field.current?.focus();
+  };
+  return (
+    <div className="editor-rule" role="group" aria-label={name}>
+      <div className="editor-heading">
+        <strong title={app}>{name}</strong>
+        {isDefault ? <span className="editor-default">{t.editorDefault}</span> : (
+          <button className="link" aria-description={t.settingsEditorDefault(name)} onClick={() => setSettings({ editor: app })}>
+            {t.editorUse}
+          </button>
+        )}
+        <button className="link editor-remove" aria-description={t.settingsEditorRemove(name)} onClick={remove}>{t.remove}</button>
+      </div>
+      <form className="editor-extensions" onSubmit={(e) => {
+        e.preventDefault();
+        add();
+        field.current?.focus();
+      }}>
+        <span>{t.editorExtensions}</span>
+        <div className="editor-tokens">
+          {attached.map((ext) => {
+            const label = "." + ext.toUpperCase();
+            return (
+              <button key={ext} type="button" aria-label={t.editorDetach(label, name)} onClick={() => detach(ext)}>
+                {label}<Icon name="x" size={11} />
+              </button>
+            );
+          })}
+          <input
+            ref={field}
+            aria-label={t.editorExtensionsFor(name)}
+            placeholder={attached.length ? "" : t.editorExample}
+            spellCheck={false}
+            autoComplete="off"
+            value={draft}
+            aria-invalid={!parsed}
+            aria-describedby={!parsed || conflicts.length ? message : undefined}
+            data-own-escape={draft ? "" : undefined}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={(e) => {
+              if (!e.target.form?.contains(e.relatedTarget as Node | null)) add();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && !e.nativeEvent.isComposing) clear();
+            }}
+          />
+        </div>
+        <button type="submit" className="link" disabled={!parsed?.length || !!conflicts.length}>{t.editorAttach}</button>
+      </form>
+      {!parsed && <p className="editor-error" role="alert" id={message}>{t.editorInvalid}</p>}
+      {conflicts.length > 0 && (
+        <div className="editor-conflict" id={message}>
+          <div role="status">{conflicts.map((ext) => <div key={ext}>{t.editorConflict("." + ext.toUpperCase(), editorName(rules[ext]))}</div>)}</div>
+          <button className="link" onClick={() => add(true)}>{t.editorReassign(name)}</button>
+          <button className="link" onClick={clear}>{t.cancel}</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function EditorSettings() {
   const t = useT();
   const settings = useStore((s) => s.settings);
@@ -517,22 +603,12 @@ function EditorSettings() {
   return (
     <div className="form">
       <div className="group settings-editors">
-        {apps.map((app) => {
-          const name = editorName(app);
-          return (
-            <Row key={app} label={<span title={app}>{name}</span>}>
-              {settings.editor === app ? <span className="dim">{t.editorDefault}</span> : (
-                <button className="link" aria-description={t.settingsEditorDefault(name)} onClick={() => setSettings({ editor: app })}>
-                  {t.editorUse}
-                </button>
-              )}
-              <button className="link" aria-description={t.settingsEditorRemove(name)} onClick={() => {
-                const editors = apps.filter((entry) => entry !== app);
-                setSettings({ editors, editor: settings.editor === app ? editors[0] ?? null : settings.editor });
-              }}>{t.remove}</button>
-            </Row>
-          );
-        })}
+        {apps.map((app) => (
+          <EditorRule key={app} app={app} remove={() => {
+            const editors = apps.filter((entry) => entry !== app);
+            setSettings({ editors, editor: settings.editor === app ? editors[0] ?? null : settings.editor });
+          }} />
+        ))}
         <button type="button" className="row tappable settings-add-editor" onClick={() => void chooseEditor()}>
           <Icon name="plus" size={15} />{t.editorAdd}
         </button>
