@@ -15,18 +15,18 @@
 
 <img src="docs/readme/v019/grid-en.webp" alt="Sift 0.19.0 with two-pass culling, sync status, EXIF and tags" width="100%">
 
-**Sift 0.19.0** · Press <kbd>H</kbd> to set a photo aside for a second pass. Apply edits to a batch and export multiple versions at once.
+**Sift 0.19.1** · See every burst frame and its rating. Search for settings with <kbd>⌘K</kbd> or <kbd>Ctrl+K</kbd>.
 
 </div>
 
 ## Download
 
-| Platform | [Sift 0.19.0](https://github.com/kinyokun/sift/releases/tag/v0.19.0) |
+| Platform | [Sift 0.19.1](https://github.com/kinyokun/sift/releases/tag/v0.19.1) |
 | --- | --- |
-| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/kinyokun/sift/releases/download/v0.19.0/Sift_0.19.0_universal.dmg) |
-| Windows 10 / 11 · x64 | [Windows installer](https://github.com/kinyokun/sift/releases/download/v0.19.0/Sift_0.19.0_x64-setup.exe) |
+| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/kinyokun/sift/releases/download/v0.19.1/Sift_0.19.1_universal.dmg) |
+| Windows 10 / 11 · x64 | [Windows installer](https://github.com/kinyokun/sift/releases/download/v0.19.1/Sift_0.19.1_x64-setup.exe) |
 
-The macOS app is signed and notarized. The Windows installer is unsigned. Check downloads against [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.19.0/SHA256SUMS.txt). For iOS and Android, [build from source](AGENTS.md).
+The macOS app is signed and notarized. The Windows installer is unsigned. Check downloads against [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.19.1/SHA256SUMS.txt). For iOS and Android, [build from source](AGENTS.md).
 
 <details>
 <summary>Homebrew, checksums and automatic updates</summary>
@@ -136,12 +136,12 @@ The [privacy notice](PRIVACY.en.md) describes storage, updates, maps and LAN sha
 
 ## All features
 
-> These instructions use the development build’s menus. In 0.19.0, More lists actions directly. Look under General for viewer, editor and sync preferences, and under About for cache controls.
+> Upgrading from 0.19.0? Look under **Settings → Storage & Sync** for local-only culling, rating write-back and the preview cache. Use **More → Library view** to customize the toolbar.
 
 **Organize a library**
 
 - On desktop, browse a folder tree by default. Uncheck **Browse as a folder tree** in **Sort & group** to see all subfolders together. Sort by filename, capture time, rating or file size, or drag photos into a custom order.
-- Click the count at the bottom right of a burst thumbnail to see each frame and its rating. To show every burst frame by default, uncheck **Stack bursts** in **Sort & group**. In the 0.19.0 release, the option is under **Sort** and is called **Stack bursts and pixel-shift series** and also affects brackets and pixel-shift series.
+- Click the count at the bottom right of a burst thumbnail to see each frame and its rating. To show every burst frame by default, uncheck **Stack bursts** in **Sort & group**. Brackets and pixel-shift series have a separate switch.
 - Pair a RAW and JPEG with the same name. The grid refreshes when files arrive or disappear.
 - Search by filename and combine filters for flags, stars, tags, HDR, file type, camera, lens and focal length. Choose Unrated to find photos left to review, or select 4★ and 5★ to see just those ratings.
 - Click the circle on a thumbnail, drag a box, use `Shift` for a range or `⌘` / `Ctrl` to toggle individual photos. On phones, long-press to start selecting. Sift keeps the selection across filters by default. Batch actions on the selection skip hidden photos.

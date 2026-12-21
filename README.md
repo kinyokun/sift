@@ -15,18 +15,18 @@
 
 <img src="docs/readme/v019/grid-zh.webp" alt="Sift 0.19.0 图库，含两轮选片、同步状态、拍摄参数和自定义标签" width="100%">
 
-**Sift 0.19.0** · 按 <kbd>H</kbd> 暂时留下一张，第二轮再看。批量同步编辑，一次导出多套成片。
+**Sift 0.19.1** · 连拍可逐张看星级，菜单按用途分组。按 <kbd>⌘K</kbd> 或 <kbd>Ctrl+K</kbd> 搜索设置。
 
 </div>
 
 ## 下载
 
-| 平台 | [v0.19.0 正式版](https://github.com/kinyokun/sift/releases/tag/v0.19.0) |
+| 平台 | [v0.19.1 正式版](https://github.com/kinyokun/sift/releases/tag/v0.19.1) |
 | --- | --- |
-| macOS · Apple 芯片和 Intel 通用 | [下载 DMG](https://github.com/kinyokun/sift/releases/download/v0.19.0/Sift_0.19.0_universal.dmg) |
-| Windows 10 / 11 · x64 | [下载安装程序](https://github.com/kinyokun/sift/releases/download/v0.19.0/Sift_0.19.0_x64-setup.exe) |
+| macOS · Apple 芯片和 Intel 通用 | [下载 DMG](https://github.com/kinyokun/sift/releases/download/v0.19.1/Sift_0.19.1_universal.dmg) |
+| Windows 10 / 11 · x64 | [下载安装程序](https://github.com/kinyokun/sift/releases/download/v0.19.1/Sift_0.19.1_x64-setup.exe) |
 
-macOS 安装包已签名并通过 Apple 公证。Windows 安装程序没有代码签名。可对照 [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.19.0/SHA256SUMS.txt) 校验下载的文件。iOS 和 Android 目前需要[从源码构建](AGENTS.md)。
+macOS 安装包已签名并通过 Apple 公证。Windows 安装程序没有代码签名。可对照 [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.19.1/SHA256SUMS.txt) 校验下载的文件。iOS 和 Android 目前需要[从源码构建](AGENTS.md)。
 
 <details>
 <summary>Homebrew 安装、文件校验与自动更新</summary>
@@ -136,16 +136,16 @@ Sift 浏览 RAW 时优先使用相机写入的预览。下面是 0.19.0 核心�
 
 ## 全部功能
 
-> 以下使用开发版菜单名称。0.19.0 正式版的「更多」仍为单层菜单。查看、编辑软件和同步偏好在「设置 → 通用」，缓存管理在「设置 → 关于」。
+> 从 0.19.0 升级后，可在「设置 → 存储与同步」找到仅在本机选片、星级写回和缓存管理。自定义工具栏移到了「更多 → 图库显示」。
 
 **整理图库**
 
 - 桌面版默认按文件夹树浏览。要一起看存储卡里各级目录的照片，在「排序与分组」中取消勾选「按文件夹树浏览」。可按文件名、拍摄时间、星级或文件大小排序，也可拖动照片自定义顺序。
-- 点连拍缩略图右下角的张数，展开这一组，逐张查看星级。要默认展开所有连拍，在「排序与分组」中取消勾选「折叠连拍照片」。0.19.0 正式版中对应的选项是「排序 → 连拍与像素偏移聚合成一格」，会同时影响包围曝光和像素偏移序列。
+- 点连拍缩略图右下角的张数，展开这一组，逐张查看星级。要默认展开所有连拍，在「排序与分组」中取消勾选「折叠连拍照片」。包围曝光和像素偏移序列另有开关。
 - 同名 RAW 和 JPEG 可配成一张。文件夹里新增或移除照片时，列表会自动刷新。
 - 输入文件名搜索，或组合旗标、星级、标签、HDR、文件类型、相机、镜头和焦段筛选。点「未打星」继续挑剩下的照片，同时选 4★ 和 5★ 就只看这两档。
 - 点缩略图左上角的圆圈、拖框、按住 `Shift` 选一段，或按住 `⌘` / `Ctrl` 增减单张。手机上长按进入多选。切换筛选时默认保留选择，隐藏项不会参与对当前选择的批量操作。
-- 在「更多 → 打开与导入」使用局域网传输，在「更多 → 文件操作」找回 RAW、重命名或撤销重命名。桌面端按 `⌘K` / `Ctrl+K` 搜索「缓存」「滚轮」等关键词，可直接打开对应设置。
+- 桌面版在「更多 → 打开与导入」使用局域网传输，在「更多 → 文件操作」找回 RAW、重命名或撤销重命名。按 `⌘K` / `Ctrl+K` 搜索「缓存」「滚轮」等关键词，可直接打开对应设置。
 
 **查看与对比**
 

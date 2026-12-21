@@ -2,7 +2,7 @@
 
 [中文](PRIVACY.md)
 
-Updated December 21, 2026. These instructions use the new menu names. In the 0.19.0 release, sync preferences are under General and cache controls are under About.
+Updated December 21, 2026. This notice covers Sift 0.19.1.
 
 ## Culling on your device
 
