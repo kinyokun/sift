@@ -2,7 +2,7 @@
 
 [中文](PRIVACY.md)
 
-Updated December 21, 2026. This notice covers the corresponding development build.
+Updated December 21, 2026. This notice covers Sift 0.18.0.
 
 ## Culling on your device
 
