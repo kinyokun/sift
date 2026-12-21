@@ -13,20 +13,20 @@
 
 [**Download for macOS / Windows**](https://github.com/kinyokun/sift/releases/latest) · [Performance](#performance) · [All features](#all-features) · [Privacy](PRIVACY.en.md) · [简体中文](README.md)
 
-<img src="docs/readme/culling/review-en.webp" alt="Two kingfishers in a head-to-head comparison in Sift 0.18.0" width="100%">
+<img src="docs/readme/v019/grid-en.webp" alt="Sift 0.19.0 with two-pass culling, sync status, EXIF and tags" width="100%">
 
-**Sift 0.18.0** · Select five or more photos and press <kbd>C</kbd>. Keep one photo each round, then press <kbd>Enter</kbd> to flag your pick.
+**Sift 0.19.0** · Press <kbd>H</kbd> to set a photo aside for a second pass. Apply edits to a batch and export multiple versions at once.
 
 </div>
 
 ## Download
 
-| Platform | [Sift 0.18.0](https://github.com/kinyokun/sift/releases/tag/v0.18.0) |
+| Platform | [Sift 0.19.0](https://github.com/kinyokun/sift/releases/tag/v0.19.0) |
 | --- | --- |
-| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/kinyokun/sift/releases/download/v0.18.0/Sift_0.18.0_universal.dmg) |
-| Windows 10 / 11 · x64 | [Windows installer](https://github.com/kinyokun/sift/releases/download/v0.18.0/Sift_0.18.0_x64-setup.exe) |
+| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/kinyokun/sift/releases/download/v0.19.0/Sift_0.19.0_universal.dmg) |
+| Windows 10 / 11 · x64 | [Windows installer](https://github.com/kinyokun/sift/releases/download/v0.19.0/Sift_0.19.0_x64-setup.exe) |
 
-The macOS app is signed and notarized. The Windows installer is unsigned. Check downloads against [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.18.0/SHA256SUMS.txt). For iOS and Android, [build from source](AGENTS.md).
+The macOS app is signed and notarized. The Windows installer is unsigned. Check downloads against [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.19.0/SHA256SUMS.txt). For iOS and Android, [build from source](AGENTS.md).
 
 <details>
 <summary>Homebrew, checksums and automatic updates</summary>
@@ -44,27 +44,51 @@ Official desktop builds check for updates after launch and every six hours. They
 
 </details>
 
-## Pick one from a sequence
+## Cull in two passes
 
-**New in 0.18.0** · [Release notes](CHANGELOG.md) · [Screenshot credits](docs/readme/culling/README.md)
+Start the first pass with the play button beside Unseen. Press `F` to pick, `X` to reject, or `1`–`5` to rate and move on. Press `H` to set a photo aside. Viewed photos without ratings or flags also go into the second pass.
 
-| Task | How it works |
+Reopen the folder to restore your local progress, filters and selections. Recent folders show a cover and viewing progress. Folder sync status appears in the sidebar. Ratings and XMP writes are tracked separately.
+
+### Pick one from a sequence
+
+- Select 2–4 photos and press `C`. In a two-photo comparison, pin one as a reference and browse the other side.
+- Select five or more and press `C`. Use `←` or `→` to keep one photo per round. Use `⌘Z` to undo a round, `Esc` to pause, and `Enter` to confirm the winner. Export or edit that photo alone, or revisit the original candidates.
+- Press `E` on a group shot and use `[` or `]` to switch faces. You can also pick from the face grid. Linked views match by approximate position, so check the selection if the composition changes.
+
+<p align="center"><img src="docs/readme/v019/resume-en.webp" alt="Resume an eight-photo comparison after four rounds" width="88%"></p>
+
+### Edit a reference, then apply it to a selection
+
+Press `⌘Shift+C` on the reference, select the targets, then press `⌘Shift+V`. Copy the look, exposure and curve by default. Include crop, straightening and rotation if needed. Hidden photos are excluded. Undo the batch with `⌘Z`. On Windows, use `Ctrl` in place of `⌘`.
+
+<table><tr>
+<td width="50%"><img src="docs/readme/v019/edits-en.webp" alt="Choose adjustments to apply to four photos"></td>
+<td width="50%"><img src="docs/readme/v019/export-en.webp" alt="Export three versions of each photo"></td>
+</tr></table>
+
+### Deliver several versions at once
+
+Choose Client delivery, Social media, Originals, Info frame or Portrait 3:4, or save your own preset. Use “Add more export formats” to create a separate folder for each version. Select a destination to check file counts and conflicts. If a watermark is unavailable, you can still export without it.
+
+| What you need | How to export |
 | --- | --- |
-| Compare just the candidates | Select 2–4 pictures and press `C`. Step through the selection or switch back to browsing the full list. |
-| Pick a single frame | Expand a burst, select at least five frames and press `C`. Use `←` or `→` to keep the left or right frame. Go back a round with `⌘Z`. Press `Enter` to flag the winner. Other flags stay unchanged. |
-| Undo a decision | Press `⌘Z` to undo ratings, flags, tagging, looks, rotations and crops. Use `⌘Shift Z` to redo. On Windows use `Ctrl` in place of `⌘`. |
-| Cull on a memory card | In Settings → General, turn on “Cull on this device only” before opening the folder. Ratings and edits stay on the device. Folder and XMP sync pause. |
-| Send pictures to a friend | Share JPEG creates one JPEG per photo without EXIF, XMP or location metadata. File names and visible text remain. |
+| Original files | Copy originals keeps the files unchanged. Choose all files, RAW only or non-RAW only. |
+| Edited JPEGs with camera settings | Make JPEG creates one finished picture per photo, even for RAW-only shots. |
+| Photos to share | Share JPEG removes camera metadata and excludes RAW files, sidecars and videos. File names and text in the picture remain visible. |
+| A presentation copy | Add info frame lets you choose a style, camera settings and a caption. |
 
-<p align="center"><img src="docs/readme/culling/share-en.webp" alt="Share JPEG leaves out RAW files, sidecars and videos" width="80%"></p>
+Sift skips existing files. Open the destination, copy just the new files or keep exporting other versions.
 
-Exports skip existing files. When a rating fails, Sift continues with the remaining photos. Retry the failed items in Settings.
+[Release notes](CHANGELOG.md) · [Screenshot credits](docs/readme/v019/README.md)
 
 ## Keep your selection when changing filters
 
 Open a folder and use the arrow keys to flip through photos. Press `F` to pick, `X` to reject and `1`–`5` to rate. Filter by `0★` to find unrated photos, then show four and five stars together for a second pass.
 
-**New in 0.16.0.** Select three five-star photos and clear the filter. All three stay selected. Batch actions on your selection only affect visible results. Press `Esc` to deselect everything, or turn off “Keep selection when changing filters” in Settings → General.
+Keep selections across filters. Export selected only includes visible photos. Save filter combinations and search for either file of a pair with `⌘K`. After opening a result in another folder, return to the previous filters and scroll position.
+
+Use More to customize toolbar order and thumbnail metadata. Settings lets you add editors, pick a default for `⌘E`, and switch between Sift, Lightroom-style, Photo Mechanic-style and custom keyboard layouts.
 
 <p align="center"><img src="docs/readme/v016/selection-en.webp" alt="A kingfisher, a fox and a squirrel stay selected after clearing the five-star filter" width="88%"></p>
 
@@ -88,21 +112,21 @@ The filter, focus and editing examples were captured in **Sift 0.16.0 for macOS*
 
 ## Performance
 
-<img src="docs/readme/bench-018/startup/library.webp" width="100%" alt="Sift 0.18.0 for macOS showing the folder of 1,000 JPEG files used in the benchmark">
+<img src="docs/readme/bench-019/startup/library.webp" width="100%" alt="Sift 0.19.0 for macOS showing the folder of 1,000 JPEG files used in the benchmark">
 
-**In Sift 0.18.0, with 1,000 JPEG files in a folder, the first 20 visible thumbnails settled in a median of 1.75 seconds from launch.** Other images can continue loading after the first screen appears.
+**In Sift 0.19.0, with 1,000 JPEG files in a folder, the first 20 visible thumbnails settled in a median of 2.01 seconds from launch.** Other images can continue loading after the first screen appears.
 
-We used a 16 GB Apple M4 Mac running macOS 27.2.1 and an external USB SSD (APFS). We repeated 16 public samples to make 1,000 files, leaving default burst grouping on. After one warm-up, the three runs took 1.387, 1.877 and 1.752 seconds. Each used a fresh Sift cache. We left the OS file cache intact. [Frame log and procedure](docs/readme/bench-018/startup/README.md)
+We used a 16 GB Apple M4 Mac running macOS 27.2.1 and an external USB SSD (APFS). We repeated 16 public samples to make 1,000 files, leaving default burst grouping on. After one warm-up, the three runs took 1.969, 2.038 and 2.011 seconds. Each used a fresh Sift cache. We left the OS file cache intact. [Frame log and procedure](docs/readme/bench-019/startup/README.md)
 
 When browsing RAW files, Sift prefers the camera’s embedded preview. These per-file timings cover **78 RAW samples in nine formats** on the same Mac, with a warm OS file cache. We ran each operation five times per file and calculated the group statistics from the per-file medians.
 
-| Sift 0.18.0 core operation | Median | P95 |
+| Sift 0.19.0 core operation | Median | P95 |
 | --- | ---: | ---: |
-| Read metadata | 0.044 ms | 0.181 ms |
-| Retrieve the largest preview | 0.28 ms | 30.26 ms |
-| Make a thumbnail with a 512 px long edge | 13.52 ms | 55.94 ms |
+| Read metadata | 0.042 ms | 0.180 ms |
+| Retrieve the largest preview | 0.27 ms | 30.89 ms |
+| Make a thumbnail with a 512 px long edge | 13.72 ms | 55.60 ms |
 
-Of those files, 71 allowed direct JPEG extraction, six required cropping and re-encoding and one required HEVC decoding. These timings end when the core returns data, before the interface displays it. Results vary with camera, storage and cache state. [Scripts and raw measurements](docs/readme/bench-018/README.md)
+Of those files, 71 allowed direct JPEG extraction, six required cropping and re-encoding and one required HEVC decoding. These timings end when the core returns data, before the interface displays it. Results vary with camera, storage and cache state. [Scripts and raw measurements](docs/readme/bench-019/README.md)
 
 ## Photos and privacy
 
@@ -150,6 +174,9 @@ These are the desktop defaults. Use `Ctrl` for `⌘` on Windows and `Option` for
 | Previous or next stack | `W` / `S` or `↑` / `↓` |
 | First or last photo | `Home` / `End` |
 | Pick, reject, clear flag | `F` / `X` / `Shift+F` |
+| Set aside for the second pass | `H` |
+| Previous face, next face | `[`, `]` |
+| Copy edits, paste edits | `⌘Shift+C`, `⌘Shift+V` |
 | Rate, clear rating | `1`–`5`, `0` |
 | Open tags, toggle tags 1–9 | `T`, `Shift+1`–`Shift+9` |
 | Toggle 100% and fit, eye close-up, AF points | `Z`, `E`, `Q` |

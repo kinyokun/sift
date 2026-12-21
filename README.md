@@ -13,20 +13,20 @@
 
 [**下载 macOS / Windows 版**](https://github.com/kinyokun/sift/releases/latest)　·　[性能实测](#性能)　·　[全部功能](#全部功能)　·　[隐私声明](PRIVACY.md)　·　[English](README.en.md)
 
-<img src="docs/readme/culling/review-zh.webp" alt="Sift 0.18.0 逐轮对比两张翠鸟照片，底部可以保留左图或右图" width="100%">
+<img src="docs/readme/v019/grid-zh.webp" alt="Sift 0.19.0 图库，含两轮选片、同步状态、拍摄参数和自定义标签" width="100%">
 
-**Sift 0.18.0** · 勾选至少 5 张，按 <kbd>C</kbd>，每轮留下更喜欢的一张。按 <kbd>Enter</kbd> 确认后才标记入选。
+**Sift 0.19.0** · 按 <kbd>H</kbd> 暂时留下一张，第二轮再看。批量同步编辑，一次导出多套成片。
 
 </div>
 
 ## 下载
 
-| 平台 | [v0.18.0 正式版](https://github.com/kinyokun/sift/releases/tag/v0.18.0) |
+| 平台 | [v0.19.0 正式版](https://github.com/kinyokun/sift/releases/tag/v0.19.0) |
 | --- | --- |
-| macOS · Apple 芯片和 Intel 通用 | [下载 DMG](https://github.com/kinyokun/sift/releases/download/v0.18.0/Sift_0.18.0_universal.dmg) |
-| Windows 10 / 11 · x64 | [下载安装程序](https://github.com/kinyokun/sift/releases/download/v0.18.0/Sift_0.18.0_x64-setup.exe) |
+| macOS · Apple 芯片和 Intel 通用 | [下载 DMG](https://github.com/kinyokun/sift/releases/download/v0.19.0/Sift_0.19.0_universal.dmg) |
+| Windows 10 / 11 · x64 | [下载安装程序](https://github.com/kinyokun/sift/releases/download/v0.19.0/Sift_0.19.0_x64-setup.exe) |
 
-macOS 安装包已签名并通过 Apple 公证。Windows 安装程序没有代码签名。可对照 [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.18.0/SHA256SUMS.txt) 校验下载的文件。iOS 和 Android 目前需要[从源码构建](AGENTS.md)。
+macOS 安装包已签名并通过 Apple 公证。Windows 安装程序没有代码签名。可对照 [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.19.0/SHA256SUMS.txt) 校验下载的文件。iOS 和 Android 目前需要[从源码构建](AGENTS.md)。
 
 <details>
 <summary>Homebrew 安装、文件校验与自动更新</summary>
@@ -44,27 +44,51 @@ brew install --cask kinyokun/tap/sift-cn
 
 </details>
 
-## 从一组照片里挑出一张
+## 两轮选片，中途可以停
 
-**0.18.0 新功能** · [更新记录](CHANGELOG.md) · [截图与样片](docs/readme/culling/README.md)
+打开文件夹，点侧栏「未浏览」旁的播放按钮开始初选。按 `F` 入选、`X` 排除、`1`–`5` 打星，标记后自动看下一张。拿不准就按 `H`。看过但未打星、未标记的照片也会进入「待定」。第二轮只需复核这些照片。
 
-| 你想做什么 | 操作 |
+关掉软件再回来，Sift 会恢复本机进度、筛选和勾选范围。最近打开的文件夹会显示封面与浏览进度。侧栏显示文件夹记录的同步状态，星级和 XMP 单独保存。
+
+### 从一组照片里挑出一张
+
+- 勾选 2–4 张按 `C` 并排看。双图对比可以固定一张参考图，另一边连续换图。
+- 勾选至少 5 张按 `C`，用 `←` 或 `→` 选出本轮保留的照片。按 `⌘Z` 撤回上一轮，`Esc` 暂停，`Enter` 最终确认。随后可只导出这一张、继续编辑或复核原组。
+- 按 `E` 看合照中的眼睛，`[`、`]` 切换人脸，也可以打开人脸一览直接点选。跨图联动按画面位置近似匹配，构图变化大时请手动选择。
+
+<p align="center"><img src="docs/readme/v019/resume-zh.webp" alt="八张逐轮对比已完成四轮，点击继续对比" width="88%"></p>
+
+### 一次调好，多张应用
+
+调好一张参考图后按 `⌘Shift+C`，在图库勾选目标，按 `⌘Shift+V` 选择要同步的参数。默认只传滤镜、曝光和曲线，保留各张的构图。可另选裁剪、拉直和旋转。隐藏的照片不参与，整批能用 `⌘Z` 撤销。Windows 用 `Ctrl` 代替 `⌘`。
+
+<table><tr>
+<td width="50%"><img src="docs/readme/v019/edits-zh.webp" alt="检查参考照片和四张目标照片，选择要同步的参数"></td>
+<td width="50%"><img src="docs/readme/v019/export-zh.webp" alt="同时导出客户交付、社交分享和参数边框"></td>
+</tr></table>
+
+### 一次导出多套规格
+
+内置客户交付、社交分享、原片备份、参数边框和小红书 3:4，也可以另存自定义预设。勾选「同时导出其他规格」，每套会写入独立文件夹。选好目录后可预览文件数和同名冲突。水印不可用时会提示，继续导出将跳过该水印。
+
+| 需要的文件 | 操作 |
 | --- | --- |
-| 只看已经勾选的几张 | 勾选 2–4 张，按 `C` 并排对比。翻页只在候选里切换，点「仅看所选」可恢复自由对比。 |
-| 从连拍中挑出一张 | 展开连拍勾选至少 5 张，按 `C`。用 `←`、`→` 留下左图或右图，`⌘Z` 回到上一轮。最后按 `Enter` 确认，其他照片的标记保持原样。 |
-| 改回刚才的操作 | 在图库或看图页按 `⌘Z` 撤销打星、标记、打标签、滤镜、旋转或裁剪，`⌘Shift Z` 重做。Windows 上用 `Ctrl` 代替 `⌘`。 |
-| 在存储卡上选片 | 打开文件夹前，在「设置 → 通用」开启「仅在本机选片」。星级和编辑保存在本机，暂停 XMP 和文件夹同步。 |
-| 发给朋友 | 选「分享 JPG」，每张生成一份不含 EXIF、XMP 和定位信息的 JPG。文件名和画面中的文字仍然可见。 |
+| 原片和旁车 | 「复制原片」保留原始文件，不应用裁剪和调色。可选仅复制 RAW 或非 RAW。 |
+| 带拍摄参数的 JPG | 「生成 JPG」每张输出一份成片，包括只有 RAW 的照片。 |
+| 发给朋友 | 「分享 JPG」去除拍摄元数据，不附带 RAW、旁车或视频。文件名和画面上的文字仍然可见。 |
+| 展示作品 | 「加参数边框」可选样式、参数和署名。 |
 
-<p align="center"><img src="docs/readme/culling/share-zh.webp" alt="分享 JPG 只输出成片，不附带 RAW、旁车和视频" width="80%"></p>
+同名文件自动跳过。导出后可以打开目录、复制本次新生成的文件，或继续导出其他规格。
 
-新导出流程遇到同名文件会跳过。批量打星时，一张写入失败后会继续处理其余照片，可在设置中单独重试失败项。
+[更新记录](CHANGELOG.md) · [截图与样片来源](docs/readme/v019/README.md)
 
 ## 选片时，切换筛选也能保留选择
 
 打开文件夹，用方向键翻页，按 `F` 入选、`X` 排除、`1` 到 `5` 打星。拍完一场活动，可以先点 `0★` 找出没打星的照片，稍后再一起看四星和五星。
 
-**从 0.16.0 起**，筛出五星、选中三张，再切回全部照片，这三张仍然选中。筛选暂时隐藏的照片不会加入对当前选择的批量操作。按 `Esc` 可取消全部选择，也可在「设置 → 通用」关闭「切换筛选时保留选择」。
+筛选时保留勾选，导出所选只处理可见照片。常用组合可保存复用。用 `⌘K` 按配对照片任一文件名搜索，打开其他子目录里的照片后，返回可恢复原筛选和滚动位置。
+
+点「更多」自定义工具栏和缩略图下方的拍摄参数。「设置」可添加多个外部编辑器，指定 `⌘E` 打开的默认程序。快捷键有 Sift、Lightroom 风格及 Photo Mechanic 风格三套方案，也可以自定义。
 
 <p align="center"><img src="docs/readme/v016/selection-zh.webp" alt="清除五星筛选后，图库仍选中了翠鸟、狐狸和松鼠三张照片" width="88%"></p>
 
@@ -88,21 +112,21 @@ brew install --cask kinyokun/tap/sift-cn
 
 ## 性能
 
-<img src="docs/readme/bench-018/startup/library.webp" width="100%" alt="Sift 0.18.0 正式版在 macOS 上打开含 1,000 个 JPEG 文件的实测目录">
+<img src="docs/readme/bench-019/startup/library.webp" width="100%" alt="Sift 0.19.0 正式版在 macOS 上打开含 1,000 个 JPEG 文件的实测目录">
 
-**用 Sift 0.18.0 打开含 1,000 张 JPEG 的目录，从启动到首屏 20 格缩略图稳定显示，中位耗时为 1.75 秒。** 这是首屏时间，其他照片仍可在后台加载。
+**用 Sift 0.19.0 打开含 1,000 张 JPEG 的目录，从启动到首屏 20 格缩略图稳定显示，中位耗时为 2.01 秒。** 这是首屏时间，其他照片仍可在后台加载。
 
-测试使用 Apple M4、16 GB 内存、macOS 27.2.1 和 USB 外接 SSD（APFS）。16 张公开样片循环复制为 1,000 个文件，保留默认连拍分组。预热后用全新应用缓存测三轮，未清空系统文件缓存。三轮分别为 1.387、1.877 和 1.752 秒。[逐帧记录与复测方法](docs/readme/bench-018/startup/README.md)
+测试使用 Apple M4、16 GB 内存、macOS 27.2.1 和 USB 外接 SSD（APFS）。16 张公开样片循环复制为 1,000 个文件，保留默认连拍分组。预热后用全新应用缓存测三轮，未清空系统文件缓存。三轮分别为 1.969、2.038 和 2.011 秒。[逐帧记录与复测方法](docs/readme/bench-019/startup/README.md)
 
-Sift 浏览 RAW 时优先使用相机写入的预览。下面是 0.18.0 核心在同一台电脑上处理 **78 份 RAW、9 种文件格式** 的单张耗时。每张测 5 次，先取每张的中位数，再统计整组。系统文件缓存已预热。
+Sift 浏览 RAW 时优先使用相机写入的预览。下面是 0.19.0 核心在同一台电脑上处理 **78 份 RAW、9 种文件格式** 的单张耗时。每张测 5 次，先取每张的中位数，再统计整组。系统文件缓存已预热。
 
 | 核心操作 | 中位数 | P95 |
 | --- | ---: | ---: |
-| 读取拍摄信息 | 0.044 ms | 0.181 ms |
-| 取出最大预览 | 0.28 ms | 30.26 ms |
-| 生成长边 512 像素的缩略图 | 13.52 ms | 55.94 ms |
+| 读取拍摄信息 | 0.042 ms | 0.180 ms |
+| 取出最大预览 | 0.27 ms | 30.89 ms |
+| 生成长边 512 像素的缩略图 | 13.72 ms | 55.60 ms |
 
-71 张可以直接读取内嵌 JPEG，6 张需要按记录的裁切范围重新编码，1 张需要解码 HEVC。上表计时到核心返回数据为止，不含界面绘制。网络盘、不同相机及冷缓存下的速度会有差异。[脚本与原始数据](docs/readme/bench-018/README.md)
+71 张可以直接读取内嵌 JPEG，6 张需要按记录的裁切范围重新编码，1 张需要解码 HEVC。上表计时到核心返回数据为止，不含界面绘制。网络盘、不同相机及冷缓存下的速度会有差异。[脚本与原始数据](docs/readme/bench-019/README.md)
 
 ## 照片与隐私
 
@@ -150,6 +174,9 @@ Sift 浏览 RAW 时优先使用相机写入的预览。下面是 0.18.0 核心�
 | 上一组、下一组 | `W` / `S` 或 `↑` / `↓` |
 | 第一张、最后一张 | `Home` / `End` |
 | 选中、排除、取消标记 | `F` / `X` / `Shift+F` |
+| 留到第二轮复核 | `H` |
+| 上一张脸、下一张脸 | `[`、`]` |
+| 复制编辑、粘贴编辑 | `⌘Shift+C`、`⌘Shift+V` |
 | 打星、清除星级 | `1`–`5`、`0` |
 | 打开标签、切换前 9 个标签 | `T`、`Shift+1`–`Shift+9` |
 | 100% 与适合窗口切换、眼部特写、对焦点 | `Z`、`E`、`Q` |
