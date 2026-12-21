@@ -306,6 +306,7 @@ await session("showcase07", desktop, async (page, shot) => {
 
   // LAN Transfer sheet
   await page.locator(`.toolbar [aria-label="${T.more}"]`).click();
+  await page.getByRole("menuitem", { name: lang === "zh" ? "打开与导入" : "Open & import" }).click();
   await page.getByRole("menuitem", { name: T.transfer }).click();
   await page.locator(".qr").waitFor({ timeout: 10000 }).catch(() => {});
   await page.waitForTimeout(500);

@@ -2,6 +2,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api, isRawPath, type Item } from "./api";
 import { stringsFor } from "./i18n";
 import { useStore } from "./store";
+import type { MenuItem } from "../ui/controls";
 
 /** What an editor is called: its file name without `.app` or `.exe`. */
 export function editorName(program: string): string {
@@ -41,18 +42,20 @@ export function editorList(settings: { editor: string | null; editors: string[] 
   return [...new Set([settings.editor, ...(settings.editors ?? [])].filter((e): e is string => !!e))];
 }
 
-export function editorChoices(items: Item[]) {
+export function editorChoices(items: Item[], options?: { omitDefault: boolean }): MenuItem[] {
   const st = useStore.getState();
-  const apps = editorList(st.settings);
+  const apps = editorList(st.settings).filter((app) => !options?.omitDefault || app !== st.settings.editor);
   const t = stringsFor(st.settings.lang);
   return [
     ...apps.map((app) => ({
       label: editorName(app), checked: app === st.settings.editor,
       onSelect: () => void editIn(items, app),
     })),
-    { label: t.editorAdd, onSelect: async () => {
+    ...(apps.length ? ["divider" as const] : []),
+    { label: t.editorAdd, icon: "plus", onSelect: async () => {
       const app = await chooseEditor();
       if (app) await editIn(items, app);
     } },
+    { label: t.menuGroups.manageEditors, icon: "gear", onSelect: () => st.openSettings("editors") },
   ];
 }

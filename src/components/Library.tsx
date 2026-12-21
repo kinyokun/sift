@@ -8,11 +8,11 @@ import { importLooks, lookName, lookPicker, saveCameraLooks } from "../lib/looks
 import { resolveLang, useT } from "../lib/i18n";
 import { configure, libraryFilters, presetFilters, useLibraryTools, type Tool } from "../lib/libraryTools";
 import { availableTools, captionText, LibraryOptions, LibraryTips, toolLabels, type LibraryPanel } from "./LibraryOptions";
-import { actionFor, isTyping, keyOf, ratingOf, tagOf } from "../lib/shortcuts";
+import { actionFor, isTyping, keyCaps, keyOf, ratingOf, tagOf } from "../lib/shortcuts";
 import { useShallow } from "zustand/react/shallow";
 import { cropOf, curveOf, exposureOf, flagOf, matching, passOf, focalBandOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries, type Entry, type FlagFilter, type FocalBand, type SortBy, type TypeFilter } from "../lib/store";
 import { turnRect } from "../lib/turn";
-import { ContextMenu, IconButton, Menu, Segmented, Stars, tipProps, type MenuItem } from "../ui/controls";
+import { ContextMenu, IconButton, Menu, Segmented, Stars, tipProps, type MenuItem, type MenuSearch } from "../ui/controls";
 import { Icon } from "../ui/Icon";
 import { ThumbImg } from "../ui/ThumbImg";
 import { useWheelSize } from "../lib/wheelSize";
@@ -23,6 +23,16 @@ import { MAX_PANES } from "./Compare";
 import { BatchInspector, PhotoInspector } from "./Inspector";
 import { lookSource } from "./Pane";
 import { TagDot, TagMenu, tagsOn, type TagMenuHandle } from "./Tags";
+
+/** Search long lists without including management commands in the results. */
+function listSearch(items: Extract<MenuItem, { onSelect: () => void }>[], placeholder: string, empty: string): MenuSearch | undefined {
+  if (items.length <= 8) return;
+  return { placeholder, find: (q) => {
+    const needle = q.toLocaleLowerCase();
+    const hits = items.filter((item) => item.label.toLocaleLowerCase().includes(needle));
+    return hits.length ? hits : [{ label: empty, disabled: true, onSelect: () => {} }];
+  } };
+}
 
 const GAP = 6;
 const THUMB_EDGE = 512;
@@ -341,6 +351,7 @@ export function Library() {
       lookMeta: st.settings.lookMeta,
       lookGroups: st.settings.lookGroups,
       lookSort: st.settings.lookSort,
+      keys: st.settings.keys,
       tags: st.tags,
       tagged: st.tagged,
       tagFilter: st.tagFilter,
@@ -720,6 +731,7 @@ export function Library() {
   }, []);
   const onContext = useCallback((id: string, shown: string, e: React.MouseEvent) => {
     e.preventDefault();
+    clearTimeout(collapse.current);
     const st = useStore.getState();
     if (!st.selection.includes(id)) {
       anchor.current = { id, base: [] };
@@ -1115,10 +1127,11 @@ export function Library() {
   const hasLead = !!shownFolder && innerFolders.length > 0 && !s.loading;
   const openFolder = (dir: string) => act.setSubfolder(dir);
   const readingNote = s.reading ? t.readingPhotos(s.reading.done, s.reading.total) : t.readingFolder;
+  const folderChoices = folders.map(([dir, n]) => ({ label: `${dir || here} · ${n}`, checked: s.subfolder === dir, onSelect: () => act.setSubfolder(dir) }));
   const folderItems: MenuItem[] = [
     { label: `${t.allFolders} · ${s.items.length}`, checked: s.subfolder == null, onSelect: () => act.setSubfolder(null) },
     "divider",
-    ...folders.map(([dir, n]) => ({ label: `${dir || here} · ${n}`, checked: s.subfolder === dir, onSelect: () => act.setSubfolder(dir) })),
+    ...folderChoices,
   ];
 
   const filters: { value: FlagFilter; label: React.ReactNode }[] = [
@@ -1209,11 +1222,10 @@ export function Library() {
         ? ["divider" as const, { label: t.orderReset, onSelect: act.clearOrder }]
         : []),
     "divider",
+    { section: t.menuGroups.grouping },
     ...(mobile ? [] : [{ label: t.folderTreeMenu, checked: s.folderView === "tree", onSelect: () => act.setFolderView(s.folderView === "tree" ? "flat" : "tree") } as MenuItem]),
-    { label: t.stackPhotos, checked: s.stacking, onSelect: () => act.setSettings({ stacks: !s.stacking }) },
-    { label: t.stackSeries, checked: s.stackSeries, onSelect: () => act.setSettings({ stackSeries: !s.stackSeries }) },
-    { label: t.fileNames, checked: s.fileNames, onSelect: () => act.setSettings({ fileNames: !s.fileNames }) },
-    { label: t.libraryTools.captions, icon: "camera", onSelect: () => setPanel("captions") },
+    { label: t.stackPhotos, toggle: true, checked: s.stacking, onSelect: () => act.setSettings({ stacks: !s.stacking }) },
+    { label: t.stackSeries, toggle: true, checked: s.stackSeries, onSelect: () => act.setSettings({ stackSeries: !s.stackSeries }) },
   ];
 
   /** Sets one look on every selected photo; "original" only where there is a RAW. */
@@ -1256,37 +1268,6 @@ export function Library() {
     }
   };
 
-  const targetIds = () => frames(s.selection.length ? s.selection : s.cursor ? [s.cursor] : []).map((m) => m.id);
-  const lockedTargets = frames(s.selection.length ? s.selection : s.cursor ? [s.cursor] : []).filter((m) => m.locked).length;
-  const moreItems: MenuItem[] = [
-    { label: mobile ? t.importPhotos : t.openFolder, icon: mobile ? "plus" : "folder", onSelect: switchFolder },
-    ...(mobile ? [] : [{ label: t.openFile, icon: "photo", onSelect: () => void openFile(t.photoFiles) } as MenuItem]),
-    ...(s.info?.apple_photos ? [{ label: `${t.applePhotosOpen}…`, icon: "allPhotos", onSelect: () => act.setSheet("photos") } as MenuItem] : []),
-    ...(mobile ? [{ label: t.selectPhotos, icon: "check", onSelect: () => setSelecting(true) } as MenuItem] : []),
-    { label: t.refresh, icon: "refresh", onSelect: () => void act.refresh(true) },
-    "divider",
-    { section: t.passTitle },
-    { label: t.passFirst, icon: "play", onSelect: () => act.startPass("unseen") },
-    { label: t.passSecond, icon: "pause", onSelect: () => act.startPass("later") },
-    { label: saveStatus.text, icon: "save", onSelect: saveStatus.failed ? act.retrySession : () => act.openSettings("general") },
-    { section: t.sidebarTools },
-    { label: t.actions.copyEdits, icon: "copy", onSelect: () => act.copyEdits(targetIds()[0]) },
-    { label: t.actions.pasteEdits, icon: "sliders", onSelect: () => act.pasteEdits(targetIds()) },
-    ...(!mobile ? [{ label: t.moreEditors, icon: "openIn", items: editorChoices(frames(s.selection.length ? s.selection : s.cursor ? [s.cursor] : [])) } as MenuItem] : []),
-    { label: t.transferTitle, icon: "transfer", onSelect: () => act.setSheet("transfer") },
-    ...(mobile ? [] : [{ label: t.findRaw, icon: "raw", onSelect: () => act.setSheet("findraw") } as MenuItem]),
-    ...(mobile ? [] : [{ label: `${t.renameTitle}…`, icon: "rename", onSelect: () => act.setSheet("rename") } as MenuItem]),
-    ...(s.renamed ? [{ label: t.undoRename(s.renamed.count), icon: "undo", onSelect: () => void act.undoRename() } as MenuItem] : []),
-    "divider",
-    ...(lockedTargets ? [{ label: t.unlockN(lockedTargets), icon: "unlock", onSelect: () => act.unlockPhotos(targetIds()) } as MenuItem] : []),
-    { label: t.deleteSelected, icon: "trash", danger: true, onSelect: () => act.deletePhotos(targetIds()) },
-    ...(counts.rejected ? [{ label: t.deleteRejected(counts.rejected), icon: "trash", danger: true, onSelect: deleteRejected } as MenuItem] : []),
-    "divider",
-    { label: t.settings, icon: "gear", onSelect: () => act.setSheet("settings") },
-    ...(mobile ? [] : [{ label: t.keysTitle, icon: "keyboard", onSelect: () => act.setSheet("keys") } as MenuItem]),
-    { label: t.help, icon: "help", onSelect: () => act.setSheet("help") },
-  ];
-
   const lookLabel = (id: string | null) => (!id ? "" : id === NO_LOOK ? t.original : (lookNames.get(id) ?? id));
 
   // The bar for acting on several photos at once.
@@ -1297,7 +1278,7 @@ export function Library() {
   const sharedRating = chosen.length && chosen.every((id) => (s.ratings[id] || 0) === (s.ratings[chosen[0]] || 0)) ? s.ratings[chosen[0]] || 0 : 0;
   const flagAll = (value: number) => chosen.length && act.flag(chosen, value);
   // Like a look from the toolbar, a tag goes on what is selected, or on the photo the keys act on.
-  const tagTargets = useMemo(() => frames(s.selection.length ? s.selection : s.cursor ? [s.cursor] : []), [frames, s.selection, s.cursor]);
+  const targets = useMemo(() => frames(s.selection.length ? s.selection : s.cursor ? [s.cursor] : []), [frames, s.selection, s.cursor]);
   const anyFilter =
     s.filter !== "all" ||
     s.starFilter.length > 0 ||
@@ -1320,31 +1301,24 @@ export function Library() {
     const anyFlagged = members.some((m) => flagOf(s.flags, m) !== 0);
     const commonRating = members.every((m) => (s.ratings[m.id] || 0) === (s.ratings[first.id] || 0)) ? s.ratings[first.id] || 0 : 0;
     const lockedCount = members.filter((m) => m.locked).length;
-    const tagItems: MenuItem[] = s.tags.length
-      ? [
-          "divider",
-          { section: t.tags },
-          ...s.tags.slice(0, 6).map((tag) => {
-            const on = members.every((m) => tagsOf(s.tagged, m).includes(tag.id));
-            return {
-              label: tag.name,
-              badge: <TagDot color={tag.color} />,
-              checked: on,
-              onSelect: () => void act.tag(ids, tag.id, !on),
-            };
-          }),
-        ]
-      : [];
+    const taggedCounts = new Map<string, number>();
+    for (const m of members) for (const id of tagsOf(s.tagged, m)) taggedCounts.set(id, (taggedCounts.get(id) ?? 0) + 1);
+    const tagItems = s.tags.map((tag) => ({
+      label: tag.name,
+      badge: <TagDot color={tag.color} />,
+      toggle: true,
+      checked: taggedCounts.get(tag.id) === members.length ? true : taggedCounts.has(tag.id) ? "mixed" as const : false,
+      onSelect: () => void act.tag(ids, tag.id),
+    }));
+    const hint = (binding: string) => binding ? keyCaps(binding).join("") : undefined;
     return [
-      { label: t.actions.defer, icon: "pause", onSelect: () => act.defer(ids) },
-      { label: t.actions.copyEdits, icon: "copy", onSelect: () => act.copyEdits(first.id) },
-      { label: t.actions.pasteEdits, icon: "sliders", onSelect: () => act.pasteEdits(ids) },
       { label: t.openPhoto, icon: "photo", hint: "↩", onSelect: () => act.openViewer(first.id) },
-      ...(ids.length > 1 ? [{ label: ids.length > MAX_PANES ? t.compareReview(ids.length) : t.compareSelected, icon: "compare", onSelect: () => act.openViewer(ids[0], ids) } as MenuItem] : []),
+      ...(ids.length > 1 ? [{ label: ids.length > MAX_PANES ? t.compareReview(ids.length) : t.compareSelected, icon: "compare", hint: hint(s.keys.compare), onSelect: () => act.openViewer(ids[0], ids) } as MenuItem] : []),
       "divider",
-      { label: t.pick, icon: "check", checked: allPicked, onSelect: () => act.flag(ids, allPicked ? 0 : 1) },
-      { label: t.reject, icon: "x", checked: allRejected, onSelect: () => act.flag(ids, allRejected ? 0 : -1) },
-      ...(anyFlagged ? [{ label: t.actions.unflag, icon: "flagOff", onSelect: () => act.flag(ids, 0) } as MenuItem] : []),
+      { label: t.pick, icon: "check", toggle: true, checked: allPicked, hint: hint(s.keys.pick), onSelect: () => act.flag(ids, allPicked ? 0 : 1) },
+      { label: t.reject, icon: "x", toggle: true, checked: allRejected, hint: hint(s.keys.reject), onSelect: () => act.flag(ids, allRejected ? 0 : -1) },
+      ...(anyFlagged ? [{ label: t.actions.unflag, icon: "flagOff", hint: hint(s.keys.unflag), onSelect: () => act.flag(ids, 0) } as MenuItem] : []),
+      { label: t.actions.defer, icon: "pause", hint: hint(s.keys.defer), onSelect: () => act.defer(ids) },
       {
         custom: (
           <div className="ctx-rate">
@@ -1360,27 +1334,39 @@ export function Library() {
           </div>
         ),
       },
-      ...tagItems,
+      { label: t.tags, icon: "tag", search: listSearch(tagItems, t.menuGroups.searchTags, t.menuGroups.empty), items: [
+        ...tagItems,
+        ...(tagItems.length ? ["divider" as const] : []),
+        { label: t.tagNew, icon: "plus", onSelect: () => tagMenu.current?.open() },
+        ...(tagItems.length ? [{ label: t.tagManage, icon: "sliders", onSelect: () => tagMenu.current?.open(true) } as MenuItem] : []),
+      ] },
       "divider",
-      { label: t.actions.rotateRight, icon: "rotate", onSelect: () => act.turn(ids, 1) },
-      { label: t.copyImage, icon: "copy", onSelect: () => void copyPicture(first) },
-      ...(s.info?.platform === "windows" ? [{ label: t.copyFiles(ids.length), icon: "folder", onSelect: () => void copyOriginals(ids) } as MenuItem] : []),
-      { label: t.revealIn(s.info?.platform), icon: "folder", onSelect: () => void revealItemInDir(first.id).catch((why) => act.notify(String(why))) },
-      { label: t.actions.editor, icon: "openIn", onSelect: () => void editIn(members) },
-      ...editorChoices(members).slice(0, -1),
+      { label: t.menuGroups.edit, icon: "sliders", items: [
+        { label: t.actions.copyEdits, icon: "copy", hint: hint(s.keys.copyEdits), onSelect: () => act.copyEdits(first.id) },
+        { label: t.actions.pasteEdits, icon: "sliders", hint: hint(s.keys.pasteEdits), onSelect: () => act.pasteEdits(ids) },
+        "divider",
+        { label: t.actions.rotateLeft, hint: hint(s.keys.rotateLeft), onSelect: () => act.turn(ids, -1) },
+        { label: t.actions.rotateRight, hint: hint(s.keys.rotateRight), onSelect: () => act.turn(ids, 1) },
+      ] },
+      { label: t.menuGroups.editors, icon: "openIn", items: editorChoices(members) },
+      { label: t.menuGroups.files, icon: "folder", items: [
+        { label: t.copyImage, icon: "copy", hint: hint(s.keys.copy), onSelect: () => void copyPicture(first) },
+        ...(s.info?.platform === "windows" ? [{ label: t.copyFiles(ids.length), icon: "folder", onSelect: () => void copyOriginals(ids) } as MenuItem] : []),
+        { label: t.revealIn(s.info?.platform), icon: "folder", hint: hint(s.keys.reveal), onSelect: () => void revealItemInDir(first.id).catch((why) => act.notify(String(why))) },
+        ...(lockedCount ? [{ label: t.unlockN(lockedCount), icon: "unlock", onSelect: () => act.unlockPhotos(ids) } as MenuItem] : []),
+      ] },
       { label: ids.length > 1 ? t.exportSelected : t.export, icon: "export", onSelect: () => act.setSheet("exportSelection") },
       "divider",
-      ...(lockedCount ? [{ label: t.unlockN(lockedCount), icon: "unlock", onSelect: () => act.unlockPhotos(ids) } as MenuItem] : []),
-      { label: t.delete, icon: "trash", danger: true, onSelect: () => act.deletePhotos(ids) },
+      { label: t.delete, icon: "trash", danger: true, hint: hint(s.keys.delete), onSelect: () => act.deletePhotos(ids) },
     ];
-  }, [ctxMenu, s.selection, s.flags, s.ratings, s.tags, s.tagged, s.turns, s.info?.platform, frames, t]);
+  }, [ctxMenu, s.selection, s.flags, s.ratings, s.tags, s.tagged, s.keys, s.info?.platform, frames, t]);
 
   const pickedPct = counts.total ? (counts.picked / counts.total) * 100 : 0;
   const rejectedPct = counts.total ? (counts.rejected / counts.total) * 100 : 0;
   const culledPct = counts.total ? Math.round(((counts.picked + counts.rejected) / counts.total) * 100) : 0;
 
   // Library Quick Inspector target: selected items (or cursor item when none selected).
-  const inspectedMembers = useMemo(() => frames(s.selection.length ? s.selection : s.cursor ? [s.cursor] : []), [frames, s.selection, s.cursor]);
+  const inspectedMembers = targets;
   const inspectedSingle = inspectedMembers.length === 1 ? inspectedMembers[0] : null;
   const inspectedId = inspectedSingle?.id ?? null;
   useEffect(() => {
@@ -1431,12 +1417,14 @@ export function Library() {
     name: preset.name, filters: presetFilters(preset, s.tags),
   })), [tools.presets, s.tags]);
   const selectedFilters = savedFilters.length ? JSON.stringify(libraryFilters(s)) : "";
+  const presetChoices = savedFilters.map(({ name, filters }) => ({
+    label: name, disabled: !filters, hint: !filters ? t.libraryTools.missingTags : undefined,
+    checked: JSON.stringify(filters) === selectedFilters,
+    onSelect: () => { if (filters) act.applyLibraryFilters(filters); },
+  }));
+  const presetSearch = listSearch(presetChoices, t.menuGroups.searchPresets, t.menuGroups.empty);
   const presetItems: MenuItem[] = [
-    ...savedFilters.map(({ name, filters }) => ({
-      label: name, disabled: !filters, hint: !filters ? t.libraryTools.missingTags : undefined,
-      checked: JSON.stringify(filters) === selectedFilters,
-      onSelect: () => { if (filters) act.applyLibraryFilters(filters); },
-    })),
+    ...presetChoices,
     ...(savedFilters.length ? ["divider" as const] : []),
     { label: t.libraryTools.newPreset, icon: "plus", onSelect: () => setPanel("presets") },
     ...(savedFilters.length ? [{ label: t.libraryTools.editPresets, icon: "sliders", onSelect: () => setPanel("presets") } as MenuItem] : []),
@@ -1461,10 +1449,10 @@ export function Library() {
   const buttons: Record<Tool, React.ReactNode> = {
     size: slider,
     aspect: <IconButton icon={s.gridAspect === "square" ? "gridSquare" : "gridFit"} size={17} label={t.gridToggleTip(s.gridAspect)} active={s.gridAspect === "square"} onClick={toggleShape} />,
-    sort: <Menu label={t.sort} items={viewItems} className={customSort ? "on" : ""} button={<Icon name="sort" />} />,
+    sort: <Menu label={t.menuGroups.sort} items={viewItems} className={customSort ? "on" : ""} button={<Icon name="sort" />} />,
     looks: <Menu label={t.lookApply} items={lookMenu.items} search={lookMenu.search} button={<Icon name="look" />} />,
-    tags: <TagMenu ref={tagMenu} label={t.tagApply} targets={tagTargets} />,
-    presets: <Menu label={t.libraryTools.presets} items={presetItems} button={<Icon name="pin" size={17} />} />,
+    tags: <TagMenu ref={tagMenu} label={t.tagApply} targets={targets} />,
+    presets: <Menu label={t.libraryTools.presets} items={presetItems} search={presetSearch} button={<Icon name="pin" size={17} />} />,
     inspector: <IconButton icon="inspector" size={17} label={showInspector ? t.libInspectorHide : t.libInspectorShow} active={showInspector} keys={["Tab"]} onClick={toggleInspector} />,
     export: mobile || box.width < 510 ? <IconButton icon="export" label={t.export} onClick={showExport} /> : (
       <button className="toolbar-export" aria-label={t.export} {...tipProps(t.export)} onClick={showExport}>
@@ -1476,27 +1464,84 @@ export function Library() {
     redo: <IconButton icon="undo" className="redo-tool" label={t.redoEdit} onClick={act.redoEdit} keys={["Mod+Shift+Z"]} />,
     names: <IconButton icon="rename" label={t.fileNames} onClick={toggleNames} active={s.fileNames} />,
   };
-  const hiddenItems: Partial<Record<Tool, MenuItem>> = {
-    size: { label: t.size, items: [{ custom: slider }] },
-    aspect: { label: t.gridToggleTip(s.gridAspect), icon: "gridSquare", onSelect: toggleShape },
-    sort: { label: t.sort, icon: "sort", items: viewItems },
-    looks: { label: t.lookApply, icon: "look", items: lookMenu.items },
-    tags: { label: t.tagApply, icon: "tag", onSelect: () => tagMenu.current?.open() },
-    presets: { label: t.libraryTools.presets, icon: "pin", items: presetItems },
-    export: { label: t.export, icon: "export", onSelect: showExport },
-    inspector: !narrowWin ? { label: toolLabel.inspector, icon: "inspector", onSelect: toggleInspector } : undefined,
-    undo: { label: t.undoEdit, icon: "undo", onSelect: act.undoEdit },
-    redo: { label: t.redoEdit, icon: "forward", onSelect: act.redoEdit },
-    names: { label: t.fileNames, checked: s.fileNames, onSelect: toggleNames },
-  };
-  const hidden = available.flatMap((k) => !customTools.includes(k) && hiddenItems[k] ? [hiddenItems[k]!] : []);
-  const menu: MenuItem[] = [
-    { label: t.libraryTools.toolbar, icon: "sliders", onSelect: () => setPanel("toolbar") },
-    { label: t.libraryTools.captions, icon: "camera", onSelect: () => setPanel("captions") },
-    ...(!mobile && tools.tipsHidden ? [{ label: t.libraryTools.showTips, icon: "keyboard", onSelect: () => configure({ tipsHidden: false }) } as MenuItem] : []),
-    ...hidden,
-    "divider", ...moreItems,
+  // Hidden buttons return under the same category on narrow windows and after customization.
+  const hidden = (tool: Tool) => available.includes(tool) && !customTools.includes(tool);
+  const locked = targets.filter((item) => item.locked).length;
+  const targetIds = () => targets.map((item) => item.id);
+  const hiddenHistory: MenuItem[] = [];
+  if (hidden("undo")) hiddenHistory.push({ label: t.undoEdit, icon: "undo", onSelect: act.undoEdit });
+  if (hidden("redo")) hiddenHistory.push({ label: t.redoEdit, icon: "forward", onSelect: act.redoEdit });
+  const editItems: MenuItem[] = [
+    ...hiddenHistory,
+    ...(hiddenHistory.length ? ["divider" as const] : []),
+    { label: t.actions.copyEdits, icon: "copy", disabled: !targets.length, onSelect: () => act.copyEdits(targets[0].id) },
+    { label: t.actions.pasteEdits, icon: "sliders", disabled: !targets.length, onSelect: () => act.pasteEdits(targetIds()) },
   ];
+  if (hidden("looks")) editItems.push({ label: t.lookApply, icon: "look", ...lookMenu });
+  if (hidden("tags")) editItems.push({ label: t.tags, icon: "tag", onSelect: () => tagMenu.current?.open() });
+  if (!mobile) editItems.push({ label: t.menuGroups.editors, icon: "openIn", items: editorChoices(targets), disabled: !targets.length });
+
+  const displayItems: MenuItem[] = [];
+  if (hidden("size")) displayItems.push({ section: t.size }, { custom: slider }, "divider");
+  if (hidden("aspect")) displayItems.push({ label: t.gridToggleTip(s.gridAspect), icon: "gridSquare", onSelect: toggleShape });
+  if (hidden("inspector") && !narrowWin) displayItems.push({ label: toolLabel.inspector, checked: showInspector, onSelect: toggleInspector });
+  displayItems.push(
+    { label: t.fileNames, checked: s.fileNames, keepOpen: true, onSelect: toggleNames },
+    { label: t.libraryTools.captions, icon: "camera", onSelect: () => setPanel("captions") },
+    "divider",
+    { label: t.libraryTools.toolbar, icon: "sliders", onSelect: () => setPanel("toolbar") },
+  );
+  if (!mobile && tools.tipsHidden) displayItems.push({ label: t.libraryTools.showTips, icon: "keyboard", onSelect: () => configure({ tipsHidden: false }) });
+
+  const fileItems: MenuItem[] = [];
+  if (mobile) fileItems.push({ label: t.transferTitle, icon: "transfer", onSelect: () => act.setSheet("transfer") });
+  else fileItems.push(
+    { label: t.findRaw, icon: "raw", onSelect: () => act.setSheet("findraw") },
+    { label: `${t.renameTitle}…`, icon: "rename", onSelect: () => act.setSheet("rename") },
+  );
+  if (s.renamed) {
+    const count = s.renamed.count;
+    fileItems.push({ label: t.undoRename(count), icon: "undo", onSelect: () => void act.undoRename() });
+  }
+  if (locked) fileItems.push({ label: t.unlockN(locked), icon: "unlock", onSelect: () => act.unlockPhotos(targetIds()) });
+  fileItems.push("divider", { label: t.deleteSelected, icon: "trash", danger: true, disabled: !targets.length, onSelect: () => act.deletePhotos(targetIds()) });
+  if (counts.rejected) fileItems.push({ label: t.deleteRejected(counts.rejected), icon: "trash", danger: true, onSelect: deleteRejected });
+
+  const menu: MenuItem[] = [];
+  if (mobile) menu.push(
+    { label: t.selectPhotos, icon: "check", onSelect: () => setSelecting(true) },
+    { label: t.importPhotos, icon: "plus", onSelect: switchFolder },
+  );
+  else menu.push({ label: t.menuGroups.open, icon: "folder", items: [
+    { label: t.openFolder, icon: "folder", onSelect: switchFolder },
+    { label: t.openFile, icon: "photo", onSelect: () => void openFile(t.photoFiles) },
+    ...(s.info?.apple_photos ? [{ label: `${t.applePhotosOpen}…`, icon: "allPhotos", onSelect: () => act.setSheet("photos") } as MenuItem] : []),
+    "divider",
+    { label: t.transferTitle, icon: "transfer", onSelect: () => act.setSheet("transfer") },
+  ] });
+  if (hidden("refresh")) menu.push({ label: t.refresh, icon: "refresh", onSelect: () => void act.refresh(true) });
+  if (hidden("export")) menu.push({ label: t.export, icon: "export", onSelect: showExport });
+  menu.push(
+    "divider",
+    { label: t.passTitle, icon: "play", items: [
+      { label: t.passFirst, icon: "play", hint: String(passCounts.unseen), onSelect: () => act.startPass("unseen") },
+      { label: t.passSecond, icon: "pause", hint: String(passCounts.later), onSelect: () => act.startPass("later") },
+      "divider",
+      { label: saveStatus.text, icon: saveStatus.failed ? "refresh" : "save", hint: saveStatus.failed ? t.retry : undefined, onSelect: saveStatus.failed ? act.retrySession : () => act.openSettings("storage") },
+    ] },
+    { label: t.menuGroups.edit, icon: "sliders", items: editItems },
+    { label: t.menuGroups.files, icon: "photo", items: fileItems },
+    "divider",
+  );
+  if (hidden("sort")) menu.push({ label: t.menuGroups.sort, icon: "sort", items: viewItems });
+  if (hidden("presets")) menu.push({ label: t.libraryTools.presets, icon: "pin", items: presetItems, search: presetSearch });
+  menu.push(
+    { label: t.menuGroups.display, icon: "gridSquare", items: displayItems },
+    { label: t.settings, icon: "gear", onSelect: () => act.setSheet("settings") },
+    "divider",
+  );
+  if (!mobile) menu.push({ label: t.keysTitle, icon: "keyboard", onSelect: () => act.setSheet("keys") });
+  menu.push({ label: t.help, icon: "help", onSelect: () => act.setSheet("help") });
 
   return (
     <div className={`library ${showSidebar ? "with-sidebar" : ""} ${showInspector ? "with-inspector" : ""}`}>
@@ -1905,7 +1950,7 @@ export function Library() {
                 />
               )}
               {!s.tree && !showSidebar && s.deep && folders.length > 1 && (
-                <Menu label={t.subfolderPick} align="left" items={folderItems} button={<Icon name="tree" />} className={s.subfolder != null ? "on" : ""} />
+                <Menu label={t.subfolderPick} align="left" items={folderItems} search={listSearch(folderChoices, t.folderFind, t.menuGroups.empty)} button={<Icon name="tree" />} className={s.subfolder != null ? "on" : ""} />
               )}
               {!showSidebar && (
                 <Menu
@@ -2089,7 +2134,7 @@ export function Library() {
           )}
         </div>
 
-        {ctxMenu && !s.viewing && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxItems} onClose={() => setCtxMenu(null)} />}
+        {ctxMenu && !s.viewing && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} label={t.selectedCount(chosen.length)} items={ctxItems} onClose={() => setCtxMenu(null)} />}
 
         {bar && (
           <div className="selection-bar glass" role="toolbar" aria-label={t.selectedCount(chosen.length)}>

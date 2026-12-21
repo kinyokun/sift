@@ -1,12 +1,15 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, NO_LOOK, type LookInfo, type PresetKey } from "./api";
-import type { Dict } from "./i18n";
+import { stringsFor, type Dict } from "./i18n";
 import { useStore, type LookMeta, type LookSort } from "./store";
-import type { MenuItem } from "../ui/controls";
+import type { MenuItem, MenuSearch } from "../ui/controls";
 
 const NO_META: LookMeta = {};
 /** A picker with more looks than this, or with groups, puts them one level down. */
 const FLAT_MAX = 10;
+const DIRECT_PINS = 3;
+const DIRECT_GROUPS = 3;
+export const SEARCH_GROUPS_AT = 8;
 /** Looks listed as used lately. */
 const RECENT_MAX = 12;
 
@@ -130,7 +133,7 @@ export function removeGroup(name: string) {
 /** Asks for look files and adds them to the library, saying how many came in. */
 export async function importLooks(): Promise<void> {
   const st = useStore.getState();
-  const picked = await open({ multiple: true, filters: [{ name: "Looks", extensions: ["cube", "CUBE", "3dl", "3DL", "vlt", "VLT", "png", "PNG", "np3", "NP3"] }] });
+  const picked = await open({ multiple: true, filters: [{ name: stringsFor(st.settings.lang).looks, extensions: ["cube", "CUBE", "3dl", "3DL", "vlt", "VLT", "png", "PNG", "np3", "NP3"] }] });
   const sources = Array.isArray(picked) ? picked : picked ? [picked] : [];
   if (!sources.length) return;
   try {
@@ -195,8 +198,8 @@ export async function saveCameraLooks(files: string[]): Promise<void> {
   st.notify(`cameraLooksSaved:${added.length}:${ids.size}`);
 }
 
-/** The look menu of the viewer and the grid. Pinned looks stand at the top; with many looks or with groups the
- * rest are a level down (starred, recently used, each group, all), and a search field finds any of them. */
+/** The look menu of the viewer and grid. Keep a short library flat and
+ * preserve direct access to pinned looks and search in a larger one. */
 export function lookPicker(opts: {
   t: Dict;
   library: LookInfo[];
@@ -208,9 +211,11 @@ export function lookPicker(opts: {
   /** Offer the original (no look); with \`false\` it is left out. */
   original: boolean;
   pick: (look: string | null) => void;
-  /** Entries after the looks: the look wall, saving the photo's own, import, the library. */
+  /** The viewer's wall, available without scrolling through the library. */
+  compare?: MenuItem;
+  /** Entries after the looks: saving the photo's own, import, the library. */
   extra: MenuItem[];
-}): { items: MenuItem[]; search?: { placeholder: string; find: (query: string) => MenuItem[] } } {
+}): { items: MenuItem[]; search?: MenuSearch } {
   const { t, library, meta, groups, sort, current, pick } = opts;
   const item = (l: LookInfo): MenuItem => ({
     label: lookName(l, t),
@@ -222,34 +227,68 @@ export function lookPicker(opts: {
   const head: MenuItem[] = [
     { label: t.lookAsShot, checked: current === null, onSelect: () => pick(null) },
     ...(opts.original ? [{ label: t.original, checked: current === NO_LOOK, onSelect: () => pick(NO_LOOK) }] : []),
+    ...(opts.compare ? [opts.compare] : []),
   ];
-  const usedGroups = groups.filter((g) => library.some((l) => metaOf(meta, l.id).group === g));
-  const tail: MenuItem[] = ["divider", ...opts.extra];
+  const tail: MenuItem[] = opts.extra.length ? ["divider", ...opts.extra] : [];
+  // Partition a single sorted list instead of scanning and sorting it once per group.
+  const byGroup = new Map(groups.map((name) => [name, [] as LookInfo[]]));
+  const ungrouped: LookInfo[] = [];
+  for (const look of sorted) {
+    const group = metaOf(meta, look.id).group;
+    const bucket = group ? byGroup.get(group) : undefined;
+    (bucket ?? ungrouped).push(look);
+  }
+  const usedGroups = [...byGroup].filter(([, looks]) => looks.length);
   if (library.length <= FLAT_MAX && !usedGroups.length) {
     return { items: [...head, ...(sorted.length ? ["divider" as const] : []), ...sorted.map(item), ...tail] };
   }
-  const level = (c: Collection): MenuItem | null => {
-    const looks = collectionLooks(library, meta, c, groups, sort, t);
-    if (!looks.length) return null;
-    return { label: collectionName(c, t), icon: c === "starred" ? "star" : c === "recent" ? "undo" : c.startsWith("group:") ? "folder" : "look", hint: String(looks.length), checked: looks.some((l) => l.id === current), items: looks.map(item) };
-  };
-  const pinned = sorted.filter((l) => metaOf(meta, l.id).pinned);
-  const levels = [
-    level("starred"),
-    level("recent"),
-    ...usedGroups.map((g) => level(`group:${g}`)),
-    ...(usedGroups.length ? [level("ungrouped")] : []),
-    level("all"),
-  ].filter((x): x is MenuItem => !!x);
-  const q = (s: string) => s.toLocaleLowerCase();
-  return {
-    items: [...head, "divider", ...(pinned.length ? [{ section: t.lookPinned } as MenuItem, ...pinned.map(item), "divider" as const] : []), ...levels, ...tail],
-    search: {
-      placeholder: t.filterLooks,
-      find: (query) => {
-        const found = sorted.filter((l) => q(lookName(l, t)).includes(q(query)) || q(metaOf(meta, l.id).note ?? "").includes(q(query)));
-        return found.length ? found.map(item) : [{ label: t.noMatchingLooks, disabled: true, onSelect: () => {} }];
-      },
+  const search = (looks: LookInfo[]): MenuSearch => ({
+    placeholder: t.filterLooks,
+    find: (query) => {
+      const q = query.trim().toLocaleLowerCase();
+      const found = looks.filter((l) => {
+        const m = metaOf(meta, l.id);
+        return [lookName(l, t), m.note, m.group].some((value) => value?.toLocaleLowerCase().includes(q));
+      });
+      return found.length ? found.map(item) : [{ label: t.noMatchingLooks, disabled: true, onSelect: () => {} }];
     },
-  };
+  });
+  const level = (label: string, icon: string, looks: LookInfo[]) => ({
+    label, icon, hint: String(looks.length), checked: looks.some((l) => l.id === current), items: looks.map(item),
+    search: looks.length > FLAT_MAX ? search(looks) : undefined,
+  });
+  const pinned = sorted.filter((l) => metaOf(meta, l.id).pinned);
+  const starred = sorted.filter((l) => metaOf(meta, l.id).starred);
+  const recent = collectionLooks(library, meta, "recent", groups, sort, t);
+  const items: MenuItem[] = [...head, "divider"];
+  if (pinned.length) {
+    items.push({ section: t.lookPinned });
+    if (pinned.length > DIRECT_PINS + 1) {
+      items.push(...pinned.slice(0, DIRECT_PINS).map(item), level(t.otherPinnedLooks, "pin", pinned.slice(DIRECT_PINS)));
+    } else items.push(...pinned.map(item));
+    items.push("divider");
+  }
+  if (starred.length) items.push(level(t.lookCollections.starred, "star", starred));
+  if (recent.length) items.push(level(t.lookCollections.recent, "undo", recent));
+  if (usedGroups.length) {
+    const folders = usedGroups.map(([name, looks]) => level(name, "folder", looks));
+    // Keep a user-created group called "Starred" distinct from the built-in collection.
+    const reserved = new Set([t.lookCollections.starred, t.lookCollections.recent, t.lookCollections.all, t.lookCollections.ungrouped, t.otherPinnedLooks]);
+    if (folders.length > DIRECT_GROUPS || folders.some((folder) => reserved.has(folder.label))) {
+      items.push({
+        label: t.lookGroups, icon: "folder", hint: String(folders.length), checked: folders.some((f) => f.checked), items: folders,
+        search: folders.length < SEARCH_GROUPS_AT ? undefined : {
+          placeholder: t.findLookGroup,
+          find: (query) => {
+            const q = query.trim().toLocaleLowerCase();
+            const found = folders.filter((f) => f.label.toLocaleLowerCase().includes(q));
+            return found.length ? found : [{ label: t.menuGroups.empty, disabled: true, onSelect: () => {} }];
+          },
+        },
+      });
+    } else items.push(...folders);
+    if (ungrouped.length) items.push(level(t.lookCollections.ungrouped, "look", ungrouped));
+  }
+  items.push(level(t.lookCollections.all, "look", sorted), ...tail);
+  return { items, search: search(sorted) };
 }

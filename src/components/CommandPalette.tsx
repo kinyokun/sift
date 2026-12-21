@@ -4,6 +4,7 @@ import { useT } from "../lib/i18n";
 import { lookName } from "../lib/looks";
 import { findPhotos, previewSearchHit } from "../lib/libraryTools";
 import { keyCaps } from "../lib/shortcuts";
+import { settingsTabs } from "../lib/settingsTabs";
 import { framesOf, lookOf, useStore, visibleEntries, type ThemeMode } from "../lib/store";
 import { Icon } from "../ui/Icon";
 import { TagDot } from "./Tags";
@@ -357,6 +358,18 @@ export function CommandPalette() {
       });
     }
 
+    // Keep the initial list short. Search can jump straight to the pane for a preference.
+    for (const tab of settingsTabs(t, mobile)) {
+      list.push({
+        id: `settings-${tab.value}`,
+        group: t.settings,
+        label: tab.label,
+        icon: tab.icon,
+        keywords: tab.keywords,
+        run: () => st.openSettings(tab.value),
+      });
+    }
+
     // 3. Library Filters (when folder is open)
     if (folder) {
       list.push(
@@ -566,7 +579,7 @@ export function CommandPalette() {
     if (!open) return [];
     const q = query.trim().toLowerCase();
     const matched = !q
-      ? commands.slice(0, 18)
+      ? commands.filter((command) => command.group !== t.settings).slice(0, 18)
       : commands.filter((c) => {
           const hay = `${c.label} ${c.sub ?? ""} ${c.keywords ?? ""} ${c.group}`.toLowerCase();
           return q.split(/\s+/).every((part) => hay.includes(part));

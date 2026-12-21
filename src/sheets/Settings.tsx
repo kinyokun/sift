@@ -1,9 +1,10 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PRESETS, api, shotKey } from "../lib/api";
 import { chooseEditor, editorName, editorList } from "../lib/editor";
 import { addPresets, importLooks } from "../lib/looks";
 import { resolveLang, useT } from "../lib/i18n";
+import { settingsTabs } from "../lib/settingsTabs";
 import privacyZh from "../../PRIVACY.md?raw";
 import privacyEn from "../../PRIVACY.en.md?raw";
 import { ACTIONS, DEFAULT_KEYS, KEY_STYLES, keyStyleOf, type KeyStyle, comboOf, keyCaps, type Action } from "../lib/shortcuts";
@@ -358,33 +359,212 @@ function InspectorSettings() {
   );
 }
 
-export function SettingsSheet({ onClose }: { onClose: () => void }) {
+function GeneralSettings() {
   const t = useT();
   const settings = useStore((s) => s.settings);
-  const info = useStore((s) => s.info);
   const setSettings = useStore((s) => s.setSettings);
-  const initialTab = useStore((s) => s.settingsTab);
-  const [tab, setTab] = useState<Tab>(initialTab);
-  useEffect(() => {
-    setTab(initialTab);
-  }, [initialTab]);
-  const [capturing, setCapturing] = useState<Action | null>(null);
-  const keyStyle = keyStyleOf(settings.keys);
-  const [keyQuery, setKeyQuery] = useState("");
-  const [privacyOpen, setPrivacyOpen] = useState(false);
+  const mobile = useStore((s) => s.info?.mobile);
+  const themes = [
+    { value: "auto", label: t.themeAuto },
+    { value: "light", label: t.themeLight },
+    { value: "dark", label: t.themeDark },
+  ] as const;
+  return (
+    <div className="form">
+      <h4>{t.appearance}</h4>
+      <Segmented
+        className="settings-themes"
+        value={settings.theme}
+        options={themes.map(({ value, label }) => ({
+          value,
+          label: (
+            <>
+              <span className={`settings-preview theme-${value}`} aria-hidden="true">
+                <span /><span /><span />
+              </span>
+              {label}
+            </>
+          ),
+        }))}
+        onChange={(theme) => setSettings({ theme })}
+      />
+      <div className="group">
+        <Row label={t.language}>
+          <Segmented
+            value={settings.lang}
+            options={[
+              { value: "auto", label: t.langAuto },
+              { value: "zh", label: "中文" },
+              { value: "en", label: "English" },
+            ]}
+            onChange={(lang) => setSettings({ lang })}
+          />
+        </Row>
+        {!mobile && (
+          <Row label={t.gridStyle}>
+            <Segmented
+              value={settings.gridAspect}
+              options={[
+                { value: "fit", label: t.gridFit },
+                { value: "square", label: t.gridSquare },
+              ]}
+              onChange={(gridAspect) => setSettings({ gridAspect })}
+            />
+          </Row>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function LibrarySettings() {
+  const t = useT();
+  const settings = useStore((s) => s.settings);
+  const setSettings = useStore((s) => s.setSettings);
+  const mobile = useStore((s) => s.info?.mobile);
+  const reload = () => useStore.getState().reload();
+  return (
+    <div className="form">
+      <h4>{t.settingsCulling}</h4>
+      <div className="group">
+        <Row label={t.autoAdvance}>
+          <Toggle label={t.autoAdvance} checked={settings.autoAdvance} onChange={(autoAdvance) => setSettings({ autoAdvance })} />
+        </Row>
+        <Row label={t.keepSelectionOnFilter} hint={t.keepSelectionOnFilterHint}>
+          <Toggle label={t.keepSelectionOnFilter} checked={settings.keepSelectionOnFilter} onChange={(keepSelectionOnFilter) => setSettings({ keepSelectionOnFilter })} />
+        </Row>
+      </div>
+      <h4>{t.settingsFiles}</h4>
+      <div className="group">
+        {!mobile && (
+          <Row label={t.folderView} hint={t.folderViewHint}>
+            <Segmented
+              value={settings.folderView}
+              options={[
+                { value: "tree", label: t.folderViewTree },
+                { value: "flat", label: t.folderViewFlat },
+              ]}
+              onChange={(view) => useStore.getState().setFolderView(view)}
+            />
+          </Row>
+        )}
+        <Row label={t.pairRaw}>
+          <Toggle label={t.pairRaw} checked={settings.pair} onChange={(pair) => (setSettings({ pair }), reload())} />
+        </Row>
+        <Row label={t.preferRaw} hint={t.preferRawHint}>
+          <Toggle label={t.preferRaw} checked={settings.preferRaw} onChange={(preferRaw) => (setSettings({ preferRaw }), reload())} />
+        </Row>
+      </div>
+    </div>
+  );
+}
+
+function ViewerSettings() {
+  const t = useT();
+  const settings = useStore((s) => s.settings);
+  const setSettings = useStore((s) => s.setSettings);
+  const info = useStore((s) => s.info);
+  const wheel = wheelModeOf(settings, info?.platform);
+  return (
+    <div className="form">
+      <h4>{t.settingsDisplay}</h4>
+      <div className="group">
+        <Row label={t.showHdr} hint={t.showHdrHint}>
+          <Toggle label={t.showHdr} checked={settings.showHdr} onChange={(showHdr) => setSettings({ showHdr })} />
+        </Row>
+        <Row label={t.autoDevelop} hint={t.autoDevelopHint}>
+          <Toggle label={t.autoDevelop} checked={settings.autoDevelop} onChange={(autoDevelop) => setSettings({ autoDevelop })} />
+        </Row>
+        <Row label={t.upscale} hint={t.upscaleHint}>
+          <Toggle label={t.upscale} checked={settings.upscale} onChange={(upscale) => setSettings({ upscale })} />
+        </Row>
+        {!info?.mobile && (
+          <Row label={t.slideshowSeconds}>
+            <Segmented
+              value={String(settings.slideshowSeconds)}
+              options={SLIDESHOW_SECONDS.map((n) => ({ value: String(n), label: t.seconds(n) }))}
+              onChange={(n) => setSettings({ slideshowSeconds: Number(n) })}
+            />
+          </Row>
+        )}
+      </div>
+      {!info?.mobile && (
+        <>
+          <h4>{t.settingsMouse}</h4>
+          <div className="group">
+            <Row label={t.mouseWheel} hint={t.wheelHints[wheel]}>
+              <Segmented value={wheel} options={WHEEL_MODES.map((value) => ({ value, label: t.wheelModes[value] }))} onChange={(wheel) => setSettings({ wheel })} />
+            </Row>
+            <Row label={t.mouseDouble}>
+              <Segmented
+                value={settings.doubleClick}
+                options={DOUBLE_CLICKS.map((value) => ({ value, label: t.doubleClicks[value] }))}
+                onChange={(doubleClick) => setSettings({ doubleClick })}
+              />
+            </Row>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function EditorSettings() {
+  const t = useT();
+  const settings = useStore((s) => s.settings);
+  const setSettings = useStore((s) => s.setSettings);
+  const apps = editorList(settings);
+  return (
+    <div className="form">
+      <div className="group settings-editors">
+        {apps.map((app) => {
+          const name = editorName(app);
+          return (
+            <Row key={app} label={<span title={app}>{name}</span>}>
+              {settings.editor === app ? <span className="dim">{t.editorDefault}</span> : (
+                <button className="link" aria-description={t.settingsEditorDefault(name)} onClick={() => setSettings({ editor: app })}>
+                  {t.editorUse}
+                </button>
+              )}
+              <button className="link" aria-description={t.settingsEditorRemove(name)} onClick={() => {
+                const editors = apps.filter((entry) => entry !== app);
+                setSettings({ editors, editor: settings.editor === app ? editors[0] ?? null : settings.editor });
+              }}>{t.remove}</button>
+            </Row>
+          );
+        })}
+        <button type="button" className="row tappable settings-add-editor" onClick={() => void chooseEditor()}>
+          <Icon name="plus" size={15} />{t.editorAdd}
+        </button>
+      </div>
+      <p className="note">{t.settingsEditorHint}</p>
+      <div className="group">
+        <Row label={t.editorRaw} hint={t.editorRawHint}>
+          <Toggle label={t.editorRaw} checked={settings.editorRaw} onChange={(editorRaw) => setSettings({ editorRaw })} />
+        </Row>
+      </div>
+    </div>
+  );
+}
+
+function StorageSettings() {
+  const t = useT();
+  const info = useStore((s) => s.info);
+  const mobile = !!info?.mobile;
+  const settings = useStore((s) => s.settings);
+  const setSettings = useStore((s) => s.setSettings);
   const [workspaceBytes, setWorkspaceBytes] = useState<number | null>(null);
   const [confirm, setConfirm] = useState<"resume" | "ratings" | null>(null);
   const failures = useStore((s) => s.failedRatings);
   const busy = useStore((s) => !!s.pendingRatings);
-  const pending = useStore((s) => Object.keys(s.localRatings).length
-    ? s.items.filter((it) => it.paths.some((path) => shotKey(it.dir, path) in s.localRatings)).length : 0);
+  const photos = useStore((s) => s.items);
+  const local = useStore((s) => s.localRatings);
+  const pending = useMemo(() => Object.keys(local).length
+    ? photos.filter((it) => it.paths.some((path) => shotKey(it.dir, path) in local)).length : 0, [local, photos]);
   const [cacheBytes, setCacheBytes] = useState<number | null>(null);
-  const mobile = !!info?.mobile;
-  const library = useStore((s) => s.library);
+  const [clearing, setClearing] = useState(false);
   useEffect(() => {
-    if (tab !== "about") return;
     let current = true;
-    setCacheBytes(null);
     if (info?.apple_photos) api.photoWorkspaceSize().then((n) => {
       if (current) setWorkspaceBytes(n);
     }).catch(() => {});
@@ -392,7 +572,117 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
       if (current) setCacheBytes((value) => value ?? bytes);
     }).catch(() => { if (current) setCacheBytes((value) => value ?? -1); });
     return () => { current = false; };
-  }, [tab, info?.apple_photos]);
+  }, [info?.apple_photos]);
+
+  return (
+    <div className="form">
+      <h4>{t.settingsSync}</h4>
+      <div className="group">
+        <Row label={t.localOnly} hint={t.localOnlyHint}>
+          <Toggle label={t.localOnly} checked={settings.localOnly} onChange={(on) => {
+            if (on) { setConfirm(null); setSettings({ localOnly: true }); }
+            else setConfirm("resume");
+          }} />
+        </Row>
+        {confirm === "resume" && settings.localOnly && (
+          <Row label={t.resumeSyncHint}>
+            <button className="button" onClick={() => setConfirm(null)}>{t.cancel}</button>
+            <button className="primary" disabled={busy} onClick={() => { setSettings({ localOnly: false }); setConfirm(null); }}>{t.resumeSync}</button>
+          </Row>
+        )}
+        {!settings.localOnly && (
+          <>
+            {!mobile && (
+              <Row label={t.folderResults} hint={t.folderResultsHint}>
+                <Toggle label={t.folderResults} checked={settings.folderResults} onChange={(folderResults) => setSettings({ folderResults })} />
+              </Row>
+            )}
+            <Row label={t.xmpSync} hint={t.xmpSyncHint}>
+              <Toggle label={t.xmpSync} checked={settings.xmpSync} onChange={(xmpSync) => setSettings({ xmpSync })} />
+            </Row>
+            {pending > 0 && (
+              <Row label={t.localStars(pending)} hint={t.writeStarsHint}>
+                {confirm === "ratings" && <button className="button" onClick={() => setConfirm(null)}>{t.cancel}</button>}
+                <button className="button" disabled={busy} onClick={() => {
+                  if (confirm !== "ratings") return setConfirm("ratings");
+                  setConfirm(null);
+                  void useStore.getState().publishRatings();
+                }}>{confirm === "ratings" ? t.start : t.writeStars}</button>
+              </Row>
+            )}
+            {Object.keys(failures).length > 0 && (
+              <Row label={t.ratingsRetry(Object.keys(failures).length)} hint={Object.keys(failures).slice(0, 5).map((id) => id.split(/[\\/]/).pop()).join(" · ")}>
+                <button className="button" disabled={busy} onClick={() => void useStore.getState().retryRatings()}>{t.retry}</button>
+              </Row>
+            )}
+          </>
+        )}
+      </div>
+      <h4>{t.settingsSpace}</h4>
+      <div className="group">
+        <Row label={t.cache} hint={info?.apple_photos ? t.cacheSafe : t.settingsCacheHint}>
+          <span className="dim tabular">{cacheBytes == null ? "…" : cacheBytes < 0 ? "—" : `${(cacheBytes / 1048576).toFixed(0)} MB`}</span>
+          <button
+            className="link"
+            disabled={clearing}
+            aria-busy={clearing}
+            onClick={async () => {
+              setClearing(true);
+              try {
+                await api.clearCache();
+              } catch {
+                useStore.getState().notify("cacheError");
+              }
+              setCacheBytes(await api.cacheSize().catch(() => -1));
+              setClearing(false);
+            }}
+          >
+            {t.clearCache}
+          </button>
+        </Row>
+        {info?.apple_photos && workspaceBytes != null && (
+          <Row label={t.workspaceSize}>
+            <span className="dim">{(workspaceBytes / 1048576).toFixed(0)} MB</span>
+          </Row>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function SettingsSheet({ onClose }: { onClose: () => void }) {
+  const t = useT();
+  const settings = useStore((s) => s.settings);
+  const info = useStore((s) => s.info);
+  const setSettings = useStore((s) => s.setSettings);
+  const requested = useStore((s) => s.settingsTab);
+  const mobile = !!info?.mobile;
+  const tab = mobile && (requested === "keys" || requested === "editors") ? "general" : requested;
+  const [narrow, setNarrow] = useState(() => matchMedia("(max-width: 720px)").matches);
+  const compact = mobile || narrow;
+  const panel = useRef<HTMLDivElement>(null);
+  const current = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  const [capturing, setCapturing] = useState<Action | null>(null);
+  const keyStyle = keyStyleOf(settings.keys);
+  const [keyQuery, setKeyQuery] = useState("");
+  const [privacyOpen, setPrivacyOpen] = useState(false);
+  const library = useStore((s) => s.library);
+
+  useEffect(() => {
+    const query = matchMedia("(max-width: 720px)");
+    const resized = () => setNarrow(query.matches);
+    query.addEventListener("change", resized);
+    return () => query.removeEventListener("change", resized);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (privacyOpen) return;
+    const body = panel.current?.closest(".sheet-body");
+    if (body) body.scrollTop = 0;
+    current.current?.focus({ preventScroll: true });
+    current.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [tab, compact, privacyOpen]);
 
   // The next key press (with any modifiers) becomes the shortcut. If another
   // action already uses it, the two trade places so nothing is left unbound.
@@ -418,15 +708,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [capturing, settings.keys]);
 
-  const wheel = wheelModeOf(settings, info?.platform);
-  const reload = () => useStore.getState().reload();
-  const tabs: { value: Tab; label: string; icon: string }[] = [
-    { value: "general", label: t.general, icon: "gear" },
-    { value: "inspector", label: t.inspectorTab, icon: "inspector" },
-    ...(mobile ? [] : [{ value: "keys" as const, label: t.shortcuts, icon: "keyboard" }]),
-    { value: "looks", label: t.looks, icon: "look" },
-    { value: "about", label: t.about, icon: "info" },
-  ];
+  const tabs = settingsTabs(t, mobile);
 
   const q = keyQuery.trim().toLowerCase();
   const filteredGroups = (Object.keys(GROUPS) as Group[])
@@ -441,370 +723,215 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
     }))
     .filter((entry) => entry.actions.length > 0);
 
-  const sidebarNav = !mobile ? (
-    <nav className="settings-nav" role="tablist" aria-orientation="vertical">
+  const selectTab = (next: Tab) => {
+    setCapturing(null);
+    useStore.getState().openSettings(next);
+  };
+  const nav = (
+    <nav className="settings-nav" role="tablist" aria-label={t.settings}
+      aria-orientation={compact ? "horizontal" : "vertical"}
+      onKeyDown={(e) => {
+        if (e.metaKey || e.altKey || e.ctrlKey) return;
+        const at = tabs.findIndex((entry) => entry.value === tab);
+        const next = e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1
+          : e.key === (compact ? "ArrowLeft" : "ArrowUp") ? (at - 1 + tabs.length) % tabs.length
+          : e.key === (compact ? "ArrowRight" : "ArrowDown") ? (at + 1) % tabs.length : -1;
+        if (next < 0) return;
+        e.preventDefault();
+        selectTab(tabs[next].value);
+      }}
+    >
       {tabs.map((item) => (
         <button
           key={item.value}
+          id={`${id}-${item.value}`}
           role="tab"
+          ref={tab === item.value ? current : undefined}
+          tabIndex={tab === item.value ? 0 : -1}
+          aria-controls={id}
           aria-selected={tab === item.value}
           className={`settings-nav-item ${tab === item.value ? "on" : ""}`}
-          onClick={() => (setCapturing(null), setTab(item.value))}
+          onClick={() => selectTab(item.value)}
         >
-          <span className={`settings-nav-icon tone-${item.value}`}>
-            <Icon name={item.icon} size={14} />
-          </span>
+          {!compact && (
+            <span className={`settings-nav-icon tone-${item.value}`}>
+              <Icon name={item.icon} size={14} />
+            </span>
+          )}
           <span>{item.label}</span>
         </button>
       ))}
     </nav>
-  ) : undefined;
+  );
 
   if (privacyOpen) return <PrivacySheet onClose={() => setPrivacyOpen(false)} />;
-
-  const activeTabLabel = tabs.find((item) => item.value === tab)?.label ?? "";
+  const activeTabLabel = tabs.find((item) => item.value === tab)?.label;
 
   return (
     <Sheet
+      className="settings-sheet"
       title={t.settings}
       sectionTitle={activeTabLabel}
       onClose={capturing ? () => setCapturing(null) : onClose}
-      sidebar={sidebarNav}
-      tabs={mobile ? <Segmented value={tab} options={tabs} onChange={(next) => (setCapturing(null), setTab(next))} /> : undefined}
+      sidebar={compact ? undefined : nav}
+      tabs={compact ? nav : undefined}
     >
-      {tab === "general" && (
-        <div className="form">
-          <div className="group">
-            <Row label={t.language}>
-              <Segmented
-                value={settings.lang}
-                options={[
-                  { value: "auto", label: t.langAuto },
-                  { value: "zh", label: "中文" },
-                  { value: "en", label: "English" },
-                ]}
-                onChange={(lang) => setSettings({ lang })}
+      <div ref={panel} role="tabpanel" id={id} aria-labelledby={`${id}-${tab}`}>
+        {tab === "general" && <GeneralSettings />}
+        {tab === "library" && <LibrarySettings />}
+        {tab === "viewer" && <ViewerSettings />}
+        {tab === "editors" && <EditorSettings />}
+        {tab === "storage" && <StorageSettings />}
+        {tab === "inspector" && <InspectorSettings />}
+
+        {tab === "keys" && (
+          <div className="form">
+            <div className="keys-search-bar">
+              <Icon name="search" size={14} />
+              <input
+                type="text"
+                value={keyQuery}
+                placeholder={t.searchShortcuts}
+                aria-label={t.searchShortcuts}
+                spellCheck={false}
+                data-own-escape={keyQuery ? "" : undefined}
+                onChange={(e) => setKeyQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && keyQuery) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setKeyQuery("");
+                  }
+                }}
               />
-            </Row>
-            <Row label={t.appearance}>
-              <Segmented
-                value={settings.theme}
-                options={[
-                  { value: "auto", label: t.themeAuto },
-                  { value: "light", label: t.themeLight },
-                  { value: "dark", label: t.themeDark },
-                ]}
-                onChange={(theme) => setSettings({ theme })}
-              />
-            </Row>
-            {!mobile && (
-              <Row label={t.gridStyle}>
-                <Segmented
-                  value={settings.gridAspect}
-                  options={[
-                    { value: "fit", label: t.gridFit },
-                    { value: "square", label: t.gridSquare },
-                  ]}
-                  onChange={(gridAspect) => setSettings({ gridAspect })}
-                />
-              </Row>
-            )}
-          </div>
-
-          <h4>{t.photosGroup}</h4>
-          <div className="group">
-            <Row label={t.pairRaw}>
-              <Toggle checked={settings.pair} onChange={(pair) => (setSettings({ pair }), reload())} />
-            </Row>
-            <Row label={t.preferRaw} hint={t.preferRawHint}>
-              <Toggle checked={settings.preferRaw} onChange={(preferRaw) => (setSettings({ preferRaw }), reload())} />
-            </Row>
-            <Row label={t.keepSelectionOnFilter} hint={t.keepSelectionOnFilterHint}>
-              <Toggle checked={settings.keepSelectionOnFilter} onChange={(keepSelectionOnFilter) => setSettings({ keepSelectionOnFilter })} />
-            </Row>
-            <Row label={t.autoDevelop} hint={t.autoDevelopHint}>
-              <Toggle checked={settings.autoDevelop} onChange={(autoDevelop) => setSettings({ autoDevelop })} />
-            </Row>
-            {!mobile && (
-              <Row label={t.folderView} hint={t.folderViewHint}>
-                <Segmented
-                  value={settings.folderView}
-                  options={[
-                    { value: "tree", label: t.folderViewTree },
-                    { value: "flat", label: t.folderViewFlat },
-                  ]}
-                  onChange={(view) => useStore.getState().setFolderView(view)}
-                />
-              </Row>
-            )}
-            <Row label={t.localOnly} hint={t.localOnlyHint}>
-              <Toggle checked={settings.localOnly} onChange={(on) => {
-                if (on) { setConfirm(null); setSettings({ localOnly: true }); }
-                else setConfirm("resume");
-              }} />
-            </Row>
-            {confirm === "resume" && settings.localOnly && (
-              <Row label={t.resumeSyncHint}>
-                <button onClick={() => setConfirm(null)}>{t.cancel}</button>
-                <button className="primary" disabled={busy} onClick={() => { setSettings({ localOnly: false }); setConfirm(null); }}>{t.resumeSync}</button>
-              </Row>
-            )}
-            {!settings.localOnly && (
-              <>
-                {!mobile && (
-                  <Row label={t.folderResults} hint={t.folderResultsHint}>
-                    <Toggle checked={settings.folderResults} onChange={(folderResults) => setSettings({ folderResults })} />
-                  </Row>
-                )}
-                <Row label={t.xmpSync} hint={t.xmpSyncHint}>
-                  <Toggle checked={settings.xmpSync} onChange={(xmpSync) => setSettings({ xmpSync })} />
-                </Row>
-                {pending > 0 && (
-                  <Row label={t.localStars(pending)} hint={t.writeStarsHint}>
-                    {confirm === "ratings" && <button onClick={() => setConfirm(null)}>{t.cancel}</button>}
-                    <button disabled={busy} onClick={() => {
-                      if (confirm !== "ratings") return setConfirm("ratings");
-                      setConfirm(null);
-                      void useStore.getState().publishRatings();
-                    }}>{confirm === "ratings" ? t.start : t.writeStars}</button>
-                  </Row>
-                )}
-                {Object.keys(failures).length > 0 && (
-                  <Row label={t.ratingsRetry(Object.keys(failures).length)} hint={Object.keys(failures).slice(0, 5).map((id) => id.split(/[\\/]/).pop()).join(" · ")}>
-                    <button disabled={busy} onClick={() => void useStore.getState().retryRatings()}>{t.retry}</button>
-                  </Row>
-                )}
-              </>
-            )}
-          </div>
-
-          <h4>{t.viewing}</h4>
-          <div className="group">
-            <Row label={t.autoAdvance}>
-              <Toggle checked={settings.autoAdvance} onChange={(autoAdvance) => setSettings({ autoAdvance })} />
-            </Row>
-            <Row label={t.showHdr} hint={t.showHdrHint}>
-              <Toggle checked={settings.showHdr} onChange={(showHdr) => setSettings({ showHdr })} />
-            </Row>
-            <Row label={t.upscale} hint={t.upscaleHint}>
-              <Toggle checked={settings.upscale} onChange={(upscale) => setSettings({ upscale })} />
-            </Row>
-            {!mobile && (
-              <>
-                <Row label={t.slideshowSeconds}>
-                  <Segmented
-                    value={String(settings.slideshowSeconds)}
-                    options={SLIDESHOW_SECONDS.map((n) => ({ value: String(n), label: t.seconds(n) }))}
-                    onChange={(n) => setSettings({ slideshowSeconds: Number(n) })}
-                  />
-                </Row>
-                <Row label={t.mouseWheel} hint={t.wheelHints[wheel]}>
-                  <Segmented value={wheel} options={WHEEL_MODES.map((value) => ({ value, label: t.wheelModes[value] }))} onChange={(wheel) => setSettings({ wheel })} />
-                </Row>
-                <Row label={t.mouseDouble}>
-                  <Segmented
-                    value={settings.doubleClick}
-                    options={DOUBLE_CLICKS.map((value) => ({ value, label: t.doubleClicks[value] }))}
-                    onChange={(doubleClick) => setSettings({ doubleClick })}
-                  />
-                </Row>
-              </>
-            )}
-          </div>
-
-          {!mobile && (
-            <>
-              <h4>{t.editing}</h4>
+              {keyQuery && (
+                <button className="lib-search-clear" aria-label={t.clearSearch} onClick={() => setKeyQuery("")}>
+                  <Icon name="x" size={12} />
+                </button>
+              )}
+            </div>
+            {!q && (
               <div className="group">
-                <Row label={t.editorApp} hint={settings.editor ? editorName(settings.editor) : t.notChosen} onClick={() => void chooseEditor()}>
-                  <span className="link">{t.editorAdd}</span>
+                <Row label={t.keyStyle} hint={keyStyle === "lightroom" ? t.lrKeysHint : keyStyle === "mechanic" ? t.pmKeysHint : t.ownKeysHint}>
+                  <select aria-label={t.keyStyle} value={keyStyle} onChange={(e) => {
+                    const style = e.target.value as KeyStyle;
+                    const customKeys = keyStyle === "custom" ? settings.keys : settings.customKeys;
+                    setCapturing(null);
+                    setSettings({ customKeys, keys: { ...(style === "custom" ? customKeys ?? DEFAULT_KEYS : KEY_STYLES[style]) } });
+                  }}>
+                    <option value="sift">Sift</option>
+                    <option value="lightroom">{t.lrKeys}</option>
+                    <option value="mechanic">{t.pmKeys}</option>
+                    {(settings.customKeys || keyStyle === "custom") && <option value="custom">{t.ownKeys}</option>}
+                  </select>
                 </Row>
-                {editorList(settings).map((app) => (
-                  <Row key={app} label={<span title={app}>{editorName(app)}</span>}>
-                    {settings.editor === app ? <span className="dim">{t.editorDefault}</span> :
-                      <button className="link" onClick={() => setSettings({ editor: app })}>{t.editorUse}</button>}
-                    <button className="link" onClick={() => {
-                      const editors = editorList(settings).filter((entry) => entry !== app);
-                      setSettings({ editors, editor: settings.editor === app ? editors[0] ?? null : settings.editor });
-                    }}>{t.remove}</button>
-                  </Row>
-                ))}
-                <Row label={t.editorRaw} hint={t.editorRawHint}>
-                  <Toggle checked={settings.editorRaw} onChange={(editorRaw) => setSettings({ editorRaw })} />
+                <button className="row tappable" onClick={() => useStore.getState().setSheet("keys")}>
+                  <span className="row-label">{t.shortcutList}</span>
+                  <span className="row-value"><Binding value={settings.keys.help} /></span>
+                </button>
+                <Row label={<span className="dim">{t.shortcutsHint}</span>}>
+                  <button className="link" onClick={() => setSettings({ keys: { ...DEFAULT_KEYS } })}>
+                    {t.resetShortcuts}
+                  </button>
                 </Row>
               </div>
-            </>
-          )}
-        </div>
-      )}
-
-      {tab === "inspector" && <InspectorSettings />}
-
-      {tab === "keys" && (
-        <div className="form">
-          <div className="keys-search-bar">
-            <Icon name="search" size={14} />
-            <input
-              type="text"
-              value={keyQuery}
-              placeholder={t.searchShortcuts}
-              aria-label={t.searchShortcuts}
-              spellCheck={false}
-              data-own-escape={keyQuery ? "" : undefined}
-              onChange={(e) => setKeyQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape" && keyQuery) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setKeyQuery("");
-                }
-              }}
-            />
-            {keyQuery && (
-              <button className="lib-search-clear" aria-label={t.clearSearch} onClick={() => setKeyQuery("")}>
-                <Icon name="x" size={12} />
-              </button>
             )}
+            {filteredGroups.map(({ g, actions }) => (
+              <Fragment key={g}>
+                <h4>{t.keyGroups[g]}</h4>
+                <div className="group keys">
+                  {actions.map((a) => (
+                    <button key={a} className="row tappable" onClick={() => setCapturing(a)}>
+                      <span className="row-label">{t.actions[a]}</span>
+                      <span className="row-value">
+                        {capturing === a ? <span className="capturing">{t.pressKey}</span> : <Binding value={settings.keys[a]} />}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </Fragment>
+            ))}
+            {filteredGroups.length === 0 && <p className="note center">{t.noMatchingShortcuts}</p>}
           </div>
-          {!q && (
+        )}
+
+        {tab === "looks" && (
+          <div className="form">
             <div className="group">
-              <Row label={t.keyStyle} hint={keyStyle === "lightroom" ? t.lrKeysHint : keyStyle === "mechanic" ? t.pmKeysHint : t.ownKeysHint}>
-                <select aria-label={t.keyStyle} value={keyStyle} onChange={(e) => {
-                  const style = e.target.value as KeyStyle;
-                  const customKeys = keyStyle === "custom" ? settings.keys : settings.customKeys;
-                  setCapturing(null);
-                  setSettings({ customKeys, keys: { ...(style === "custom" ? customKeys ?? DEFAULT_KEYS : KEY_STYLES[style]) } });
-                }}>
-                  <option value="sift">Sift</option>
-                  <option value="lightroom">{t.lrKeys}</option>
-                  <option value="mechanic">{t.pmKeys}</option>
-                  {(settings.customKeys || keyStyle === "custom") && <option value="custom">{t.ownKeys}</option>}
-                </select>
+              <Row label={t.lookLibrary} hint={library.length ? t.lookSummary(library.length, library.filter((l) => settings.lookMeta[l.id]?.starred).length, settings.lookGroups.length) : t.lookEmpty}>
+                <button className="button" onClick={() => useStore.getState().setSheet("looks")}>
+                  {t.lookManage}
+                </button>
               </Row>
-              <Row label={t.shortcutList} onClick={() => useStore.getState().setSheet("keys")}>
-                <Binding value={settings.keys.help} />
+              <Row label={t.lookImport}>
+                <button className="link" onClick={importLooks}>
+                  {t.lookImportShort}
+                </button>
               </Row>
-              <Row label={<span className="dim">{t.shortcutsHint}</span>}>
-                <button className="link" onClick={() => setSettings({ keys: { ...DEFAULT_KEYS } })}>
-                  {t.resetShortcuts}
+              <Row label={t.presetsAdd} hint={t.presetsHint}>
+                <button className="link" disabled={PRESETS.every((k) => library.some((l) => l.preset === k))} onClick={() => void addPresets([...PRESETS])}>
+                  {t.presetsAll}
                 </button>
               </Row>
             </div>
-          )}
-          {filteredGroups.map(({ g, actions }) => (
-            <Fragment key={g}>
-              <h4>{t.keyGroups[g]}</h4>
-              <div className="group keys">
-                {actions.map((a) => (
-                  <Row key={a} label={t.actions[a]} onClick={() => setCapturing(a)}>
-                    {capturing === a ? <span className="capturing">{t.pressKey}</span> : <Binding value={settings.keys[a]} />}
+
+            {info?.nikon_supported ? (
+              <>
+                <h4>{t.sdkTitle}</h4>
+                <div className="group">
+                  <Row label={t.sdkName} hint={info.nikon_sdk ? t.sdkOn : t.sdkOff}>
+                    {info.nikon_sdk && (
+                      <button className="link" onClick={() => openLink(NIKON_SDK_TERMS)}>
+                        {t.sdkTerms}
+                      </button>
+                    )}
                   </Row>
-                ))}
-              </div>
-            </Fragment>
-          ))}
-          {filteredGroups.length === 0 && <p className="note center">{t.noMatchingShortcuts}</p>}
-        </div>
-      )}
-
-      {tab === "looks" && (
-        <div className="form">
-          <div className="group">
-            <Row label={t.lookLibrary} hint={library.length ? t.lookSummary(library.length, library.filter((l) => settings.lookMeta[l.id]?.starred).length, settings.lookGroups.length) : t.lookEmpty}>
-              <button className="button" onClick={() => useStore.getState().setSheet("looks")}>
-                {t.lookManage}
-              </button>
-            </Row>
-            <Row label={t.lookImport}>
-              <button className="link" onClick={importLooks}>
-                {t.lookImportShort}
-              </button>
-            </Row>
-            <Row label={t.presetsAdd} hint={t.presetsHint}>
-              <button className="link" disabled={PRESETS.every((k) => library.some((l) => l.preset === k))} onClick={() => void addPresets([...PRESETS])}>
-                {t.presetsAll}
-              </button>
-            </Row>
-          </div>
-
-          {info?.nikon_supported ? (
-            <>
-              <h4>{t.sdkTitle}</h4>
-              <div className="group">
-                <Row label={t.sdkName} hint={info.nikon_sdk ? t.sdkOn : t.sdkOff}>
-                  {info.nikon_sdk && (
-                    <button className="link" onClick={() => openLink(NIKON_SDK_TERMS)}>
-                      {t.sdkTerms}
-                    </button>
-                  )}
-                </Row>
-              </div>
-              <p className="note">{info.nikon_sdk ? t.sdkNote : t.sdkMissingNote}</p>
-            </>
-          ) : (
-            library.some((l) => l.nikon) && <p className="note">{t.lookNp3Note}</p>
-          )}
-        </div>
-      )}
-
-      {tab === "about" && (
-        <div className="form">
-          {info?.updater ? (
-            <UpdateSettings />
-          ) : (
-            <div className="group">
-              <Row label="Sift">
-                <span className="dim">
-                  {t.version} {info?.version}
-                </span>
-              </Row>
-            </div>
-          )}
-          <div className="group">
-            <Row label={t.cache} hint={cacheBytes == null ? "…" : cacheBytes < 0 ? "—" : `${(cacheBytes / 1048576).toFixed(0)} MB`}>
-              <button
-                className="link"
-                onClick={async () => {
-                  try {
-                    await api.clearCache();
-                  } catch {
-                    useStore.getState().notify("cacheError");
-                  }
-                  setCacheBytes(await api.cacheSize().catch(() => -1));
-                }}
-              >
-                {t.clearCache}
-              </button>
-            </Row>
-            {info?.apple_photos && workspaceBytes != null && (
-              <Row label={t.workspaceSize} hint={t.cacheSafe}>
-                <span className="dim">{(workspaceBytes / 1048576).toFixed(0)} MB</span>
-              </Row>
+                </div>
+                <p className="note">{info.nikon_sdk ? t.sdkNote : t.sdkMissingNote}</p>
+              </>
+            ) : (
+              library.some((l) => l.nikon) && <p className="note">{t.lookNp3Note}</p>
             )}
           </div>
-          <div className="group">
-            <button className="row tappable privacy-row" onClick={() => setPrivacyOpen(true)}>
-              <span>{t.privacy}</span>
-              <Icon name="chevronRight" size={15} />
-            </button>
-            <Row label={t.changelog}>
-              <button className="link" onClick={() => useStore.getState().setSheet("changelog")}>
-                {t.view}
+        )}
+
+        {tab === "about" && (
+          <div className="form">
+            {info?.updater ? (
+              <UpdateSettings />
+            ) : (
+              <div className="group">
+                <Row label="Sift">
+                  <span className="dim">
+                    {t.version} {info?.version}
+                  </span>
+                </Row>
+              </div>
+            )}
+            <div className="group">
+              <button className="row tappable privacy-row" onClick={() => setPrivacyOpen(true)}>
+                <span>{t.privacy}</span>
+                <Icon name="chevronRight" size={15} />
               </button>
-            </Row>
-            <Row label={t.sourceCode} hint="GPL-3.0">
-              <button className="link" onClick={() => openLink(REPO)}>
-                GitHub
-              </button>
-            </Row>
-            <Row label={t.licenses}>
-              <button className="link" onClick={() => openLink(`${REPO}/blob/main/THIRD_PARTY_NOTICES.md`)}>
-                {t.view}
-              </button>
-            </Row>
+              <Row label={t.changelog}>
+                <button className="link" onClick={() => useStore.getState().setSheet("changelog")}>
+                  {t.view}
+                </button>
+              </Row>
+              <Row label={t.sourceCode} hint="GPL-3.0">
+                <button className="link" onClick={() => openLink(REPO)}>
+                  GitHub
+                </button>
+              </Row>
+              <Row label={t.licenses}>
+                <button className="link" onClick={() => openLink(`${REPO}/blob/main/THIRD_PARTY_NOTICES.md`)}>
+                  {t.view}
+                </button>
+              </Row>
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </Sheet>
   );
 }

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { NO_LOOK, api, fileName, isHeifPath, isNefPath, isRawPath, type Item, type Meta } from "../lib/api";
 import { copyOriginals, copyPicture } from "../lib/clipboard";
 import { PassStatus } from "./PassPanel";
-import { editIn, editorChoices } from "../lib/editor";
+import { editIn, editorChoices, editorName } from "../lib/editor";
 import { cycleLooks, importLooks, lookName as nameOfLook, lookPicker, saveCameraLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { tiltOf } from "../lib/level";
@@ -41,6 +41,11 @@ const drafts = new Map<string, { crop: Crop; ratio: string }>();
 
 /** Crop shapes typed in that the crop menu keeps offering. */
 const MAX_CROP_RATIOS = 6;
+const PORTRAIT_RATIOS = CROP_RATIOS.filter((id) => {
+  const ratio = ratioOf(id);
+  return ratio && ratio < 1;
+});
+const WIDE_AND_SQUARE = CROP_RATIOS.filter((id) => (ratioOf(id) ?? 0) >= 1);
 
 /** The crop's shape as text to type over: a ratio such as 16:9 is taken on Return. */
 function RatioField(props: { label: string; name: string; hint: string; focus: boolean; onFocused: () => void; onRatio: (id: string) => void }) {
@@ -1250,16 +1255,29 @@ export function Viewer() {
   const unturned = savedCrop && turnRect({ x: savedCrop[0], y: savedCrop[1], w: savedCrop[2], h: savedCrop[3] }, -turnOf(quarters, current));
   const uprightCrop: [number, number, number, number] | null = unturned && [unturned.x, unturned.y, unturned.w, unturned.h];
   const currentTags = tagsOn(tags, tagged, current);
+  const ratioItem = (id: string): MenuItem => ({
+    label: id === "original" ? t.cropOriginal : id === "free" ? t.cropFree : id,
+    checked: cropRatio === id,
+    onSelect: () => chooseCrop(id),
+  });
+  const ratios = (label: string, ids: string[]): MenuItem => {
+    const active = cropRatio && ids.includes(cropRatio) ? cropRatio : null;
+    return { label, icon: "crop", hint: active ?? undefined, checked: !!active, items: ids.map(ratioItem) };
+  };
+  const recent = settings.cropRatios.filter((id) => !CROP_RATIOS.includes(id));
+  // Swapping the sides can produce a ratio that has never been entered.
+  if (cropRatio && !CROP_RATIOS.includes(cropRatio) && !recent.includes(cropRatio)) recent.unshift(cropRatio);
   const cropItems: MenuItem[] = [
-    { label: t.guideNames[0], checked: !cropRatio, onSelect: () => chooseCrop(null) },
-    ...(savedCrop ? [{ label: t.cropReset, onSelect: resetCrop } as MenuItem] : []),
+    ratioItem("original"),
+    ratioItem("free"),
+    { label: t.cropCustom, icon: "sliders", onSelect: customRatio },
     "divider",
-    ...[...CROP_RATIOS.slice(0, -1), ...settings.cropRatios.filter((r) => !CROP_RATIOS.includes(r)), "free"].map((r) => ({
-      label: r === "original" ? t.cropOriginal : r === "free" ? t.cropFree : r,
-      checked: cropRatio === r,
-      onSelect: () => chooseCrop(r),
-    })),
-    { label: t.cropCustom, onSelect: customRatio },
+    ...WIDE_AND_SQUARE.map(ratioItem),
+    ratios(t.portraitRatios, PORTRAIT_RATIOS),
+    ...(recent.length > 1 ? [ratios(t.recentRatios, recent)] : recent.map(ratioItem)),
+    ...(cropRatio || savedCrop ? ["divider" as const] : []),
+    ...(cropRatio ? [{ label: t.cancelCrop, icon: "x", onSelect: () => chooseCrop(null) }] : []),
+    ...(savedCrop ? [{ label: t.cropReset, icon: "undo", onSelect: resetCrop }] : []),
   ];
   const currentTilt = tiltOf(currentMeta);
   const flag = flagOf(flags, current);
@@ -1320,31 +1338,36 @@ export function Viewer() {
   const hintOf = (binding?: string) => (binding ? keyCaps(binding).join("") : undefined);
   const overlayActive = settings.clipping || (settings.level && currentTilt !== null) || guides > 0;
   const overlayItems: MenuItem[] = [
-    { section: t.overlays },
     { label: t.clipping, icon: "clip", checked: settings.clipping, hint: hintOf(keys.clipping), onSelect: toggleClipping },
     { label: t.level, icon: "level", checked: settings.level && currentTilt !== null, hint: hintOf(keys.level), onSelect: toggleLevel },
     "divider",
-    { section: t.guides },
-    ...t.guideNames.map((label, i) => ({ label, checked: guides === i, onSelect: () => setGuides(i) })),
-    ...(ROTATABLE_GUIDES.includes(guides) ? (["divider", { label: t.guidesRotate, onSelect: rotateGuides }] as MenuItem[]) : []),
+    {
+      label: t.guides, icon: "guides", checked: guides > 0, hint: t.guideNames[guides],
+      items: t.guideNames.map((label, i) => ({ label, checked: guides === i, onSelect: () => setGuides(i) })),
+    },
+    ...(ROTATABLE_GUIDES.includes(guides) ? [{ label: t.guidesRotate, icon: "rotate", hint: hintOf(keys.flip), keepOpen: true, onSelect: rotateGuides }] : []),
+  ];
+  const editItems: MenuItem[] = [
+    { label: t.actions.copyEdits, icon: "copy", hint: hintOf(keys.copyEdits), onSelect: () => useStore.getState().copyEdits(current.id) },
+    { label: t.actions.pasteEdits, icon: "sliders", hint: hintOf(keys.pasteEdits), disabled: !!crop || !!live, onSelect: () => useStore.getState().pasteEdits([current.id]) },
+  ];
+  // Export is always on the same top bar. Keep the default editor a single
+  // click away and leave the app list, setup and management in one place.
+  const desktopItems: MenuItem[] = mobile ? [] : [
+    { label: t.copyImage, icon: "copy", hint: hintOf(keys.copy), onSelect: copyImage },
+    ...(info?.platform === "windows" ? [{ label: t.copyFiles(1), icon: "folder", onSelect: () => void copyOriginals([current.id]) }] : []),
+    "divider",
+    { label: t.menuGroups.edit, icon: "sliders", items: editItems },
+    ...(settings.editor ? [{ label: t.editWithApp(editorName(settings.editor)), icon: "openIn", hint: hintOf(keys.editor), onSelect: () => void editIn([current]) }] : []),
+    { label: settings.editor ? t.moreEditors : t.menuGroups.editors, icon: "openIn", items: editorChoices([current], { omitDefault: true }) },
+    "divider",
+    { label: t.slideshow, icon: "play", hint: hintOf(keys.slideshow), disabled: !!crop || !!live, onSelect: startSlideshow },
+    { label: t.revealIn(info?.platform), icon: "folder", hint: hintOf(keys.reveal), onSelect: reveal },
   ];
   const viewerMoreItems: MenuItem[] = [
     { label: t.actions.defer, icon: "pause", hint: hintOf(keys.defer), onSelect: () => useStore.getState().defer([current.id]) },
-    { label: t.actions.copyEdits, icon: "copy", hint: hintOf(keys.copyEdits), onSelect: () => useStore.getState().copyEdits(current.id) },
-    { label: t.actions.pasteEdits, icon: "sliders", hint: hintOf(keys.pasteEdits), disabled: !!crop || !!live, onSelect: () => useStore.getState().pasteEdits([current.id]) },
+    ...(mobile ? editItems : desktopItems),
     "divider",
-    ...(!mobile
-      ? [
-          { label: t.slideshow, icon: "play", hint: hintOf(keys.slideshow), disabled: !!crop || !!live, onSelect: startSlideshow } as MenuItem,
-          { label: t.copyImage, icon: "copy", hint: hintOf(keys.copy), onSelect: copyImage } as MenuItem,
-          ...(info?.platform === "windows" ? [{ label: t.copyFiles(1), icon: "folder", onSelect: () => void copyOriginals([current.id]) } as MenuItem] : []),
-          { label: t.exportPhoto, icon: "export", disabled: !!crop || !!live, onSelect: exportPhoto } as MenuItem,
-          { label: t.moreEditors, icon: "openIn", items: editorChoices([current]) } as MenuItem,
-          { label: t.actions.editor, icon: "openIn", hint: hintOf(keys.editor), onSelect: () => void editIn([current]) } as MenuItem,
-          { label: t.revealIn(info?.platform), icon: "folder", hint: hintOf(keys.reveal), onSelect: reveal } as MenuItem,
-          "divider" as const,
-        ]
-      : []),
     { label: t.delete, icon: "trash", danger: true, hint: hintOf(keys.delete), disabled: !!crop || !!live, onSelect: () => useStore.getState().deletePhotos([current.id]) },
   ];
   const lookMenu = lookPicker({
@@ -1356,9 +1379,9 @@ export function Viewer() {
     current: currentLook,
     original: current.paths.some(isRawPath),
     pick: chooseLook,
+    compare: library.length ? { label: t.lookWall, icon: "wall", hint: hintOf(keys.wall), onSelect: () => setWall(true) } : undefined,
     extra: [
-      ...(library.length ? [{ label: t.lookWall, icon: "wall", hint: hintOf(keys.wall), onSelect: () => setWall(true) } as MenuItem] : []),
-      ...(saveLook ? [{ label: t.lookSaveFromPhoto, icon: "camera", onSelect: saveLook } as MenuItem] : []),
+      ...(saveLook ? [{ label: t.lookSaveFromPhoto, icon: "camera", onSelect: saveLook }] : []),
       { label: t.lookLibrary, icon: "sliders", onSelect: () => useStore.getState().setSheet("looks") },
       { label: t.lookImport, icon: "plus", onSelect: importLooks },
     ],

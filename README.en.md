@@ -88,7 +88,7 @@ Open a folder and use the arrow keys to flip through photos. Press `F` to pick, 
 
 Keep selections across filters. Export selected only includes visible photos. Save filter combinations and search for either file of a pair with `⌘K`. After opening a result in another folder, return to the previous filters and scroll position.
 
-Use More to customize toolbar order and thumbnail metadata. Settings lets you add editors, pick a default for `⌘E`, and switch between Sift, Lightroom-style, Photo Mechanic-style and custom keyboard layouts.
+Use **More → Library view** to customize the toolbar, file names and thumbnail details. Under **Settings → Editors**, choose the default app for `⌘E`. **Settings → Shortcuts** offers Sift, Lightroom-style, Photo Mechanic-style and custom layouts.
 
 <p align="center"><img src="docs/readme/v016/selection-en.webp" alt="A kingfisher, a fox and a squirrel stay selected after clearing the five-star filter" width="88%"></p>
 
@@ -136,19 +136,22 @@ The [privacy notice](PRIVACY.en.md) describes storage, updates, maps and LAN sha
 
 ## All features
 
+> These instructions use the development build’s menus. In 0.19.0, More lists actions directly. Look under General for viewer, editor and sync preferences, and under About for cache controls.
+
 **Organize a library**
 
-- On desktop, browse a folder tree by default. Choose Flat in the sort menu to see all subfolders together. Sort by filename, capture time, rating or file size, or drag photos into a custom order.
-- Click the count at the bottom right of a burst thumbnail to see each frame and its rating. To show every burst frame by default, uncheck **Stack bursts** in **Sort**. In the 0.19.0 release, the option is called **Stack bursts and pixel-shift series** and also affects brackets and pixel-shift series.
+- On desktop, browse a folder tree by default. Uncheck **Browse as a folder tree** in **Sort & group** to see all subfolders together. Sort by filename, capture time, rating or file size, or drag photos into a custom order.
+- Click the count at the bottom right of a burst thumbnail to see each frame and its rating. To show every burst frame by default, uncheck **Stack bursts** in **Sort & group**. In the 0.19.0 release, the option is under **Sort** and is called **Stack bursts and pixel-shift series** and also affects brackets and pixel-shift series.
 - Pair a RAW and JPEG with the same name. The grid refreshes when files arrive or disappear.
 - Search by filename and combine filters for flags, stars, tags, HDR, file type, camera, lens and focal length. Choose Unrated to find photos left to review, or select 4★ and 5★ to see just those ratings.
 - Click the circle on a thumbnail, drag a box, use `Shift` for a range or `⌘` / `Ctrl` to toggle individual photos. On phones, long-press to start selecting. Sift keeps the selection across filters by default. Batch actions on the selection skip hidden photos.
+- On desktop, **More → Open & import** includes Local Transfer. **More → File actions** includes Find RAW, Rename and undoing a rename. Use `⌘K` / `Ctrl+K` to search for “cache” or “wheel” and go straight to the right settings.
 
 **View and compare**
 
 - On desktop, use Open With or drag a photo into the window. Browse its folder in the filmstrip and press `Esc` to return to the grid. Customize the wheel and double-click, copy an image, reveal its file in Finder or Explorer, or start a full-screen slideshow.
 - In a window, press Space to hide the controls. When the photo fits, drag it or the margin to move the window. When zoomed in, drag the photo to pan or drag the top edge to move the window.
-- Press `Ctrl+C` (`⌘C` on macOS) to copy the current image with its confirmed crop and color adjustments. To paste original files into Windows File Explorer, right-click a photo and choose “Copy Original File”. For multiple photos, the menu shows the number of files to copy. You can also use the More menu in the viewer. Sift copies the primary file of each RAW + JPEG pair.
+- Press `Ctrl+C` (`⌘C` on macOS) to copy the current image with its confirmed crop and color adjustments. To paste original files into Windows File Explorer, right-click a photo and choose **File actions → Copy Original File**. For multiple photos, the menu shows the number of files to copy. You can also use the More menu in the viewer. Sift copies the primary file of each RAW + JPEG pair.
 - Check camera settings and the histogram, highlight clipped areas, zoom to 100%, jump to an eye or see the recorded focus area. Compare 2–4 photos, change each pane independently and link zoom and pan.
 - On macOS, grant Photos access to open albums and work on local copies. Sift can play Apple Live Photos. On macOS and Windows it can also turn a burst into one.
 
@@ -156,7 +159,7 @@ The [privacy notice](PRIVACY.en.md) describes storage, updates, maps and LAN sha
 
 - Sift remembers progress locally for each folder. By default the desktop app also saves flags, tags, looks, crops, rotations, exposure, curves and custom order in a `.sift.json` file beside the photos. Open the same shared folder on a second computer to continue.
 - Star ratings are stored separately. Sift can update a rating field in the photo itself, including some unlocked RAW files. If the rating cannot be stored there, or the photo is locked, Sift uses a matching `.xmp` sidecar. Ratings may also sync to existing Nikon, Capture One and DxO sidecars.
-- In Settings → General, you can turn off folder results and XMP flag and tag sync independently. Neither setting controls rating writes. Use “Cull on this device only” to keep originals unchanged when rating. After resuming sync, writing local ratings requires separate confirmation. See the [privacy notice](PRIVACY.en.md).
+- In Settings → Storage & Sync, you can turn off folder results and XMP flag and tag sync independently. Neither setting controls rating writes. Use “Cull on this device only” to keep originals unchanged when rating. After resuming sync, writing local ratings requires separate confirmation. See the [privacy notice](PRIVACY.en.md).
 
 **Edit and deliver**
 

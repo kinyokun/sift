@@ -684,50 +684,83 @@ kbd {
   display: inline-flex;
 }
 
+/* The positioning hook supplies the final coordinates after measuring each level. */
 .menu {
+  --menu-width: calc(100vw - 16px);
   position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  min-width: 204px;
+  inset: auto;
+  width: max-content;
+  min-width: min(216px, var(--menu-width));
+  max-width: min(400px, var(--menu-width));
+  max-height: min(72vh, 560px);
+  margin: 0;
   padding: 5px;
-  border-radius: 11px;
+  border-radius: var(--r-lg);
   box-shadow: var(--shadow), var(--specular);
   z-index: 40;
   animation: pop 0.11s cubic-bezier(0.2, 0.9, 0.3, 1);
-  max-width: calc(100vw - 16px);
-  max-height: min(72vh, 560px);
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--text);
   font-size: 13px;
 }
 
-.menu.left {
-  left: 0;
-  right: auto;
+/* A manual popover stays in the DOM at the trigger but isn't clipped by a
+   scrolling sheet, a transformed dock or a toolbar with backdrop-filter. */
+.menu[popover] {
+  position: fixed;
+  color-scheme: inherit;
 }
 
-/* Centred on its button by `useInsideWindow`. */
-.menu.up {
-  top: auto;
-  bottom: calc(100% + 10px);
-  right: auto;
-  left: 50%;
+/* The top layer has no backdrop blur. Reuse the same surface tint at
+   higher opacity so bright photographs do not compete with menu labels. */
+.menu.solid,
+.menu-panel .menu-head {
+  --menu-overlay: color-mix(in srgb, var(--popup) 74%, transparent);
+  background-color: var(--popup);
+  background-image: linear-gradient(var(--menu-overlay), var(--menu-overlay));
 }
 
-/* Opened upwards by `useInsideWindow` where there is no room below. */
-.menu.above {
-  top: auto;
-  bottom: calc(100% + 6px);
+.menu-panel:focus {
+  outline: none;
+}
+
+.menu-panel .menu-head {
+  position: sticky;
+  z-index: 1;
+  top: -5px;
+  margin: -5px -5px 4px;
+  padding: 5px;
+  border-bottom: 0.5px solid var(--hairline);
+}
+
+.menu-head .menu-back {
+  font-weight: 600;
+  color: var(--text);
+  background: var(--fill);
+}
+
+.menu-back .menu-hint {
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.menu-head .menu-back + .menu-search {
+  margin-top: 4px;
 }
 
 .menu-section {
-  padding: 5px 10px 3px 28px;
+  padding: 6px 10px 3px 30px;
+  overflow-wrap: anywhere;
   font-size: 11px;
   font-weight: 600;
   color: var(--text-2);
   letter-spacing: 0.01em;
 }
 
-.menu button {
+.menu > button,
+.menu-head > button {
   display: flex;
   align-items: center;
   width: 100%;
@@ -739,19 +772,33 @@ kbd {
   gap: 2px;
 }
 
+.menu-panel button[role^="menuitem"] {
+  height: 30px;
+  gap: 4px;
+  border-radius: var(--r-sm);
+}
+.menu-panel button[aria-checked="true"]:not(:hover):not(:focus-visible) {
+  color: color-mix(in srgb, var(--tint) 76%, var(--text));
+  background: color-mix(in srgb, var(--tint) 9%, transparent);
+}
+
+.menu-panel button[role^="menuitem"]:disabled {
+  opacity: 0.45;
+}
+
 .menu button.danger {
   color: var(--red);
 }
 
-.menu button:hover,
-.menu button:focus-visible {
+.menu button:enabled:hover,
+.menu button:enabled:focus-visible {
   outline: none;
   background: var(--tint);
   color: #fff;
 }
 
-.menu button.danger:hover,
-.menu button.danger:focus-visible {
+.menu button.danger:enabled:hover,
+.menu button.danger:enabled:focus-visible {
   background: var(--red);
   color: #fff;
 }
@@ -783,9 +830,19 @@ kbd {
   padding: 0 2px;
 }
 
+.ctx-rate .stars button:not(.on, .preview, :hover, :focus-visible) {
+  color: color-mix(in srgb, var(--text) 53%, transparent);
+}
+
+.ctx-rate .stars button:enabled:is(:hover, :focus-visible) {
+  color: var(--yellow);
+  background: var(--fill);
+  border-radius: var(--r-sm);
+}
+
 .ctx-rate-label {
   font-size: 12px;
-  color: var(--text-2);
+  color: color-mix(in srgb, var(--text-2) 64%, var(--text));
   padding-left: 20px;
 }
 
@@ -798,14 +855,18 @@ kbd {
 
 .menu-hint {
   flex: none;
-  margin-left: 14px;
-  font-size: 11px;
-  color: var(--text-2);
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-left: 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--text-2) 64%, var(--text));
   font-variant-numeric: tabular-nums;
 }
 
-.menu button:hover .menu-hint,
-.menu button:focus-visible .menu-hint {
+.menu button:enabled:hover .menu-hint,
+.menu button:enabled:focus-visible .menu-hint {
   color: rgba(255, 255, 255, 0.78);
 }
 
@@ -830,8 +891,7 @@ kbd {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
-  margin: 0 0 4px;
+  height: 30px;
   padding: 0 8px;
   border-radius: 7px;
   background: var(--fill);
@@ -875,8 +935,23 @@ kbd {
   background: #fff;
 }
 
-.menu-back .menu-label {
-  font-weight: 600;
+/* Touch controls keep their native gestures, in particular horizontal
+   adjustment of a custom slider and vertical scrolling of long lists. */
+@media (pointer: coarse) {
+  .menu button[role^="menuitem"],
+  .menu-search {
+    height: 42px;
+  }
+  .menu-panel {
+    font-size: 14px;
+  }
+  .menu-search input {
+    font-size: 16px;
+  }
+  .menu-panel .ctx-rate .stars button {
+    width: 31px;
+    height: 38px;
+  }
 }
 
 .spinner {
@@ -6778,10 +6853,80 @@ button.crumb:hover {
   font-weight: 650;
 }
 
+/* Settings use their own scrolling category list. Labels stay visible on phones. */
+.sheet.settings-sheet {
+  width: min(742px, 100%);
+}
+
+.sheet.settings-sheet.with-sidebar {
+  height: min(86vh, 546px);
+}
+
+.settings-sheet .sheet-sidebar {
+  width: 190px;
+}
+
+.settings-sheet .sheet-sidebar .settings-nav {
+  margin: -4px;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.settings-sheet .sheet-body {
+  overscroll-behavior: contain;
+}
+
+.settings-sheet .form > h4:first-child {
+  margin-top: 2px;
+}
+
+.settings-sheet .row {
+  min-height: 49px;
+  padding-block: 10px;
+}
+
+.settings-sheet button.row {
+  width: 100%;
+  text-align: left;
+}
+
+.settings-sheet button.row:focus-visible {
+  outline-offset: -3px;
+}
+
+.settings-sheet .row-label {
+  overflow-wrap: anywhere;
+}
+
+.settings-sheet .row-label small {
+  margin-top: 3px;
+  line-height: 1.4;
+}
+
+.settings-sheet .row-value {
+  gap: 7px;
+  max-width: 100%;
+}
+
+.settings-sheet .row-value .link {
+  white-space: normal;
+}
+
+.settings-sheet .settings-add-editor {
+  color: var(--tint);
+  justify-content: flex-start;
+  gap: 6px;
+}
+
+.settings-editors .row-value {
+  gap: 16px;
+}
+
 .settings-nav {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 
 .settings-nav-item {
@@ -6789,9 +6934,9 @@ button.crumb:hover {
   align-items: center;
   gap: 8px;
   width: 100%;
-  height: 31px;
+  min-height: 34px;
   padding: 0 9px;
-  border-radius: 7px;
+  border-radius: var(--r-sm);
   font-size: 13px;
   font-weight: 500;
   color: var(--text);
@@ -6825,6 +6970,22 @@ button.crumb:hover {
   background: linear-gradient(155deg, #409cff, #007aff);
 }
 
+.settings-nav-icon.tone-library {
+  background: linear-gradient(155deg, #27c4a4, #008480);
+}
+
+.settings-nav-icon.tone-viewer {
+  background: linear-gradient(155deg, #818cf8, #4f46bf);
+}
+
+.settings-nav-icon.tone-editors {
+  background: linear-gradient(155deg, #f79765, #e13e5d);
+}
+
+.settings-nav-icon.tone-storage {
+  background: linear-gradient(155deg, #63b8e9, #2374bd);
+}
+
 .settings-nav-icon.tone-inspector {
   background: linear-gradient(155deg, #32d74b, #1fa463);
 }
@@ -6845,6 +7006,159 @@ button.crumb:hover {
   background: rgba(255, 255, 255, 0.24);
   color: #fff;
   box-shadow: none;
+}
+
+.settings-nav[aria-orientation="vertical"] .settings-nav-item:has(.tone-looks),
+.settings-nav[aria-orientation="vertical"] .settings-nav-item:has(.tone-storage) {
+  margin-top: 11px;
+}
+
+.settings-sheet .sheet-tabs {
+  flex: none;
+  padding: 0 12px 10px;
+  border-bottom: 0.5px solid var(--hairline);
+}
+
+.settings-sheet .sheet-tabs .settings-nav {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.settings-sheet .sheet-tabs .settings-nav-item {
+  width: auto;
+  flex: 1 0 auto;
+  justify-content: center;
+  min-height: 34px;
+  padding-inline: 10px;
+  background: var(--fill);
+  white-space: nowrap;
+}
+
+.settings-sheet .sheet-tabs .settings-nav-item.on {
+  background: var(--tint);
+}
+
+@media (min-height: 421px) {
+  .settings-sheet .sheet-tabs .settings-nav-item {
+    flex-basis: 18%;
+  }
+
+  .settings-sheet .sheet-tabs .settings-nav-item:nth-last-child(-n + 3) {
+    flex-basis: 26%;
+  }
+}
+
+.settings-sheet.tabbed .sheet-body {
+  padding: 14px 14px 22px;
+}
+
+/* The appearance selector previews a gallery in each mode. */
+.settings-sheet .settings-themes {
+  display: flex;
+  padding: 4px;
+  gap: 4px;
+  border-radius: var(--r-lg);
+}
+
+.settings-sheet .settings-themes button {
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  height: auto;
+  min-width: 0;
+  padding: 10px 7px 8px;
+}
+
+.settings-preview {
+  --sample-pane: #fafafa;
+  --sample-bar: #d9dde3;
+  display: grid;
+  grid-template-columns: 20% repeat(3, 1fr) 2%;
+  grid-template-rows: 28% 60% 12%;
+  column-gap: 3%;
+  width: min(100%, 112px);
+  aspect-ratio: 1.64;
+  border-radius: var(--r-xs);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  background: linear-gradient(to right, var(--sample-bar) 19%, transparent 19%),
+    linear-gradient(var(--sample-bar) 16%, transparent 16%), var(--sample-pane);
+}
+
+.settings-preview.theme-dark {
+  --sample-pane: #1c1f24;
+  --sample-bar: #3d424b;
+}
+
+.settings-preview.theme-auto {
+  background: linear-gradient(to right, var(--sample-bar) 19%, transparent 19%),
+    linear-gradient(to right, var(--sample-bar) 50%, #3d424b 50%) top / 100% 16% no-repeat,
+    linear-gradient(to right, var(--sample-pane) 50%, #1c1f24 50%);
+}
+
+.settings-preview span:first-child {
+  grid-column: 2;
+}
+
+.settings-preview span {
+  grid-row: 2;
+  border-radius: 2px;
+  background: linear-gradient(150deg, #a9d8ea 52%, #3c8177 53%);
+}
+
+.settings-preview span:nth-child(2) {
+  grid-column: 3;
+  background: linear-gradient(25deg, #af674b 34%, #e8b668 35%);
+}
+
+.settings-preview span:last-child {
+  grid-column: 4;
+  background: linear-gradient(135deg, #d0c5f7 45%, #6573ab 46%);
+}
+
+@media (max-width: 540px) {
+  .settings-sheet .row:has(.segmented, select, button + button),
+  .settings-editors .row:has(.dim, .link) {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 7px;
+  }
+
+  .settings-sheet .row-value .segmented,
+  .settings-sheet .row-value select {
+    width: 100%;
+  }
+
+  .settings-sheet .row-value .segmented button {
+    padding-inline: 5px;
+    font-size: 12px;
+  }
+
+  .settings-sheet .row-value {
+    gap: 4px;
+  }
+
+  .settings-sheet .settings-editors .row-value {
+    gap: 16px;
+  }
+
+  .settings-sheet .insp-cfg-row {
+    gap: 5px;
+    padding-inline: 6px 9px;
+  }
+
+  .settings-sheet .insp-cfg-title {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-height: 420px) {
+  .settings-sheet .sheet-tabs .settings-nav {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 3px;
+  }
 }
 
 /* The look library: collections and groups on the left, a list of looks on the right. */
@@ -7713,6 +8027,8 @@ body.insp-dragging * {
 }
 
 .row.tappable {
+  width: 100%;
+  text-align: left;
   transition: background 0.12s;
 }
 
@@ -8275,6 +8591,14 @@ textarea.text {
 
 .tag-menu {
   width: 252px;
+}
+
+.tag-menu > .tag-new:first-child {
+  position: sticky;
+  top: -5px;
+  z-index: 1;
+  background: var(--popup);
+  padding-block: 5px;
 }
 
 .tag-menu > button:disabled {

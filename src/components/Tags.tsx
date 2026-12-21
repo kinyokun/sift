@@ -19,7 +19,7 @@ export function tagsOn(tags: Tag[], tagged: Record<string, string[]>, item: Item
   return ids.length ? tags.filter((tag) => ids.includes(tag.id)) : [];
 }
 
-export type TagMenuHandle = { open: () => void };
+export type TagMenuHandle = { open: (edit?: boolean) => void };
 
 /** A button that opens the folder's tags: tick the ones `targets` should carry, or make a new one. */
 export function TagMenu(props: { targets: Item[]; label: string; up?: boolean; keys?: string[]; ref?: Ref<TagMenuHandle> }) {
@@ -38,21 +38,30 @@ export function TagMenu(props: { targets: Item[]; label: string; up?: boolean; k
   const anchor = useRef<HTMLDivElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  useImperativeHandle(props.ref, () => ({ open: () => setOpen(true) }), []);
+  useImperativeHandle(props.ref, () => ({ open: (edit = false) => {
+    setEditing(edit);
+    setOpen(true);
+  } }), []);
 
-  useInsideWindow(menu, open);
+  useInsideWindow(menu, open, name);
 
   useEffect(() => {
     if (!open) return;
     // A phone would bring up its keyboard over the list.
-    if (!mobile) input.current?.focus();
+    if (!mobile) (menu.current?.querySelector<HTMLInputElement>(".tag-edit input") ?? input.current)?.focus({ preventScroll: true });
     const close = (e: Event) => {
       if (e instanceof KeyboardEvent) {
-        if (e.key !== "Escape") return;
+        if (e.key !== "Escape" || e.isComposing) return;
         // Escape closes only the menu, not the screen underneath, nor full screen.
         e.stopPropagation();
         e.preventDefault();
+        if (input.current?.value) {
+          setName("");
+          input.current.focus();
+          return;
+        }
         setOpen(false);
+        anchor.current?.querySelector("button")?.focus({ preventScroll: true });
       } else if (!anchor.current?.contains(e.target as Node)) setOpen(false);
     };
     window.addEventListener("pointerdown", close, true);
@@ -81,15 +90,42 @@ export function TagMenu(props: { targets: Item[]; label: string; up?: boolean; k
   };
   const suggestions = remembered.filter((n) => !tags.some((tag) => tag.name.toLowerCase() === n.toLowerCase())).slice(0, MAX_SUGGESTIONS);
 
+  // Keep original indices when narrowing the list so tag shortcuts never move.
+  const searchable = tags.length > 8 && !editing;
+  const query = searchable ? name.trim().toLocaleLowerCase() : "";
+  const prompt = searchable ? t.menuGroups.findOrAddTag : t.tagNew;
+  const newTag = (
+    <form className="tag-new" onSubmit={(e) => {
+      e.preventDefault();
+      create(name);
+    }}>
+      <input ref={input} className="text" value={name} maxLength={40} spellCheck={false} placeholder={prompt} aria-label={prompt} onChange={(e) => setName(e.target.value)} />
+      <button type="submit" disabled={!name.trim()} {...tipProps(t.tagAdd)} aria-label={t.tagAdd}>
+        <Icon name="plus" size={16} />
+      </button>
+    </form>
+  );
   return (
     <div className={`menu-anchor ${marked ? "on" : ""}`} ref={anchor}>
-      <button className={`icon-button ${open ? "on" : ""}`} {...tipProps(props.label, props.keys)} aria-label={props.label} aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button className={`icon-button ${open ? "on" : ""}`} {...tipProps(props.label, props.keys)} aria-label={props.label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Icon name="tag" />
       </button>
       {open && (
-        <div ref={menu} className={`menu solid tag-menu ${props.up ? "up" : "right"}`} role="menu" aria-label={t.tags}>
+        <div ref={menu} className={`menu solid tag-menu ${props.up ? "up" : "right"}`} role="menu" aria-label={t.tags} data-own-escape=""
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.nativeEvent.isComposing || editing || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
+            const list = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]:enabled, .tag-new input, .tag-manage')];
+            const index = list.indexOf(e.target as HTMLElement);
+            if (index < 0) return;
+            e.preventDefault();
+            list[(index + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length].focus();
+          }}
+        >
+          {searchable && newTag}
           {!tags.length && <p className="tag-hint">{t.tagHint}</p>}
           {tags.map((tag, i) => {
+            if (query && !tag.name.toLocaleLowerCase().includes(query)) return null;
             if (editing)
               return (
                 <div className="tag-edit" key={tag.id}>
@@ -129,19 +165,8 @@ export function TagMenu(props: { targets: Item[]; label: string; up?: boolean; k
             );
           })}
           {tags.length > 0 && <hr />}
-          <form
-            className="tag-new"
-            onSubmit={(e) => {
-              e.preventDefault();
-              create(name);
-            }}
-          >
-            <input ref={input} className="text" value={name} maxLength={40} spellCheck={false} placeholder={t.tagNew} aria-label={t.tagNew} onChange={(e) => setName(e.target.value)} />
-            <button type="submit" disabled={!name.trim()} {...tipProps(t.tagAdd)} aria-label={t.tagAdd}>
-              <Icon name="plus" size={16} />
-            </button>
-          </form>
-          {suggestions.length > 0 && (
+          {!searchable && newTag}
+          {!query && suggestions.length > 0 && (
             <div className="tag-suggest" aria-label={t.tagRecent}>
               <small>{t.tagRecent}</small>
               {suggestions.map((n) => (
@@ -152,7 +177,7 @@ export function TagMenu(props: { targets: Item[]; label: string; up?: boolean; k
             </div>
           )}
           {tags.length > 0 && (
-            <button className="tag-manage" onClick={() => (setEditing(!editing), setDoomed(null))}>
+            <button className="tag-manage" onClick={() => (setEditing(!editing), setDoomed(null), setName(""))}>
               {editing ? t.done : t.tagManage}
             </button>
           )}

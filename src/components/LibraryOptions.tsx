@@ -13,7 +13,7 @@ export type LibraryPanel = "toolbar" | "captions" | "presets";
 
 export function toolLabels(t: Dict): Record<Tool, string> {
   return {
-    size: t.size, aspect: t.libraryTools.aspect, sort: t.sort, looks: t.lookApply, tags: t.tags, presets: t.libraryTools.presets,
+    size: t.size, aspect: t.libraryTools.aspect, sort: t.menuGroups.sort, looks: t.lookApply, tags: t.tags, presets: t.libraryTools.presets,
     inspector: t.libraryTools.inspector, export: t.export, undo: t.undoEdit, redo: t.redoEdit, names: t.fileNames, refresh: t.refresh,
   };
 }

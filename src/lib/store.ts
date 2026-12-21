@@ -67,7 +67,7 @@ export type SheetName = "export" | "exportSelection" | "exportWinner" | "pasteEd
 export type LookMeta = { group?: string; note?: string; pinned?: boolean; starred?: boolean; used?: number; source?: "photo" | "preset" };
 /** Order of the looks in the library, the picker and the look wall; pinned looks come first whatever it is. */
 export type LookSort = "name" | "added" | "used" | "kind";
-export type SettingsTab = "general" | "inspector" | "keys" | "looks" | "about";
+export type SettingsTab = "general" | "library" | "viewer" | "inspector" | "keys" | "looks" | "editors" | "storage" | "about";
 
 /** Cards shown in the right-hand Photo Inspector, reorderable and toggleable in Settings. */
 export type InspectorCardId = "histogram" | "exposure" | "tags" | "camera" | "recipe" | "file" | "crop";

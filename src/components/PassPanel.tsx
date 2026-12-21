@@ -30,7 +30,7 @@ export function PassPanel({ counts }: { counts: Record<Pass, number> }) {
   );
   return <section className="sb-section pass-panel">
     <button className={`pass-status ${failed ? "has-error" : ""}`} {...tipProps(hint)}
-      onClick={failed ? st.retrySession : () => st.openSettings("general")}>
+      onClick={failed ? st.retrySession : () => st.openSettings("storage")}>
       <Icon name={failed ? "refresh" : "save"} size={13} /><span>{text}</span>{failed && <b>{t.retry}</b>}
     </button>
     <header {...tipProps(t.passHint)}>{t.passTitle}</header>

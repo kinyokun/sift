@@ -19,11 +19,11 @@ import { UnlockSheet } from "./sheets/Unlock";
 import { KeysOverlay } from "./sheets/Keys";
 import { ApplePhotosSheet } from "./sheets/Photos";
 import { HelpSheet, PrivacySheet, SettingsSheet } from "./sheets/Settings";
-import { LooksSheet } from "./sheets/Looks";
 import { ChangelogSheet, UpdateSheet } from "./sheets/Update";
 import { Tips } from "./ui/Tip";
 
-// Leave the delivery controls out of the initial culling bundle.
+// Load the look manager and delivery controls only when opened.
+const LooksSheet = lazy(() => import("./sheets/Looks").then((m) => ({ default: m.LooksSheet })));
 const ExportSheet = lazy(() => import("./sheets/Export").then((m) => ({ default: m.ExportSheet })));
 const FindRawSheet = lazy(() => import("./sheets/Export").then((m) => ({ default: m.FindRawSheet })));
 const RenameSheet = lazy(() => import("./sheets/Export").then((m) => ({ default: m.RenameSheet })));
@@ -272,6 +272,7 @@ export function App() {
       {folder && viewer && <Viewer />}
       {folder && <ResumeReview />}
       <Suspense fallback={null}>
+        {sheet === "looks" && <LooksSheet onClose={close} />}
         {(sheet === "export" || sheet === "exportSelection" || sheet === "exportWinner") && folder && <ExportSheet key={sheet} onClose={close} />}
         {sheet === "pasteEdits" && folder && <PasteEdits onClose={close} />}
         {sheet === "findraw" && <FindRawSheet onClose={close} />}
@@ -283,11 +284,10 @@ export function App() {
       {sheet === "privacy" && <PrivacySheet onClose={close} />}
       {sheet === "keys" && <KeysOverlay onClose={close} />}
       {sheet === "update" && <UpdateSheet onClose={close} />}
-      {sheet === "changelog" && <ChangelogSheet onClose={() => setSheet("settings")} />}
+      {sheet === "changelog" && <ChangelogSheet onClose={() => useStore.getState().openSettings("about")} />}
       {sheet === "delete" && <DeleteSheet />}
       {sheet === "unlock" && <UnlockSheet />}
       {sheet === "photos" && <ApplePhotosSheet onClose={close} />}
-      {sheet === "looks" && <LooksSheet onClose={close} />}
       {draggingOver && (
         <div className="drop-overlay" aria-hidden="true">
           <div className="drop-box solid">
