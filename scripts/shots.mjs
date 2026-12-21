@@ -237,6 +237,7 @@ await session("watermark", { ...desktop, query: `&mark=${encodeURIComponent(join
   await openLibrary(page);
   await page.evaluate((dir) => localStorage.setItem("sift.exportDest", dir), dest);
   await page.locator('[aria-label="导出"]').click();
+  await page.getByRole("tab", { name: "生成 JPG", exact: true }).click();
   const preview = page.locator(".frame-preview img");
   const settled = async () => {
     await page.waitForTimeout(700);

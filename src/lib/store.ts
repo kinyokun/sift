@@ -25,11 +25,13 @@ import {
 } from "./api";
 import { encodeCurve, isLinear, parseCurve } from "./curve";
 import { changesFor, restoreEdit, withLocalRatings, type Edit, type EditMaps, type RatingEdit } from "./history";
+import { rememberSummary, retainSummaries } from "./recent";
 import { nearestFolder } from "./folders";
 import { DEFAULT_KEYS, OLD_DEFAULT_KEYS, resolveKeys, type Action } from "./shortcuts";
 import { quarter, turnRect } from "./turn";
 
-export type FlagFilter = "all" | "picked" | "unflagged" | "rejected";
+export type Pass = "unseen" | "later";
+export type FlagFilter = Pass | "all" | "picked" | "unflagged" | "rejected";
 /** Focal length bands (in mm) for EXIF sidebar filtering. */
 export type FocalBand = "wide" | "standard" | "midtele" | "tele";
 /** File type filter in the library sidebar. */
@@ -59,7 +61,7 @@ export function focalBandOf(mm: number | undefined): FocalBand | null {
 }
 /** "custom": the order the photos were dragged into in the grid (`State.order`). */
 export type SortBy = "name" | "time" | "rating" | "size" | "custom";
-export type SheetName = "export" | "exportSelection" | "rename" | "findraw" | "transfer" | "settings" | "help" | "keys" | "update" | "changelog" | "privacy" | "delete" | "unlock" | "photos" | "looks";
+export type SheetName = "export" | "exportSelection" | "exportWinner" | "pasteEdits" | "rename" | "findraw" | "transfer" | "settings" | "help" | "keys" | "update" | "changelog" | "privacy" | "delete" | "unlock" | "photos" | "looks";
 /** What the user keeps about a look of the library. `source` is where it came from when that was not a file:
  * a photo's own Picture Control, or one of the camera's presets. `used`: when it was last put on a photo (ms). */
 export type LookMeta = { group?: string; note?: string; pinned?: boolean; starred?: boolean; used?: number; source?: "photo" | "preset" };
@@ -252,6 +254,8 @@ export type Settings = {
   tagNames: string[];
   /** The program photos are edited in (an `.app` or `.exe`); unset, it is asked for the first time. */
   editor: string | null;
+  editors: string[];
+  customKeys?: Record<Action, string>;
   /** Hand the editor the RAW of a pair rather than its JPEG. */
   editorRaw: boolean;
   /** Custom card order & field visibility for the right-hand Photo Inspector. */
@@ -334,6 +338,7 @@ const defaults: Settings = {
   skippedUpdate: null,
   tagNames: [],
   editor: null,
+  editors: [],
   editorRaw: true,
   inspector: DEFAULT_INSPECTOR_LAYOUT,
 };
@@ -370,7 +375,23 @@ type Toast = { id: number; text: string };
 export type HudTone = "neutral" | "pick" | "reject" | "gold" | "tint";
 export type HudEvent = { id: number; icon?: string; label: string; tone?: HudTone; stars?: number };
 
+export type Recipe = { name: string; id: string; looks: string | null; exposures: number; curves: string | null; crops: CropBox | null; turns: number };
+export type RecipeField = Exclude<keyof Recipe, "id" | "name">;
 type State = {
+  viewed: Set<string>;
+  later: Record<string, number>;
+  syncState: "saving" | "saved" | "resultsPending" | "sessionFailed";
+  retrySession: () => void;
+  noteShown: (id: string) => void;
+  defer: (ids: string[]) => void;
+  startPass: (pass: Pass) => void;
+  resumeReview: (ids: string[], index: number) => void;
+  applyLibraryFilters: (patch: Partial<Pick<State, "filter"|"starFilter"|"hdrOnly"|"typeFilter"|"cameraFilter"|"lensFilter"|"focalFilter"|"tagFilter"|"query">>) => void;
+  recipe: Recipe | null;
+  recipeTargets: string[];
+  copyEdits: (id: string) => void;
+  pasteEdits: (ids: string[]) => void;
+  applyRecipe: (fields: RecipeField[]) => void;
   info: AppInfo | null;
   settings: Settings;
   folder: string | null;
@@ -408,6 +429,7 @@ type State = {
   lenses: Record<string, string>;
   /** Focal length (mm) per photo id, for EXIF sidebar filtering. */
   focals: Record<string, number>;
+  gridExif: Record<string, Pick<Brief, "iso" | "aperture" | "shutter">>;
   /** File name (below a subfolder: its path from the opened folder) -> 1 picked, -1 rejected. Every file of a shot carries the flag. */
   flags: Record<string, number>;
   metas: Record<string, Meta>;
@@ -460,7 +482,7 @@ type State = {
   cursor: string | null;
   /** Ids shown in the viewer, frozen when it opens so marking never reshuffles them.
    * `compare` holds the photos it opened comparing, if it did. */
-  viewer: { ids: string[]; index: number; compare?: string[] } | null;
+  viewer: { ids: string[]; index: number; compare?: string[]; pass?: Pass } | null;
   sheet: SheetName | null;
   settingsTab: SettingsTab;
   /** The photos the delete sheet is asking about. */
@@ -678,6 +700,8 @@ export type Entry = {
 };
 
 type Shown = Pick<State, "items" | "filter" | "starFilter" | "hdr" | "hdrOnly" | "flags" | "ratings" | "dates" | "stacks" | "stackOf" | "expanded" | "tagged" | "tagFilter" | "order"> & {
+  viewed?: Set<string>;
+  later?: Record<string, number>;
   subfolder?: string | null;
   query?: string;
   cameras?: Record<string, string>;
@@ -725,13 +749,21 @@ function disambiguateCameras(rawCameras: Record<string, string>, serials: Record
   return out;
 }
 
-/** The cells of the grid: the photos that pass the filters, stacks folded, in the chosen order. */
-export function visibleEntries(s: Shown): Entry[] {
+/** A pending frame is independent of the photographer's flags and portable XMP. */
+export function passOf(s: Pick<Shown, "ratings" | "flags" | "later" | "viewed">, it: Item): Pass | "decided" {
+  if (it.paths.some((p) => s.later?.[shotKey(it.dir, p)])) return "later";
+  if (flagOf(s.flags, it) || s.ratings[it.id]) return "decided";
+  return it.paths.some((p) => s.viewed?.has(shotKey(it.dir, p))) ? "later" : "unseen";
+}
+
+/** Shared by the grid and the pass counters, without sorting or folding. */
+export function matching(s: Omit<Shown, "settings">): Item[] {
   const q = s.query?.trim().toLowerCase() ?? "";
-  const shown = s.items.filter((it) => {
+  return s.items.filter((it) => {
     if (s.subfolder != null && it.dir !== s.subfolder) return false;
-    if (q && !it.name.toLowerCase().includes(q) && !it.dir.toLowerCase().includes(q)) return false;
+    if (q && !it.name.toLowerCase().includes(q) && !it.dir.toLowerCase().includes(q) && !it.paths.some((path) => fileName(path).toLowerCase().includes(q))) return false;
     const flag = flagOf(s.flags, it);
+    if ((s.filter === "unseen" || s.filter === "later") && passOf(s, it) !== s.filter) return false;
     if (s.filter === "picked" && flag !== 1) return false;
     if (s.filter === "rejected" && flag !== -1) return false;
     if (s.filter === "unflagged" && flag !== 0) return false;
@@ -747,6 +779,11 @@ export function visibleEntries(s: Shown): Entry[] {
     const stars = s.ratings[it.id] || 0;
     return s.starFilter.length === 0 || s.starFilter.includes(stars);
   });
+}
+
+/** The cells of the grid: the photos that pass the filters, stacks folded, in the chosen order. */
+export function visibleEntries(s: Shown): Entry[] {
+  const shown = matching(s);
   const single = (it: Item): Entry => ({ id: it.id, item: it, members: [it], stack: null });
   let entries: Entry[];
   if (!s.settings.stacks || !s.stacks.length) entries = shown.map(single);
@@ -1012,6 +1049,7 @@ export const useStore = create<State>((set, get) => {
       active.next = first;
       return active.done;
     }
+    if (get().folder === folder) set({ syncState: "saving" });
     const queue: Saves = { done: Promise.resolve() };
     saving.set(folder, queue);
     queue.done = (async () => {
@@ -1032,6 +1070,7 @@ export const useStore = create<State>((set, get) => {
           const warning = changes === undefined || changes?.sessionFailed ? "sessionFailed" : changes?.resultsPending && shareResults() ? "resultsPending" : "";
           if (warning && warning !== warned) get().notify(warning);
           warned = warning;
+          if (!request && saveTimer === undefined) set({ syncState: warning || "saved" });
           if (!warning) {
             clearTimeout(retry);
             retry = undefined;
@@ -1049,17 +1088,48 @@ export const useStore = create<State>((set, get) => {
     return queue.done;
   };
 
+  let pendingViewer: { folder: string; id: string } | undefined;
+  let checkpoint: ReturnType<typeof setTimeout> | undefined;
+  let lastSummary = 0;
+  const queueKeys = new WeakMap<string[], string[]>();
   const saveNow = () => {
+    clearTimeout(checkpoint);
+    checkpoint = undefined;
     clearTimeout(saveTimer);
     saveTimer = undefined;
     const { folder, flags, looks, exposures, curves, crops, turns, viewer, filter, starFilter, hdrOnly, loading, subfolder, tags, tagged, tagFilter, order } = get();
     if (!folder || loading) return;
-    const session: Session = { flags, localRatings: get().localRatings, looks, exposures, curves, crops, turns, cursor: position(), viewer: !!viewer, filter, starFilter, hdrOnly, subfolder, tags, tagged, tagFilter, order };
+    const s = get();
+    const key = (id: string) => {
+      const item = s.itemById.get(id);
+      return item ? shotKey(item.dir, id) : "";
+    };
+    const selection = s.selection.length && s.settings.stacks && s.stacks.length
+      ? framesOf(visibleEntries(s), s.selection).map((m) => m.id) : s.selection;
+    if (viewer?.pass && !queueKeys.has(viewer.ids)) queueKeys.set(viewer.ids, viewer.ids.map(key));
+    const workspace: Session["workspace"] = {
+      query: s.query, camera: s.cameraFilter, lens: s.lensFilter, focal: s.focalFilter, type: s.typeFilter,
+      viewed: [...s.viewed], later: Object.keys(s.later),
+      selected: selection.map(key).filter(Boolean), hidden: s.hiddenSelection.map(key).filter(Boolean),
+      expanded: s.expanded.map(key).filter(Boolean),
+      ...(viewer?.pass && { pass: { stage: viewer.pass, queue: queueKeys.get(viewer.ids)!, current: key(viewer.ids[viewer.index]) } }),
+    };
+    // Computing recent-folder statistics must not stall successive flips.
+    if (s.settings.recents.includes(folder) && !s.info?.mobile && (!viewer || Date.now() - lastSummary >= 4000)) {
+      lastSummary = Date.now();
+      let reviewed = 0;
+      for (const item of s.items) if (passOf(s, item) !== "unseen") reviewed++;
+      rememberSummary(folder, s.items.length, reviewed, s.items[0]);
+    }
+    const session: Session = { workspace, flags, localRatings: get().localRatings, looks, exposures, curves, crops, turns, cursor: position(), viewer: pendingViewer?.folder === folder || (!!viewer && !(viewer.compare && viewer.compare.length > 4)), filter, starFilter, hdrOnly, subfolder, tags, tagged, tagFilter, order };
     void persist(folder, { session, dirs: resultDirs(get().items) });
   };
 
-  /** Saves progress shortly after a change; a crash loses at most this window. */
+  /** Debounce individual edits, but keep checkpointing during continuous navigation. */
   const save = () => {
+    pendingViewer = undefined;
+    checkpoint ??= setTimeout(saveNow, 2500);
+    if (get().folder && get().syncState === "saved") set({ syncState: "saving" });
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveNow, SAVE_DELAY_MS);
   };
@@ -1142,6 +1212,7 @@ export const useStore = create<State>((set, get) => {
       const serials = { ...cur.serials };
       const lenses = { ...cur.lenses };
       const focals = { ...cur.focals };
+      let gridExif = cur.gridExif;
       const flags = { ...(seed?.flags ?? cur.flags) };
       let tags = [...(seed?.tags ?? cur.tags)];
       const tagged = { ...(seed?.tagged ?? cur.tagged) };
@@ -1182,6 +1253,12 @@ export const useStore = create<State>((set, get) => {
         put(serials, it.id, value.serial ?? undefined);
         put(lenses, it.id, value.lens ?? undefined);
         put(focals, it.id, value.focal ?? undefined);
+        const previous = gridExif[it.id];
+        const { iso, aperture, shutter } = value;
+        if ((previous || iso || aperture || shutter) && (previous?.iso !== iso || previous?.aperture !== aperture || previous?.shutter !== shutter)) {
+          if (gridExif === cur.gridExif) gridExif = { ...cur.gridExif };
+          put(gridExif, it.id, iso || aperture || shutter ? { iso, aperture, shutter } : undefined);
+        }
         if (value.motion_photo && !it.live) motionPhotoIds.add(it.id);
         // Import standard XMP `xmp:Label` when bidirectional sync is on and photo has no flag yet in Sift.
         if (cur.settings.xmpSync && !cur.settings.localOnly && value.flag && !flagTouched.has(it.id) && flagOf(flags, it) === 0) {
@@ -1222,7 +1299,7 @@ export const useStore = create<State>((set, get) => {
         if (updatedAny) livePatch = { items: nextItems, itemById: indexOf(nextItems) };
       }
       return {
-        ...(changed ? { ratings: withLocalRatings(items, ratings, cur.localRatings), dates, hdr, rawCameras, serials, cameras, lenses, focals } : {}),
+        ...(changed ? { ratings: withLocalRatings(items, ratings, cur.localRatings), dates, hdr, rawCameras, serials, cameras, lenses, focals, gridExif } : {}),
         ...(flagsChanged ? { flags } : {}),
         ...(tagsChanged ? { tags } : {}),
         ...(taggedChanged ? { tagged } : {}),
@@ -1300,8 +1377,15 @@ export const useStore = create<State>((set, get) => {
         shown = true;
         show(layout);
       } else {
-        set(layout());
+        // The provisional grid has no folded stacks. Interpret its selected
+        // IDs as frames before a late layout can fold them into larger cells.
+        const frames = [...get().selection, ...get().hiddenSelection];
+        if (frames.length) filterGrid(layout() ?? {}, false, frames);
+        else set(layout());
         settle();
+        const resume = pendingViewer;
+        if (resume?.folder === path && !get().viewer) get().openViewer(resume.id);
+        save();
       }
       // Stars and XMP sidecars may have been edited elsewhere without changing the image mtime.
       // Defer briefly and throttle to gentle background concurrency so initial visible thumbnails
@@ -1354,7 +1438,7 @@ export const useStore = create<State>((set, get) => {
       const current = heir(viewer.ids[viewer.index], viewer.ids);
       const ids = viewer.ids.filter((id) => now.has(id));
       const compare = viewer.compare?.filter((id) => now.has(id));
-      shown = current ? { ids, index: ids.indexOf(current), ...(compare && compare.length > 1 ? { compare } : {}) } : null;
+      shown = current ? { ids, index: ids.indexOf(current), ...(viewer.pass && { pass: viewer.pass }), ...(compare && compare.length > 1 ? { compare } : {}) } : null;
     }
     const narrowed = folderFor(items, get().subfolder, get().tree);
     const nextRawCameras = fresh(rawCameras);
@@ -1371,6 +1455,7 @@ export const useStore = create<State>((set, get) => {
       cameras: disambiguateCameras(nextRawCameras, nextSerials),
       lenses: fresh(lenses),
       focals: fresh(focals),
+      gridExif: fresh(get().gridExif),
       metas: fresh(metas),
       rawClip: fresh(rawClip),
       viewer: shown,
@@ -1474,6 +1559,8 @@ export const useStore = create<State>((set, get) => {
       itemById: indexOf(items),
       flags: rekey(s.flags, keys),
       localRatings: rekey(s.localRatings, keys),
+      later: rekey(s.later, keys),
+      viewed: new Set([...s.viewed].map((k) => keys.get(k) ?? k)),
       failedRatings: rekey(s.failedRatings, to),
       looks: rekey(s.looks, keys),
       exposures: rekey(s.exposures, keys),
@@ -1490,6 +1577,7 @@ export const useStore = create<State>((set, get) => {
       cameras: rekey(s.cameras, to),
       lenses: rekey(s.lenses, to),
       focals: rekey(s.focals, to),
+      gridExif: rekey(s.gridExif, to),
       metas: rekey(s.metas, to),
       rawClip: rekey(s.rawClip, to),
       stacks: s.stacks.map((st) => ({ ...st, ids: st.ids.map(p), ...(st.copies ? { copies: Object.fromEntries(Object.entries(st.copies).map(([a, b]) => [p(a), p(b)])) } : {}) })),
@@ -1525,16 +1613,16 @@ export const useStore = create<State>((set, get) => {
 
   /** Store only visible cell IDs in selection: shortcuts, export and the command palette all use it.
    * Remember actual frame IDs across filters, since a folded stack can change its first frame. */
-  const filterGrid = (patch: Partial<State>, focusFirst = false) => {
+  const filterGrid = (patch: Partial<State>, focusFirst = false, exactFrames?: string[]) => {
     const s = get();
-    if (!s.settings.keepSelectionOnFilter || (!s.selection.length && !s.hiddenSelection.length)) {
+    if (!exactFrames && (!s.settings.keepSelectionOnFilter || (!s.selection.length && !s.hiddenSelection.length))) {
       const cursor = focusFirst ? visibleEntries({ ...s, ...patch })[0]?.id ?? null : null;
       set({ ...patch, selection: [], hiddenSelection: [], cursor });
       return;
     }
 
-    const wanted = new Set([...s.hiddenSelection, ...s.selection]);
-    if (s.settings.stacks && s.stacks.length && s.selection.length) {
+    const wanted = new Set(exactFrames ?? [...s.hiddenSelection, ...s.selection]);
+    if (!exactFrames && s.settings.stacks && s.stacks.length && s.selection.length) {
       for (const frame of framesOf(visibleEntries(s), s.selection)) wanted.add(frame.id);
     }
     const cells = visibleEntries({ ...s, ...patch });
@@ -1554,20 +1642,20 @@ export const useStore = create<State>((set, get) => {
     }
     // The map was filled in grid order. Each selected folded stack contributes one cell.
     const ids = [...new Set(visible.values())];
-    const hiddenSelection = [...wanted].filter((id) => !visible.has(id) && s.itemById.has(id));
+    const hiddenSelection = s.settings.keepSelectionOnFilter ? [...wanted].filter((id) => !visible.has(id) && s.itemById.has(id)) : [];
     set({
       ...patch,
       selection: ids,
       hiddenSelection,
       expanded: expanded.size === s.expanded.length ? s.expanded : [...expanded],
-      cursor: (s.cursor && visible.get(s.cursor)) ?? ids.at(-1) ?? null,
+      cursor: (s.cursor && visible.get(s.cursor)) ?? (exactFrames ? s.cursor : ids.at(-1) ?? null),
     });
   };
 
   // Retain real frame IDs even when an edit makes a photo leave the active filter.
   function applyVisiblePatch(patch: Partial<State>) {
     const s = get();
-    const changesFilter = (patch.ratings && s.starFilter.length) || (patch.flags && s.filter !== "all")
+    const changesFilter = ((patch.ratings || patch.later) && (s.filter === "unseen" || s.filter === "later")) || (patch.ratings && s.starFilter.length) || (patch.flags && s.filter !== "all")
       || (patch.tagged && s.tagFilter.length) || patch.tagFilter;
     if (!changesFilter) return set(patch);
     const old = visibleEntries(s);
@@ -1577,6 +1665,111 @@ export const useStore = create<State>((set, get) => {
       const cells = visibleEntries(get());
       set({ cursor: cells[Math.min(at, cells.length - 1)]?.id ?? null });
     }
+  }
+
+  let deferredRevision = 1;
+  function passActions(): Pick<State, "noteShown" | "defer" | "startPass"> {
+    return {
+      noteShown: (id) => {
+        const s = get();
+        const it = s.itemById.get(id);
+        if (!it || !s.viewer || s.viewer.ids[s.viewer.index] !== id) return;
+        const keys = it.paths.map((p) => shotKey(it.dir, p));
+        if (keys.every((k) => s.viewed.has(k))) return;
+        // Do not rebuild the entire grid while holding down an arrow key.
+        keys.forEach((k) => s.viewed.add(k));
+        save();
+      },
+      defer: (ids) => {
+        const s = get();
+        const next = { ...s.later };
+        const valid = [...new Set(ids)].filter((id) => s.itemById.has(id));
+        if (!valid.length) return;
+        for (const id of valid) {
+          const item = s.itemById.get(id)!;
+          for (const path of item.paths) {
+            const key = shotKey(item.dir, path);
+            next[key] = ++deferredRevision;
+            s.viewed.add(key);
+          }
+        }
+        edit(valid, { later: next });
+        s.notify(`sentAside:${valid.length}`);
+        const v = s.viewer;
+        if (v && !v.compare && v.ids[v.index] === valid[0]) {
+          if (v.index + 1 < v.ids.length) s.setViewerIndex(v.index + 1);
+          else if (v.pass) s.closeViewer();
+        }
+        save();
+      },
+      startPass: (stage) => {
+        const s = get();
+        const ids = visibleItems({ ...s, filter: stage }).map((it) => it.id);
+        if (!ids.length) return s.notify("passEmpty");
+        set({ viewer: { ids, index: 0, pass: stage } });
+        save();
+      },
+    };
+  }
+
+  function recipeActions(): Pick<State, "copyEdits" | "pasteEdits" | "applyRecipe"> {
+    return {
+      copyEdits: (id) => {
+        const s = get(), item = s.itemById.get(id);
+        if (!item) return s.notify("selectFirst");
+        set({ recipe: {
+          name: item.name, id: item.id, looks: lookOf(s.looks, item),
+          exposures: exposureOf(s.exposures, item), curves: curveOf(s.curves, item),
+          crops: cropOf(s.crops, item), turns: turnOf(s.turns, item),
+        } });
+        s.notify("copiedRecipe:" + item.name);
+      },
+      pasteEdits: (ids) => {
+        const { recipe, notify, itemById } = get();
+        if (!recipe) return notify("recipeMissing");
+        const targets = [...new Set(ids)].filter((id) => id !== recipe.id && itemById.has(id));
+        if (!targets.length) return notify("recipeNone");
+        set({ recipeTargets: targets, sheet: "pasteEdits" });
+      },
+      applyRecipe: (fields) => {
+        const s = get();
+        const recipe = s.recipe;
+        if (!recipe || !fields.length || s.sheet !== "pasteEdits") return;
+        const targets = s.recipeTargets;
+        const eligible = new Set(s.viewer ? s.viewer.ids : visibleItems(s).map((it) => it.id));
+        if (!targets.length || targets.some((id) => !eligible.has(id) || !s.itemById.has(id))) {
+          s.setSheet(null);
+          return s.notify("recipeTargetChanged");
+        }
+        if (fields.includes("looks") && recipe.looks && recipe.looks !== NO_LOOK && !s.library.some((l) => l.id === recipe.looks)) {
+          return s.notify("recipeLookGone");
+        }
+        const patch: Partial<EditMaps> = {};
+        const raw: string[] = [];
+        for (const field of new Set(fields)) {
+          const next = { ...s[field] };
+          const value = recipe[field];
+          for (const id of targets) {
+            const it = s.itemById.get(id)!;
+            for (const p of it.paths) {
+              const k = shotKey(it.dir, p);
+              if (value == null || value === 0) delete next[k];
+              else next[k] = value;
+            }
+          }
+          Object.assign(patch, { [field]: next });
+        }
+        edit(targets, patch);
+        if (!s.settings.localOnly && s.settings.xmpSync) {
+          for (const id of targets) raw.push(...s.itemById.get(id)!.paths.filter(isRawPath));
+          if (raw.length && patch.exposures) queueXmp(() => api.syncXmpExposure(raw, recipe.exposures));
+          if (raw.length && patch.curves) queueXmp(() => api.syncXmpCurve(raw, recipe.curves));
+        }
+        save();
+        set({ sheet: null, recipeTargets: [] });
+        s.notify(`recipeDone:${targets.length}`);
+      },
+    };
   }
 
   const past: Edit[] = [], future: Edit[] = [];
@@ -1606,6 +1799,7 @@ export const useStore = create<State>((set, get) => {
     const failedRatings = { ...s.failedRatings };
     const localRatings = { ...s.localRatings };
     const deltas: RatingEdit[] = [];
+    const later = { ...s.later };
     // Pending local grades can only be published by the explicit write-back button.
     if (!s.settings.localOnly && entries.some(([id]) => s.itemById.get(id)?.paths.some((p) =>
       shotKey(s.itemById.get(id)?.dir, p) in localRatings))) return s.notify("localPending");
@@ -1613,8 +1807,10 @@ export const useStore = create<State>((set, get) => {
       const item = s.itemById.get(id);
       if (!item || !Number.isInteger(value) || value < 0 || value > 5) continue;
       const before = ratings[id] ?? 0;
-      if (before !== value) deltas.push({ id, before, after: value });
+      const pendingKeys = item.paths.map((path) => shotKey(item.dir, path)).filter((key) => !!later[key]);
+      if (before !== value || (value && pendingKeys.length)) deltas.push({ id, before, after: value, pendingKeys });
       ratings[id] = value;
+      if (value && s.settings.localOnly) for (const key of pendingKeys) delete later[key];
       delete failedRatings[id];
       if (s.settings.localOnly) {
         for (const p of item.paths) localRatings[shotKey(item.dir, p)] = value;
@@ -1625,10 +1821,10 @@ export const useStore = create<State>((set, get) => {
       }
     }
     const entry: Edit = s.settings.localOnly
-      ? { ...changesFor(s, { localRatings }, entries.map(([id]) => id)), ratings: deltas }
+      ? { ...changesFor(s, { localRatings, later }, entries.map(([id]) => id)), ratings: deltas }
       : { ratings: deltas, changes: [], ids: [] };
     if (remember) record(entry);
-    applyVisiblePatch({ ratings, failedRatings, localRatings, pendingRatings: s.pendingRatings + jobs.length });
+    applyVisiblePatch({ ratings, failedRatings, localRatings, later, pendingRatings: s.pendingRatings + jobs.length });
     if (!jobs.length) return save();
     const write = metadataWrites.then(async () => {
       const failed = new Map<string, number>();
@@ -1660,12 +1856,14 @@ export const useStore = create<State>((set, get) => {
         if (stuck.length) (redo ? future : past).push({ ...prior, ratings: stuck });
         else cur.notify(redo ? "redone" : "undone");
       }
-      entry.ratings = entry.ratings.filter((d) => !failed.has(d.id) && d.before !== d.after);
+      entry.ratings = entry.ratings.filter((d) => !failed.has(d.id) && (d.before !== d.after || d.pendingKeys?.length));
       if (!entry.ratings.length) {
         const index = past.indexOf(entry);
         if (index >= 0) past.splice(index, 1);
       }
       const next = { ...cur.ratings }, retry = { ...cur.failedRatings }, local = { ...cur.localRatings };
+      const pending = { ...cur.later };
+      const undoKeys = replaying && !replaying.redo ? new Map(replaying.entry.ratings.map((r) => [r.id, r.pendingKeys])) : null;
       let changed = false;
       for (const { item, value, version } of jobs) {
         if (revisions.get(item.id) !== version) continue;
@@ -1678,11 +1876,18 @@ export const useStore = create<State>((set, get) => {
           retry[item.id] = value;
         } else {
           next[item.id] = value;
-          for (const p of item.paths) delete local[shotKey(item.dir, p)];
+          for (const p of item.paths) {
+            const k = shotKey(item.dir, p);
+            delete local[k];
+            // A second "set aside" while a write was in flight must win.
+            if (pending[k] !== s.later[k]) continue;
+            if (undoKeys?.get(item.id)?.includes(k)) pending[k] = ++deferredRevision;
+            else if (value) delete pending[k];
+          }
         }
       }
       if (!changed) return;
-      applyVisiblePatch({ ratings: withLocalRatings(cur.items, next, local), failedRatings: retry, localRatings: local });
+      applyVisiblePatch({ ratings: withLocalRatings(cur.items, next, local), later: pending, failedRatings: retry, localRatings: local });
       save();
       if (failed.size) get().notify(`ratingPartial:${jobs.length - failed.size},${failed.size}`);
       else if (sidecar) get().notify(jobs.some((j) => j.item.locked) ? "sidecarLocked" : "sidecar");
@@ -1740,6 +1945,22 @@ export const useStore = create<State>((set, get) => {
   };
 
   return {
+    viewed: new Set(),
+    later: {},
+    syncState: "saved",
+    recipe: null,
+    recipeTargets: [],
+    retrySession: saveNow,
+    applyLibraryFilters: (patch) => { filterGrid(patch, true); save(); },
+    resumeReview: (ids, index) => {
+      const s = get();
+      const kept = [...new Set(ids.filter((id) => s.itemById.has(id)))];
+      if (!kept.length) return s.notify("photoGone");
+      set({ viewer: { ids: kept, index: Math.max(0, kept.indexOf(ids[index])), ...(kept.length > 1 && { compare: kept }) } });
+      save();
+    },
+    ...passActions(),
+    ...recipeActions(),
     info: null,
     settings: loadSettings(),
     folder: null,
@@ -1792,6 +2013,7 @@ export const useStore = create<State>((set, get) => {
     serials: {},
     lenses: {},
     focals: {},
+    gridExif: {},
     flags: {},
     metas: {},
     rawClip: {},
@@ -1881,8 +2103,9 @@ export const useStore = create<State>((set, get) => {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
       if ("theme" in patch) applyTheme(settings.theme);
       set({ settings, ...(!settings.keepSelectionOnFilter && { hiddenSelection: [] }) });
+      if ("recents" in patch && !get().info?.mobile) retainSummaries(settings.recents);
       if ("stacks" in patch) settle();
-      if ("localOnly" in patch) save();
+      if ("localOnly" in patch || "folderResults" in patch) save();
     },
 
     openFolder: async (path, file) => {
@@ -1894,7 +2117,9 @@ export const useStore = create<State>((set, get) => {
         if (get().folder === path && !showFile(file)) get().notify(`notFound:${file}`);
         return;
       }
+      lastSummary = 0;
       saveNow();
+      pendingViewer = undefined;
       clearTimeout(retry);
       retry = undefined;
       warned = "";
@@ -1905,6 +2130,9 @@ export const useStore = create<State>((set, get) => {
       set({
         loading: true,
         reading: null,
+        syncState: "saving",
+        viewed: new Set(),
+        later: {},
         folder: path,
         deep: false,
         tree: false,
@@ -1921,6 +2149,7 @@ export const useStore = create<State>((set, get) => {
         serials: {},
         lenses: {},
         focals: {},
+        gridExif: {},
         flags: {},
         looks: {},
         exposures: {},
@@ -1976,6 +2205,7 @@ export const useStore = create<State>((set, get) => {
         const show = (layout?: (seed?: XmpSeed) => Partial<State>) => {
           shown = true;
           const tags = saved?.tags ?? [];
+          const workspace = saved?.workspace;
           const baseFlags = saved?.flags ?? {};
           const baseTagged = saved?.tagged ?? {};
           const patch = layout ? layout({ flags: baseFlags, tags, tagged: baseTagged }) : undefined;
@@ -2003,6 +2233,13 @@ export const useStore = create<State>((set, get) => {
             hdrOnly: saved?.hdrOnly ?? false,
             selection: [],
             hiddenSelection: [],
+            query: workspace?.query ?? "",
+            cameraFilter: workspace?.camera ?? null,
+            lensFilter: workspace?.lens ?? null,
+            focalFilter: (workspace?.focal as FocalBand) ?? null,
+            typeFilter: (workspace?.type as TypeFilter) ?? "all",
+            viewed: new Set(workspace?.viewed ?? []),
+            later: Object.fromEntries((workspace?.later ?? []).map((key) => [key, 1])),
             cursor: at?.id ?? null,
             ...patch,
             localRatings: saved?.localRatings ?? {},
@@ -2010,7 +2247,22 @@ export const useStore = create<State>((set, get) => {
           });
           const opened = !!file && showFile(file);
           rememberFolder(path);
-          if (!opened && at && saved?.viewer) get().openViewer(at.id);
+          if (!opened && workspace) {
+            const paths = new Map<string, string>();
+            for (const it of items) for (const path of it.paths) paths.set(shotKey(it.dir, path), it.id);
+            const restored = (keys: string[]) => [...new Set(keys.flatMap((k) => paths.get(k) ?? []))];
+            const chosen = restored(workspace.selected ?? []);
+            const hidden = restored(workspace.hidden ?? []);
+            set({ expanded: restored(workspace.expanded ?? []) });
+            if (layout && (chosen.length || hidden.length)) filterGrid({}, false, [...chosen, ...hidden]);
+            else set({ selection: chosen, hiddenSelection: hidden });
+            if (workspace.pass && saved?.viewer) {
+              const ids = restored(workspace.pass.queue);
+              const index = Math.max(0, ids.indexOf(paths.get(workspace.pass.current) ?? ""));
+              if (ids.length) set({ viewer: { ids, index, pass: workspace.pass.stage } });
+            }
+          }
+          if (!opened && at && saved?.viewer && !get().viewer) get().openViewer(at.id);
           // A fresh folder starts on its first photo, so keys work straight away; nothing is selected until the user selects it.
           const first = at || opened ? null : visibleEntries(get())[0];
           if (first) set({ cursor: first.id });
@@ -2018,6 +2270,9 @@ export const useStore = create<State>((set, get) => {
           const recents = [path, ...get().settings.recents.filter((r) => r !== path)].slice(0, MAX_RECENTS);
           get().setSettings({ recents });
           save();
+          // A rating or camera filter can temporarily hide the saved photo until the
+          // first metadata pass finishes. Keep it resumable unless the user moves on.
+          if (!layout && !file && at && saved?.viewer && !get().viewer) pendingViewer = { folder: path, id: at.id };
         };
         set({ reading: { done: 0, total: items.length } });
         // A photo opened on its own is shown at once; the folder around it is sorted and stacked once it has been read.
@@ -2051,7 +2306,9 @@ export const useStore = create<State>((set, get) => {
     flushEdits,
     closeFolder: () => {
       if (get().pendingRatings) return get().notify("ratingBusy");
+      lastSummary = 0;
       saveNow();
+      pendingViewer = undefined;
       clearTimeout(retry);
       retry = undefined;
       warned = "";
@@ -2062,6 +2319,8 @@ export const useStore = create<State>((set, get) => {
       rememberFolder(null);
       set({
         folder: null,
+        viewed: new Set(),
+        later: {},
         loading: false,
         reading: null,
         localRatings: {},
@@ -2075,6 +2334,7 @@ export const useStore = create<State>((set, get) => {
         serials: {},
         lenses: {},
         focals: {},
+        gridExif: {},
         rawClip: {},
         exposures: {},
         curves: {},
@@ -2121,6 +2381,7 @@ export const useStore = create<State>((set, get) => {
           serials: {},
           lenses: {},
           focals: {},
+          gridExif: {},
           stacks: [],
           stackOf: {},
           viewer: null,
@@ -2182,18 +2443,23 @@ export const useStore = create<State>((set, get) => {
     },
     setCameraFilter: (cameraFilter) => {
       filterGrid({ cameraFilter });
+      save();
     },
     setLensFilter: (lensFilter) => {
       filterGrid({ lensFilter });
+      save();
     },
     setFocalFilter: (focalFilter) => {
       filterGrid({ focalFilter });
+      save();
     },
     setTypeFilter: (typeFilter) => {
       filterGrid({ typeFilter });
+      save();
     },
     setQuery: (query) => {
       filterGrid({ query });
+      save();
     },
     clearFilters: () => {
       filterGrid({
@@ -2307,7 +2573,13 @@ export const useStore = create<State>((set, get) => {
       const id = cellOf(v.ids[v.index]);
       // A selection made in the grid survives a look at one of its photos.
       const { selection } = get();
-      set({ viewer: null, selection: selection.includes(id) ? selection : [], cursor: id });
+      const s = get();
+      const keep = selection.includes(id) ? selection : [];
+      const visited = new Set(s.viewed);
+      if (s.filter === "unseen" || s.filter === "later") {
+        filterGrid({ viewer: null, viewed: visited }, true, [...keep, ...s.hiddenSelection]);
+        if (!get().selection.length) set({ cursor: visibleEntries(get())[0]?.id ?? null });
+      } else set({ viewer: null, viewed: visited, selection: keep, cursor: id });
       save();
     },
     setViewerIndex: (index) => {
@@ -2320,16 +2592,17 @@ export const useStore = create<State>((set, get) => {
 
     flag: (ids, value) => {
       const { itemById, flags } = get();
-      const next = { ...flags };
+      const next = { ...flags }, later = { ...get().later };
       for (const id of ids) {
         flagTouched.add(id);
         const item = itemById.get(id);
         for (const p of item?.paths ?? []) {
+          delete later[shotKey(item!.dir, p)];
           if (value === 0) delete next[shotKey(item!.dir, p)];
           else next[shotKey(item!.dir, p)] = value;
         }
       }
-      edit(ids, { flags: next });
+      edit(ids, { flags: next, later });
       save();
       syncFlagXmp(ids, value);
     },

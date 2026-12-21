@@ -3,6 +3,7 @@ import { shotKey, type CropBox, type Item } from "./api";
 /** Record only touched files, never a full folder snapshot. A remote edit to a different
  * picture must survive undo. Paired files may originally have different values. */
 export type EditMaps = {
+  later: Record<string, number>;
   localRatings: Record<string, number>;
   flags: Record<string, number>;
   tagged: Record<string, string[]>;
@@ -14,7 +15,7 @@ export type EditMaps = {
 };
 type Field = keyof EditMaps;
 type Delta = { field: Field; key: string; before: unknown; after: unknown };
-export type RatingEdit = { id: string; before: number; after: number };
+export type RatingEdit = { id: string; before: number; after: number; pendingKeys?: string[] };
 export type Edit = { ratings: RatingEdit[]; changes: Delta[]; ids: string[] };
 
 export function changesFor(

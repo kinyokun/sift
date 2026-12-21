@@ -660,6 +660,13 @@ pub async fn unlock_photos(app: AppHandle, shots: Vec<Vec<String>>) -> CmdResult
 }
 
 #[derive(Serialize, Deserialize, Clone)]
+pub struct FaceTarget {
+    pub x: f32,
+    pub y: f32,
+    pub face: [f32; 4],
+}
+
+#[derive(Serialize, Deserialize, Clone)]
 pub struct EyeTarget {
     /// Point to centre on, in normalised display coordinates.
     pub x: f32,
@@ -668,6 +675,8 @@ pub struct EyeTarget {
     pub face: [f32; 4],
     /// "face" for a person, otherwise the animal ("cat", "bird", ...).
     pub kind: String,
+    /// Detected people, with the preferred subject first.
+    pub faces: Vec<FaceTarget>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -679,17 +688,18 @@ struct CachedEye {
 /// animal's. `af` biases the choice towards what the camera focused on.
 pub fn eyes_of(state: &AppState, path: String, af: &[AfBox]) -> CmdResult<Option<EyeTarget>> {
     let file = state.check(&path)?;
-    if let Some(hit) = state.eyes.lock().unwrap().get(&path) {
+    let disk = crate::state::cache_file(&state.cache_dir, "eyes2", &file, 0).with_extension("json");
+    let cache_key = disk.to_string_lossy().into_owned();
+    if let Some(hit) = state.eyes.lock().unwrap().get(&cache_key) {
         return Ok(hit.clone());
     }
-    let disk = crate::state::cache_file(&state.cache_dir, "eyes1", &file, 0).with_extension("json");
     if let Ok(raw) = fs::read(&disk) {
         if let Ok(cached) = serde_json::from_slice::<CachedEye>(&raw) {
             let mut map = state.eyes.lock().unwrap();
             if map.len() >= 8192 {
                 map.clear();
             }
-            map.insert(path, cached.target.clone());
+            map.insert(cache_key, cached.target.clone());
             return Ok(cached.target);
         }
     }
@@ -698,10 +708,14 @@ pub fn eyes_of(state: &AppState, path: String, af: &[AfBox]) -> CmdResult<Option
     let faces = detector.detect_with_af(&img, af).map_err(err)?;
     let focus: Vec<(f32, f32)> = af.iter().filter(|b| b.focused).map(|b| (b.x + b.w / 2.0, b.y + b.h / 2.0)).collect();
     let inside = |b: [f32; 4], p: &(f32, f32)| p.0 >= b[0] && p.0 <= b[0] + b[2] && p.1 >= b[1] && p.1 <= b[1] + b[3];
-    let person = face::subject(&faces, af).map(|f| {
-        let (x, y) = f.eye_center();
-        EyeTarget { x, y, face: [f.x, f.y, f.w, f.h], kind: "face".into() }
-    });
+    let people: Vec<FaceTarget> = face::review_order(&faces, af)
+        .iter()
+        .map(|f| {
+            let (x, y) = f.eye_center();
+            FaceTarget { x, y, face: [f.x, f.y, f.w, f.h] }
+        })
+        .collect();
+    let person = people.first();
     // People come first, unless the camera focused somewhere that is no face:
     // then the pet beside them may be the subject.
     let elsewhere = !focus.is_empty() && person.as_ref().is_some_and(|t| !focus.iter().any(|p| inside(t.face, p)));
@@ -713,12 +727,16 @@ pub fn eyes_of(state: &AppState, path: String, af: &[AfBox]) -> CmdResult<Option
             // Without eyes the network is sure of, a focus point on the animal
             // is the next best thing: subject-detection AF aims for the eye.
             let (x, y) = a.eye_center().or(focused)?;
-            (person.is_none() || focused.is_some()).then(|| EyeTarget { x, y, face: whole, kind: a.kind.into() })
+            (person.is_none() || focused.is_some()).then_some((x, y, whole, a.kind))
         })
     } else {
         None
     };
-    let target = animal.or(person);
+    let target = if let Some((x, y, face, kind)) = animal {
+        Some(EyeTarget { x, y, face, kind: kind.into(), faces: people })
+    } else {
+        person.cloned().map(|f| EyeTarget { x: f.x, y: f.y, face: f.face, kind: "face".into(), faces: people })
+    };
     if let Ok(bytes) = serde_json::to_vec(&CachedEye { target: target.clone() }) {
         crate::state::put_whole(&disk, &bytes);
     }
@@ -726,7 +744,7 @@ pub fn eyes_of(state: &AppState, path: String, af: &[AfBox]) -> CmdResult<Option
     if map.len() >= 8192 {
         map.clear();
     }
-    map.insert(path, target.clone());
+    map.insert(cache_key, target.clone());
     Ok(target)
 }
 
@@ -811,12 +829,22 @@ pub struct Output {
     pub strip: bool,
     /// Make only a metadata-free SDR JPEG, never originals or companion files.
     pub share_jpeg: bool,
+    /// Deliver one JPEG for every shot, with capture metadata unless stripped.
+    pub render_jpeg: bool,
+    /// Crop only the final upright, edited image, never the session's crop.
+    pub portrait_3_4: bool,
+    /// A literal copy, without changing even a rotated or graded shot.
+    pub originals: bool,
+    /// One folder per preset in a batch. The receipt points to this batch only.
+    pub subdir: String,
+    pub receipt: Option<String>,
     pub watermark: Option<Mark>,
 }
 
 impl Default for Output {
     fn default() -> Self {
-        Output { size: 0, quality: FRAMED_QUALITY, strip: false, share_jpeg: false, watermark: None }
+        Output { size: 0, quality: FRAMED_QUALITY, strip: false, share_jpeg: false, render_jpeg: false, portrait_3_4: false, originals: false,
+            subdir: String::new(), receipt: None, watermark: None }
     }
 }
 
@@ -889,6 +917,15 @@ pub(crate) fn shaped(img: image::RgbImage, turn: u8, crop: Option<([f32; 4], f32
 /// Made the size the output asks for, and watermarked; text on the mark is
 /// filled in from `source`, the photo's file.
 fn finished(img: image::RgbImage, output: &Output, mark: Option<&mark::Watermark>, source: &Path) -> image::RgbImage {
+    let img = if output.share_jpeg && output.portrait_3_4 {
+        let (w, h) = img.dimensions();
+        let k = (w / 3).min(h / 4);
+        if k == 0 || (w, h) == (3 * k, 4 * k) {
+            img
+        } else {
+            image::imageops::crop_imm(&img, (w - 3 * k) / 2, (h - 4 * k) / 2, 3 * k, 4 * k).to_image()
+        }
+    } else { img };
     let mut img = edit::shrink(img, output.size);
     if let Some(mark) = mark {
         marked(&mut img, mark, source);
@@ -1023,17 +1060,22 @@ pub fn export_shots(state: &AppState, shots: &[Vec<String>], dest: &str, plan: &
     let ExportPlan { kind, looks, exposures, curves, crops, turns, output, .. } = plan;
     // Enforce the privacy boundary here even if the caller left the RAW
     // selector on, passed a Live Photo movie, or forgot to set `strip`.
-    let kind = if output.share_jpeg { export::Kind::Jpeg } else { *kind };
+    let jpeg = output.share_jpeg || output.render_jpeg;
+    let kind = if jpeg { export::Kind::Jpeg } else { *kind };
     let all = checked_shots(state, shots)?;
-    let mark = if kind == export::Kind::Raw { None } else { mark_of(state, output)? };
+    let want_mark = kind != export::Kind::Raw && (!output.originals || jpeg) && output.watermark.is_some();
+    // A picture may disappear after the preview was shown. Finish the job
+    // and flag the omission in its report, just like the preflight warning.
+    let mark = if want_mark { mark_of(state, output).ok().flatten() } else { None };
     state.cancel.store(false, AtomicOrdering::Relaxed);
-    let parts = export::parts(Path::new(dest), &plan.folders, plan.rename.as_ref(), all.len());
-    let mut report = CopyReport::default();
+    let dir = crate::delivery::destination(dest, &output.subdir)?;
+    let parts = export::parts(&dir, &plan.folders, plan.rename.as_ref(), all.len());
+    let mut report = CopyReport { watermark_omitted: want_mark && mark.is_none(), ..Default::default() };
     // A shot that goes into several folders is rendered once; the others get a copy of that file.
     let mut rendered: HashMap<usize, PathBuf> = HashMap::new();
     for (k, part) in parts.iter().enumerate() {
         let picked: Vec<Vec<PathBuf>> = part.shots.iter().map(|i| all[*i].clone()).collect();
-        let stems = export::stems(&picked, part.rename.as_ref());
+        let stems = if jpeg { export::jpeg_stems(&picked, part.rename.as_ref()) } else { export::stems(&picked, part.rename.as_ref()) };
         fs::create_dir_all(&part.dir).map_err(err)?;
         let mut step = |p: Progress| on_progress(overall(p, k, parts.len()));
         // Files that are copied as they are, with the name their shot was given.
@@ -1048,11 +1090,10 @@ pub fn export_shots(state: &AppState, shots: &[Vec<String>], dest: &str, plan: &
             let turn = first.and_then(|p| turns.get(p)).map_or(0, |t| t % 4);
             // RAW files are never changed; anything else that cannot be done to the JPEG's bytes is rendered.
             let picture = shot.iter().find(|p| !formats::is_raw(p) && formats::is_supported(p));
-            let job = if output.share_jpeg {
-                // A fresh JPEG from upright pixels carries no source metadata,
-                // appended movie or gain-map XMP, even for RAW-only shots.
+            let job = if jpeg {
+                // Both JPEG-only modes render every file, including RAW-only shots.
                 Job::Render
-            } else if kind == export::Kind::Raw {
+            } else if output.originals || kind == export::Kind::Raw {
                 Job::Plain
             } else if look.is_some() || !tone.is_plain() || crop.is_some() || output.size > 0 || mark.is_some() {
                 Job::Render
@@ -1130,6 +1171,7 @@ pub fn export_shots(state: &AppState, shots: &[Vec<String>], dest: &str, plan: &
             match written {
                 Ok(export::Saved::Created) => {
                     report.copied += 1;
+                    report.created.push(target.clone());
                     rendered.entry(w.i).or_insert(target);
                 }
                 Ok(export::Saved::Skipped) => report.skipped += 1,
@@ -1158,6 +1200,7 @@ pub fn export_shots(state: &AppState, shots: &[Vec<String>], dest: &str, plan: &
         }
         let copied = export::export_named(&plain, &names, &part.dir, kind, &state.cancel, step).map_err(err)?;
         report.copied += copied.copied;
+        report.created.extend(copied.created);
         report.skipped += copied.skipped;
         report.failed.extend(copied.failed);
         report.cancelled |= copied.cancelled;
@@ -1165,7 +1208,7 @@ pub fn export_shots(state: &AppState, shots: &[Vec<String>], dest: &str, plan: &
             break;
         }
     }
-    Ok(report)
+    Ok(crate::delivery::record(state, dest, output.receipt.as_deref(), report))
 }
 
 #[tauri::command]
@@ -1479,17 +1522,19 @@ pub fn frame_files(state: &AppState, request: &FramedRequest, on_progress: impl 
     let mut report = CopyReport::default();
     let shots: Vec<Vec<String>> = request.files.iter().map(|f| vec![f.clone()]).collect();
     let all = checked_shots(state, &shots)?;
-    let parts = export::parts(Path::new(&request.dest), &request.folders, request.rename.as_ref(), all.len());
+    let root = crate::delivery::destination(&request.dest, &request.output.subdir)?;
+    let parts = export::parts(&root, &request.folders, request.rename.as_ref(), all.len());
     let total: usize = parts.iter().map(|part| part.shots.len()).sum();
     let output = Output { size: if request.output.size > 0 { request.output.size } else { request.max_edge }, ..request.output.clone() };
-    let mark = mark_of(state, &output)?;
+    let mark = mark_of(state, &output).ok().flatten();
+    report.watermark_omitted = output.watermark.is_some() && mark.is_none();
     let started = std::sync::Mutex::new((0, on_progress));
     // A photo that goes into several folders is framed once; the others get a copy of that file.
     let mut framed: HashMap<usize, PathBuf> = HashMap::new();
     for part in &parts {
         fs::create_dir_all(&part.dir).map_err(err)?;
         let picked: Vec<Vec<PathBuf>> = part.shots.iter().map(|i| all[*i].clone()).collect();
-        let stems = export::stems(&picked, part.rename.as_ref());
+        let stems = export::jpeg_stems(&picked, part.rename.as_ref());
         let jobs: Vec<(usize, usize)> = part.shots.iter().copied().enumerate().collect();
         let made = crate::briefs::each(&jobs, renderers(), |&(n, i)| -> Option<(PathBuf, sift_core::Result<export::Saved>)> {
             if state.cancel.load(AtomicOrdering::Relaxed) {
@@ -1533,6 +1578,7 @@ pub fn frame_files(state: &AppState, request: &FramedRequest, on_progress: impl 
             match result {
                 Ok(export::Saved::Created) => {
                     report.copied += 1;
+                    report.created.push(target.clone());
                     framed.entry(i).or_insert(target);
                 }
                 Ok(export::Saved::Skipped) => report.skipped += 1,
@@ -1547,7 +1593,7 @@ pub fn frame_files(state: &AppState, request: &FramedRequest, on_progress: impl 
     }
     let (_, mut on_progress) = started.into_inner().unwrap();
     on_progress(Progress { done: total, total, name: String::new() });
-    Ok(report)
+    Ok(crate::delivery::record(state, &request.dest, output.receipt.as_deref(), report))
 }
 
 #[tauri::command]
@@ -2097,6 +2143,22 @@ pub async fn import_files(app: AppHandle, sources: Vec<String>, album: String) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_portrait_crop_follows_edits_before_resizing() {
+        let source = image::RgbImage::from_fn(120, 180, |x, y| image::Rgb([x as u8, y as u8, 0]));
+        let edited = shaped(source.clone(), 1, Some(([0.0, 0.0, 0.8, 1.0], 0.0)));
+        assert_eq!(edited.dimensions(), (144, 120));
+        let mut out = Output { share_jpeg: true, portrait_3_4: true, ..Default::default() };
+        let cut = finished(edited.clone(), &out, None, Path::new(""));
+        assert_eq!(cut.dimensions(), (90, 120));
+        assert_eq!(cut.get_pixel(0, 0), edited.get_pixel(27, 0));
+        assert_eq!(cut.get_pixel(89, 119), edited.get_pixel(116, 119));
+        out.size = 64;
+        assert_eq!(finished(edited, &out, None, Path::new("")).dimensions(), (48, 64));
+        out.size = 2160;
+        assert_eq!(finished(source, &out, None, Path::new("")).dimensions(), (120, 160));
+    }
 
     #[test]
     fn export_never_overwrites_sources_or_prior_outputs() {

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { NO_LOOK, imageUrl, isRawPath } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { lookName } from "../lib/looks";
+import { findPhotos, previewSearchHit } from "../lib/libraryTools";
 import { keyCaps } from "../lib/shortcuts";
 import { framesOf, lookOf, useStore, visibleEntries, type ThemeMode } from "../lib/store";
 import { Icon } from "../ui/Icon";
@@ -19,6 +20,7 @@ type CmdItem = {
   keys?: string;
   active?: boolean;
   keywords?: string;
+  keepOpen?: boolean;
   run: () => void;
 };
 
@@ -50,12 +52,14 @@ export function CommandPalette() {
 
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
+  const [page, setPage] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
     setQuery("");
+    setPage(0);
     setIndex(0);
     requestAnimationFrame(() => inputRef.current?.focus());
   }, [open]);
@@ -559,33 +563,37 @@ export function CommandPalette() {
           return q.split(/\s+/).every((part) => hay.includes(part));
         });
 
-    // When typing with a folder open, surface matching photos with real thumbnails to jump straight into Viewer!
+    // The first six hits share the palette with commands. More results
+    // are paged so a very broad query never loads a whole folder of images.
     if (q && folder && items.length) {
-      const st = useStore.getState();
-      const visible = visibleEntries(st);
-      const visibleSet = new Set(visible.flatMap((e) => e.members.map((m) => m.id)));
-      const photoHits: CmdItem[] = [];
-      for (const it of items) {
-        if (photoHits.length >= 6) break;
-        const hay = `${it.name} ${it.dir}`.toLowerCase();
-        if (q.split(/\s+/).every((part) => hay.includes(part))) {
-          photoHits.push({
-            id: `photo-${it.id}`,
-            group: t.commandGroupPhotos,
-            label: it.name,
-            sub: it.dir || undefined,
-            thumb: imageUrl("thumb", it.id, it.mtime, 512),
-            run: () => {
-              if (!visibleSet.has(it.id)) st.clearFilters();
-              st.openViewer(it.id);
-            },
-          });
-        }
-      }
+      const { matches, more } = findPhotos(items, q, page ? 6 + (page - 1) * 18 : 0, page ? 18 : 6);
+      const photoHits: CmdItem[] = matches.map(({ item, name }) => ({
+        id: `photo-${item.id}`,
+        group: t.commandGroupPhotos,
+        label: name,
+        sub: [item.dir, name !== item.name ? item.name : ""].filter(Boolean).join(" · ") || undefined,
+        thumb: imageUrl("thumb", item.id, item.mtime, 512),
+        run: () => previewSearchHit(item.id),
+      }));
+      const turnPage = (next: number): CmdItem => ({
+        id: `page-${next}`,
+        label: next < page ? t.libraryTools.prevHits : page ? t.libraryTools.nextHits : t.libraryTools.moreHits,
+        group: t.commandGroupPhotos,
+        icon: next < page ? "back" : "forward",
+        keepOpen: true,
+        run: () => {
+          setPage(next);
+          setIndex(0);
+          if (listRef.current) listRef.current.scrollTop = 0;
+          inputRef.current?.focus();
+        },
+      });
+      if (more) photoHits.push(turnPage(page + 1));
+      if (page) return [...photoHits, turnPage(page - 1)];
       return [...photoHits, ...matched].slice(0, 24);
     }
     return matched.slice(0, 24);
-  }, [open, query, commands, folder, items, t.commandGroupPhotos]);
+  }, [open, query, commands, folder, items, t, page]);
 
   useEffect(() => {
     setIndex((i) => Math.min(Math.max(0, i), Math.max(0, results.length - 1)));
@@ -621,7 +629,7 @@ export function CommandPalette() {
         e.preventDefault();
         e.stopPropagation();
         const chosen = results[index];
-        setOpen(false);
+        if (!chosen.keepOpen) setOpen(false);
         chosen.run();
       }
     };
@@ -655,11 +663,12 @@ export function CommandPalette() {
             data-own-escape=""
             onChange={(e) => {
               setQuery(e.target.value);
+              setPage(0);
               setIndex(0);
             }}
           />
           {query && (
-            <button className="lib-search-clear" aria-label={t.clearSearch} onClick={() => (setQuery(""), inputRef.current?.focus())}>
+            <button className="lib-search-clear" aria-label={t.clearSearch} onClick={() => (setQuery(""), setPage(0), setIndex(0), inputRef.current?.focus())}>
               <Icon name="x" size={12} />
             </button>
           )}
@@ -681,7 +690,7 @@ export function CommandPalette() {
                     className={`cmd-item ${idx === index ? "selected" : ""} ${item.active ? "active" : ""}`}
                     onPointerMove={() => index !== idx && setIndex(idx)}
                     onClick={() => {
-                      setOpen(false);
+                      if (!item.keepOpen) setOpen(false);
                       item.run();
                     }}
                   >

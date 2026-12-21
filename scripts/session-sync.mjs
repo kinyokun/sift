@@ -285,3 +285,156 @@ test("rapid ratings use the last committed value for undo, and a failed undo is 
   assert.equal(disk, 1);
   assert.deepEqual(state().failedRatings, {});
 });
+
+test("restoring one selected frame never selects a newly visible sibling in its burst", async (t) => {
+  setup(t);
+  const { framesOf, visibleEntries } = await import("../src/lib/store.ts");
+  state().setSettings({ stacks: true, keepSelectionOnFilter: true });
+  api.loadSession = async () => ({ starFilter: [5], workspace: { selected: ["0.jpg"], expanded: [], hidden: [] } });
+  api.readBriefs = async (paths) => paths.map(() => ({ rating: 5 }));
+  api.groupShots = async (paths) => [{ kind: "burst", ids: paths }];
+  await state().openFolder(folder);
+  const cells = visibleEntries(state());
+  assert.deepEqual(framesOf(cells, state().selection).map((it) => it.id), [photo(0).id]);
+  assert.equal(cells.length, 2);
+});
+
+test("early layout on a slow disk preserves the selected frame and resumes its filtered viewer", async (t) => {
+  const { saves, advance } = setup(t);
+  const layout = Promise.withResolvers();
+  api.keptBriefs = () => layout.promise;
+  api.loadSession = async () => ({
+    starFilter: [5], cursor: "0.jpg", viewer: true, workspace: { selected: ["0.jpg"], hidden: [], expanded: [] },
+  });
+  api.readBriefs = async (paths) => paths.map((path) => ({ rating: path === photo(0).id ? 5 : 0 }));
+  const opening = state().openFolder(folder);
+  await advance(950);
+  await advance(550);
+  // The first save timer has fired, but the EXIF needed to resolve the filter is still pending.
+  for (const { session } of saves) {
+    assert.deepEqual(session.workspace.selected, ["0.jpg"]);
+    assert.equal(session.viewer, true);
+  }
+  layout.resolve([]);
+  await opening;
+  await advance(300);
+  assert.deepEqual(state().selection, [photo(0).id]);
+  assert.equal(state().viewer?.ids[state().viewer.index], photo(0).id);
+  await state().flushEdits();
+  assert.deepEqual(saves.at(-1).session.workspace.selected, ["0.jpg"]);
+  assert.equal(saves.at(-1).session.viewer, true);
+});
+
+test("a rescan while photos arrive keeps the same pass, position and frozen queue", async (t) => {
+  const { saves } = setup(t);
+  await state().openFolder(folder);
+  state().startPass("unseen");
+  state().setViewerIndex(1);
+  api.scanFolder = async () => [photo(0), photo(1), photo(2)];
+  await state().refresh(true);
+  const viewer = state().viewer;
+  assert.equal(viewer?.pass, "unseen");
+  assert.equal(viewer.index, 1);
+  assert.deepEqual(viewer.ids, [photo(0).id, photo(1).id]);
+  await state().flushEdits();
+  assert.deepEqual(saves.at(-1).session.workspace.pass, { stage: "unseen", queue: ["0.jpg", "1.jpg"], current: "1.jpg" });
+});
+
+test("an unsuccessful file rating keeps a previously rated photo set aside", async (t) => {
+  const { saves } = setup(t);
+  const { passOf } = await import("../src/lib/store.ts");
+  api.readBriefs = async (paths) => paths.map(() => ({ rating: 3 }));
+  api.setRating = async () => { throw Error("offline"); };
+  await state().openFolder(folder);
+  state().defer([photo(0).id]);
+  await state().rate([photo(0).id], 4);
+  assert.equal(state().ratings[photo(0).id], 3);
+  assert.equal(state().failedRatings[photo(0).id], 4);
+  assert.equal(passOf(state(), photo(0)), "later");
+  await state().flushEdits();
+  assert.deepEqual(saves.at(-1).session.workspace.later, ["0.jpg"]);
+});
+
+test("undo and redo of a committed rating also restore and clear the explicit second-pass mark", async (t) => {
+  setup(t);
+  const { passOf } = await import("../src/lib/store.ts");
+  let disk = 3;
+  api.readBriefs = async (paths) => paths.map(() => ({ rating: disk }));
+  api.setRating = async (_, value) => { disk = value; return "embedded"; };
+  await state().openFolder(folder);
+  state().defer([photo(0).id]);
+  await state().rate([photo(0).id], 4);
+  assert.equal(passOf(state(), photo(0)), "decided");
+  state().undoEdit();
+  await state().flushEdits();
+  assert.equal(disk, 3);
+  assert.equal(passOf(state(), photo(0)), "later");
+  state().redoEdit();
+  await state().flushEdits();
+  assert.equal(disk, 4);
+  assert.equal(passOf(state(), photo(0)), "decided");
+});
+
+test("pasting an edit does not include a hidden photo or change the reference, and reverts as one edit", async (t) => {
+  setup(t);
+  const targets = [0,1,2,3].map(photo);
+  api.scanFolder = async () => targets;
+  await state().openFolder(folder);
+  const ids = targets.map((it) => it.id);
+  state().setExposure([ids[0]], 0.7);
+  state().setCurve([ids[0]], "0,0,128,140,255,255");
+  state().setCrop([ids[0]], [0.1,0.1,0.6,0.4]);
+  state().turn([ids[0]], 1);
+  state().copyEdits(ids[0]);
+  state().pasteEdits(ids);
+  state().setQuery("1.jpg");
+  state().applyRecipe(["curves","exposures"]);
+  assert.deepEqual(state().exposures,{"0.jpg":0.7});
+  state().clearFilters();
+  state().pasteEdits([ids[1],ids[2],ids[0]]);
+  assert.deepEqual(state().recipeTargets,ids.slice(1,3));
+  state().applyRecipe(["curves","exposures"]);
+  assert.equal(Object.keys(state().curves).length,3);
+  assert.deepEqual(state().exposures,{"0.jpg":0.7,"1.jpg":0.7,"2.jpg":0.7});
+  assert.equal(state().turns["1.jpg"],undefined);
+  assert.equal(state().crops["1.jpg"],undefined);
+  state().undoEdit();
+  assert.deepEqual(state().exposures,{"0.jpg":0.7});
+  assert.deepEqual(Object.keys(state().curves),["0.jpg"]);
+  state().redoEdit();
+  assert.equal(Object.keys(state().curves).length,3);
+  state().pasteEdits([ids[3]]);
+  state().applyRecipe(["turns","crops"]);
+  assert.deepEqual(state().crops["3.jpg"],state().crops["0.jpg"]);
+  assert.equal(state().turns["3.jpg"],1);
+  await state().flushEdits();
+});
+
+test("shortcut profiles have no collisions and localized action names", async () => {
+  const {ACTIONS, KEY_STYLES, resolveKeys} = await import("../src/lib/shortcuts.ts");
+  const {stringsFor} = await import("../src/lib/i18n.ts");
+  for (const keys of Object.values(KEY_STYLES)) {
+    const used = Object.values(keys).filter(Boolean);
+    assert.equal(new Set(used).size, used.length);
+    assert.deepEqual(resolveKeys(keys),keys);
+  }
+  for (const locale of ["zh","en"]) {
+    const t = stringsFor(locale);
+    for (const a of ACTIONS) assert.ok(t.actions[a],a);
+    assert.equal(/[\u4e00-\u9fff]/.test(t.passSecond),locale==="zh");
+    assert.equal(/[\u4e00-\u9fff]/.test(t.recipeSync),locale==="zh");
+  }
+});
+
+test("long navigation sessions checkpoint even without a pause in navigation", async (t) => {
+  const { advance, saves }=setup(t);
+  await state().openFolder(folder);
+  state().startPass("unseen");
+  const start=saves.length;
+  for(let i=0; i<30; i++){
+    state().setViewerIndex(i%2);
+    await advance(110);
+  }
+  assert.ok(saves.length>start);
+  assert.equal(saves.at(-1).session.workspace.pass.stage,"unseen");
+});

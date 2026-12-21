@@ -3,7 +3,8 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { NO_LOOK, api, fileName, isHeifPath, isNefPath, isRawPath, type Item, type Meta } from "../lib/api";
 import { copyOriginals, copyPicture } from "../lib/clipboard";
-import { editIn } from "../lib/editor";
+import { PassStatus } from "./PassPanel";
+import { editIn, editorChoices } from "../lib/editor";
 import { cycleLooks, importLooks, lookName as nameOfLook, lookPicker, saveCameraLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { tiltOf } from "../lib/level";
@@ -20,7 +21,10 @@ import { LookWall } from "./LookWall";
 import { LiveEditor, LiveMovie, LivePreview, MIN_LIVE_FRAMES, type LiveDraft } from "./Live";
 import { StackStrip } from "./StackStrip";
 import { Filmstrip } from "./Filmstrip";
-import { ComparePicker, MAX_PANES, ReviewBar, SLOT_BAR, SlotBar, paneGrid, useCompareScope, type Round } from "./Compare";
+import { FaceControls, FaceWall, useFaceReview } from "./FaceReview";
+import { ComparePicker, MAX_PANES, ReviewBar, SLOT_BAR, SlotBar, paneGrid, useCompareScope } from "./Compare";
+import { chooseRound, firstRound, forgetReview, saveReview, type Round } from "../lib/reviewProgress";
+import { useReviewNotice, useStartingReview } from "./ResumeReview";
 import { Pane, fullUrlOf, lookSource, screenUrlOf, wheelNotch, type Nudge, type PaneHandle, type PaneStatus } from "./Pane";
 import { TagDot, TagMenu, tagsOn, type TagMenuHandle } from "./Tags";
 
@@ -111,11 +115,27 @@ type Ahead = { url: string; picture: HTMLImageElement; since: number; done: bool
 export function Viewer() {
   const t = useT();
   const { viewer, scoped, setIndex, readIndex, release } = useCompareScope();
-  const reviewing = scoped && viewer.ids.length > MAX_PANES;
-  const [round, setRound] = useState<Round>({ best: 0, next: 1, previous: null });
+  const folder = useStore((s) => s.folder);
+  const startRound = useStartingReview(folder, viewer.ids);
+  const reviewing = scoped && (viewer.ids.length > MAX_PANES || !!startRound);
+  const [round, setRound] = useState<Round>(startRound || firstRound);
+  const [failedPreview, setFailedPreview] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [pinned, setPinned] = useState<number | null>(null);
+  useEffect(() => {
+    if (reviewing && folder && !saveReview(folder, viewer.ids, round)) useStore.getState().notify(t.reviewStorageFailed);
+  }, [folder, reviewing, round, viewer.ids]);
   const [reviewShown, setReviewShown] = useState<string[]>([]);
   const finalRound = reviewing && round.next >= viewer.ids.length;
   const byId = useStore((s) => s.itemById);
+  // If a file disappears while comparing, leave the saved decisions intact.
+  // The grid offers recovery and identifies the number of missing files.
+  const previousReview = useRef<{ folder: string; ids: string[] } | null>(null);
+  useEffect(() => {
+    const old = previousReview.current;
+    previousReview.current = reviewing && folder ? { folder, ids: viewer.ids } : null;
+    if (!reviewing && old && old.folder === folder && old.ids.some((id) => !byId.has(id))) useStore.getState().closeViewer();
+  }, [reviewing, folder, viewer.ids, byId]);
   const metas = useStore((s) => s.metas);
   const ratings = useStore((s) => s.ratings);
   const flags = useStore((s) => s.flags);
@@ -161,6 +181,7 @@ export function Viewer() {
   if (paneIds !== viewer.ids) {
     setPaneIds(viewer.ids);
     const moved = extra.map((i) => viewer.ids.indexOf(paneIds[i])).filter((i) => i >= 0);
+    if (moved.length !== extra.length) setPinned(null);
     if (active > moved.length || moved.length !== extra.length || moved.some((i, k) => i !== extra[k])) {
       setExtra(moved);
       setActive((a) => Math.min(a, moved.length));
@@ -207,6 +228,14 @@ export function Viewer() {
 
   const compare = reviewing || extra.length > 0;
   const indices = reviewing ? (finalRound ? [round.best] : [round.best, round.next]) : [viewer.index, ...extra];
+  // The reference can still be inspected. Navigation targets the other pane.
+  const moving = pinned === active ? 1 - active : active;
+  const reference = pinned === null ? undefined : indices[pinned];
+  const togglePin = (slot: number) => {
+    setPicking(null);
+    setPinned(pinned === slot ? null : slot);
+    if (pinned !== slot) setActive(1 - slot);
+  };
   const slotItems = indices.map((i) => byId.get(viewer.ids[i]));
   const reviewReady = reviewing && slotItems.every((it, i) => it && reviewShown[i] === it.id);
   const slotKey = slotItems.map((it) => it?.id).join("\n");
@@ -249,7 +278,7 @@ export function Viewer() {
   useEffect(() => {
     const st = useStore.getState();
     slotItems.forEach((it) => it && st.loadMeta(it.id));
-    const at = reviewing ? round.next : indices[active] ?? viewer.index;
+    const at = reviewing ? round.next : indices[moving] ?? viewer.index;
     const dir = reviewing ? 1 : heading.current;
     const beside = (d: number) => byId.get(viewer.ids[at + d]);
     const near = [...Array.from({ length: mobile ? 1 : AHEAD }, (_, i) => beside((i + 1) * dir)), beside(-dir)].filter((it) => !!it);
@@ -289,7 +318,7 @@ export function Viewer() {
       passed = true;
       clearTimeout(timer);
     };
-  }, [slotKey, active, scoped]);
+  }, [slotKey, moving, scoped]);
 
   // The frames of the stack the photo on screen is in, as far as the viewer holds them.
   const inViewer = useMemo(() => new Set(viewer.ids), [viewer.ids]);
@@ -368,38 +397,7 @@ export function Viewer() {
     return () => ro.disconnect();
   }, []);
 
-  // Eye zoom follows the photo: stepping through a burst keeps the eyes centred.
-  const eyed = useRef<(string | undefined)[]>([]);
-  const focusEyes = useCallback(async (item: Item, pane: PaneHandle | null, slot: number, announce: boolean) => {
-    const st = useStore.getState();
-    const meta = await st.loadMeta(item.id);
-    if (!meta || !pane) return;
-    const boxes = meta.af?.boxes ?? [];
-    const target = await api.locateEyes(item.id, boxes).catch(() => null);
-    const focused = boxes.find((b) => b.focused) ?? boxes[0];
-    // Let the pane take its size from the freshly loaded metadata first.
-    requestAnimationFrame(() => {
-      // A previous round's result must not pan the replacement candidate.
-      if (eyed.current[slot] !== item.id) return;
-      if (target) pane.zoomTo(target.x, target.y);
-      else if (focused) {
-        pane.zoomTo(focused.x + focused.w / 2, focused.y + focused.h / 2);
-        if (announce) st.notify("noFace");
-      } else if (announce) st.notify("noFaceNoAf");
-    });
-  }, []);
-
-  // Each pane follows the eyes of its own photo; only a new photo is looked at again.
-  useEffect(() => {
-    if (!eye) {
-      eyed.current = [];
-      return;
-    }
-    slotItems.forEach((it, i) => {
-      if (it && eyed.current[i] !== it.id) focusEyes(it, panes[i].current, i, i === active);
-    });
-    eyed.current = slotItems.map((it) => it?.id);
-  }, [eye, slotKey]);
+  const faceReview = useFaceReview(eye, slotItems, panes, active, compare && (link || curtain));
 
   // An unconfirmed crop belongs to the photo it was started on, and is still there when the viewer comes back to it.
   const cropNow = useRef({ crop: draftCrop, ratio: cropRatio });
@@ -446,10 +444,12 @@ export function Viewer() {
     (slot: number, index: number) => {
       // A photo chosen by hand is where the pages turn from; those still to turn are forgotten.
       turns.current.steps = 0;
-      if (reviewing || index < 0 || index >= viewer.ids.length) return;
-      movePane(slot, index);
+      if (reviewing || index < 0 || index >= viewer.ids.length || index === reference) return;
+      const target = slot === pinned ? 1 - slot : slot;
+      if (target !== slot) setActive(target);
+      movePane(target, index);
     },
-    [viewer.ids.length, reviewing, movePane],
+    [viewer.ids.length, reviewing, movePane, pinned, reference],
   );
 
   /** Shows another photo in the pane that has the keyboard. */
@@ -473,14 +473,15 @@ export function Viewer() {
     clearTimeout(q.timer);
     if (!q.steps || reviewing || !useStore.getState().viewer) return;
     const dir = q.steps > 0 ? 1 : -1;
-    const at = active === 0 ? readIndex() : extraNow.current[active - 1];
-    const to = q.stacks ? stackBeside(viewer.ids, at, dir) : at + dir;
+    const at = moving === 0 ? readIndex() : extraNow.current[moving - 1];
+    let to = q.stacks ? stackBeside(viewer.ids, at, dir) : at + dir;
+    if (to === reference) to += dir;
     const next = byId.get(viewer.ids[to]);
     // The end of the folder.
     if (!next) return void (q.steps = 0);
     // Each of the two pictures is waited for, but not for ever.
     const coming = fetchAhead(next);
-    const awaited = [...(coming.done ? [] : [coming.since]), ...(shown.current[active] === viewer.ids[at] ? [] : [placed.current.at])];
+    const awaited = [...(coming.done ? [] : [coming.since]), ...(shown.current[moving] === viewer.ids[at] ? [] : [placed.current.at])];
     const wait = awaited.length ? Math.max(...awaited) + TURN_PATIENCE_MS - performance.now() : 0;
     if (wait > 0) {
       q.timer = window.setTimeout(() => pump.current(), wait);
@@ -489,12 +490,13 @@ export function Viewer() {
     q.steps -= dir;
     heading.current = dir;
     placed.current = { id: next.id, at: performance.now() };
-    movePane(active, to);
+    if (moving !== active) setActive(moving);
+    movePane(moving, to);
     if (q.steps) q.timer = window.setTimeout(() => pump.current(), TURN_PATIENCE_MS);
   };
   useEffect(() => {
     turns.current.steps = 0;
-  }, [active, scoped]);
+  }, [active, scoped, pinned]);
   useEffect(() => () => clearTimeout(turns.current.timer), []);
 
   /** Turns a page in the pane that has the keyboard, or with `stacks` goes on to the next
@@ -526,6 +528,7 @@ export function Viewer() {
     // The editor works on one photo: the burst frame of the pane in use.
     if (compare || origin !== current.id) setIndex(viewer.ids.indexOf(origin));
     setExtra([]);
+    setPinned(null);
     setActive(0);
     setPicking(null);
     panes[0].current?.fit();
@@ -605,15 +608,18 @@ export function Viewer() {
   };
   const choose = (second: boolean) => {
     if (!reviewReady || finalRound) return;
-    goToRound({ best: second ? round.next : round.best, next: round.next + 1, previous: round });
+    goToRound(chooseRound(round, second));
   };
   const undoRound = () => { if (round.previous) goToRound(round.previous); };
   const confirmPick = () => {
     const st = useStore.getState();
     if (!finalRound || !reviewReady || !leftItem || !st.itemById.has(leftItem.id)) return;
     if (flagOf(st.flags, leftItem) !== 1) st.flag([leftItem.id], 1);
+    if (folder) {
+      if (!forgetReview(folder)) st.notify(t.reviewStorageFailed);
+      useReviewNotice.setState({ finished: { folder, ids: viewer.ids, round } });
+    }
     st.closeViewer();
-    st.flashHud({ icon: "check", label: `${t.pick} · ${leftItem.name}`, tone: "pick" });
   };
 
   /** Leaves compare on the photo of the pane in use. */
@@ -621,6 +627,7 @@ export function Viewer() {
     if (reviewing) return useStore.getState().closeViewer();
     if (active > 0) setIndex(indices[active]);
     release();
+    setPinned(null);
     setExtra([]);
     setCurtain(false);
     setActive(0);
@@ -632,7 +639,10 @@ export function Viewer() {
   const setPaneCount = (n: number) => {
     if (reviewing) return;
     if (n <= 1) return endCompare();
-    if (n !== 2) setCurtain(false);
+    if (n !== 2) {
+      setCurtain(false);
+      setPinned(null);
+    }
     const next = indices.slice(0, n);
     const used = new Set(next);
     let after = Math.max(...next) + 1;
@@ -780,7 +790,13 @@ export function Viewer() {
    * and the next key is meant for the next one, so this page turns without waiting for its picture. */
   const advance = () => {
     const at = useStore.getState().viewer?.index;
-    if (!settings.autoAdvance || compare || at === undefined) return;
+    const s = useStore.getState();
+    if ((!settings.autoAdvance && !s.viewer?.pass) || compare || at === undefined) return;
+    if (s.viewer?.pass && at + 1 === s.viewer.ids.length) {
+      s.closeViewer();
+      s.notify("passDone");
+      return;
+    }
     heading.current = 1;
     setSlot(0, at + 1);
   };
@@ -955,6 +971,7 @@ export function Viewer() {
   onKeyRef.current = (e: KeyboardEvent) => {
       const st = useStore.getState();
       if (st.sheet || st.paletteOpen || isTyping(e) || !current) return;
+      if (faceReview.inGrid) return;
       if (wall) {
         // The wall takes the keyboard: its own key or Escape closes it.
         if (e.key === "Escape" || actionFor(st.settings.keys, e) === "wall") {
@@ -993,6 +1010,12 @@ export function Viewer() {
         return;
       }
       const action = actionFor(st.settings.keys, e);
+      if (!action && faceReview.faces.length > 1 && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
+          (e.code === "BracketLeft" || e.code === "BracketRight")) {
+        e.preventDefault();
+        faceReview.step(e.code === "BracketLeft" ? -1 : 1);
+        return;
+      }
       if (reviewing) {
         const plain = !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
         if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && keyOf(e) === "Z") {
@@ -1030,7 +1053,8 @@ export function Viewer() {
         if (e.key === "ArrowUp") return step(-1, e.repeat, true);
         if (e.key === "Home" || e.key === "End") {
           e.preventDefault();
-          return setSlot(active, e.key === "Home" ? 0 : viewer.ids.length - 1);
+          const edge = e.key === "Home" ? 0 : viewer.ids.length - 1;
+          return setSlot(active, edge === reference ? edge + (edge ? -1 : 1) : edge);
         }
         // + is = with Shift on most keyboards, and a key of its own on the number pad.
         if (e.key === "+") return panes[active].current?.zoomStep(1);
@@ -1050,6 +1074,18 @@ export function Viewer() {
       const tagAt = tagOf(action);
       if (tagAt !== null) return toggleTag(tagAt);
       switch (action) {
+        case "defer":
+          if (!e.repeat) st.defer([current.id]);
+          return;
+        case "copyEdits":
+          if (!e.repeat) {
+            flushPendingEv();
+            st.copyEdits(current.id);
+          }
+          return;
+        case "pasteEdits":
+          if (!e.repeat && !crop && !live) st.pasteEdits([current.id]);
+          return;
         case "tags":
           return openTags();
         case "next":
@@ -1289,12 +1325,17 @@ export function Viewer() {
     ...(ROTATABLE_GUIDES.includes(guides) ? (["divider", { label: t.guidesRotate, onSelect: rotateGuides }] as MenuItem[]) : []),
   ];
   const viewerMoreItems: MenuItem[] = [
+    { label: t.actions.defer, icon: "pause", hint: hintOf(keys.defer), onSelect: () => useStore.getState().defer([current.id]) },
+    { label: t.actions.copyEdits, icon: "copy", hint: hintOf(keys.copyEdits), onSelect: () => useStore.getState().copyEdits(current.id) },
+    { label: t.actions.pasteEdits, icon: "sliders", hint: hintOf(keys.pasteEdits), disabled: !!crop || !!live, onSelect: () => useStore.getState().pasteEdits([current.id]) },
+    "divider",
     ...(!mobile
       ? [
           { label: t.slideshow, icon: "play", hint: hintOf(keys.slideshow), disabled: !!crop || !!live, onSelect: startSlideshow } as MenuItem,
           { label: t.copyImage, icon: "copy", hint: hintOf(keys.copy), onSelect: copyImage } as MenuItem,
           ...(info?.platform === "windows" ? [{ label: t.copyFiles(1), icon: "folder", onSelect: () => void copyOriginals([current.id]) } as MenuItem] : []),
           { label: t.exportPhoto, icon: "export", disabled: !!crop || !!live, onSelect: exportPhoto } as MenuItem,
+          { label: t.moreEditors, icon: "openIn", items: editorChoices([current]) } as MenuItem,
           { label: t.actions.editor, icon: "openIn", hint: hintOf(keys.editor), onSelect: () => void editIn([current]) } as MenuItem,
           { label: t.revealIn(info?.platform), icon: "folder", hint: hintOf(keys.reveal), onSelect: reveal } as MenuItem,
           "divider" as const,
@@ -1321,6 +1362,7 @@ export function Viewer() {
 
   return (
     <div className={`viewer ${reviewing ? "reviewing" : ""} ${immersive ? "immersive" : ""} ${slideshow ? "slideshow" : ""} ${compare ? "comparing" : ""} ${docked ? "with-info" : ""}`}>
+      {!immersive && !crop && !compare && !live && <PassStatus />}
       <div className="viewer-main">
         <div
           className={`stage ${curtainOn ? "curtain" : `panes-${indices.length}`}`}
@@ -1336,6 +1378,7 @@ export function Viewer() {
                   key={i}
                 >
                   <Pane
+                    key={attempt}
                     ref={panes[i]}
                     item={item}
                     meta={metas[item.id] ?? null}
@@ -1358,9 +1401,11 @@ export function Viewer() {
                     onSwipe={step}
                     onZoom={(percent, fit) => active === i && setZoom({ percent, fit })}
                     onStatus={reportStatus(i)}
-                    onShown={(id) => {
+                    onShown={(id, success) => {
                       shown.current[i] = id;
-                      if (reviewing) setReviewShown((seen) => {
+                      if (success && !compare && i === 0) useStore.getState().noteShown(id);
+                      if (reviewing && !success) setFailedPreview(id);
+                      if (reviewing && success) setReviewShown((seen) => {
                         if (seen[i] === id) return seen;
                         const next = [...seen];
                         next[i] = id;
@@ -1369,6 +1414,11 @@ export function Viewer() {
                       pump.current();
                     }}
                   />
+                  {reviewing && failedPreview === item.id && reviewShown[i] !== item.id && (
+                    <button className="review-retry button solid" onClick={() => { setFailedPreview(null); setAttempt((n) => n + 1); }}>
+                      {t.reviewUnavailable}
+                    </button>
+                  )}
                   {compare && !curtainOn && !immersive && (
                     <SlotBar
                       review={reviewing}
@@ -1380,13 +1430,16 @@ export function Viewer() {
                       picking={picking === i}
                       top={barTop(i)}
                       onActivate={() => setActive(i)}
-                      onStep={(d) => setSlot(i, indices[i] + d)}
+                      pinned={pinned === i}
+                      reference={reference}
+                      onPin={!reviewing && indices.length === 2 ? () => togglePin(i) : undefined}
+                      onStep={(d) => setSlot(i, indices[i] + (indices[i] + d === reference ? 2 * d : d))}
                       onPick={() => setPicking(picking === i ? null : i)}
                     />
                   )}
                   {compare && !curtainOn && picking === i && (
                     <ComparePicker
-                      items={viewer.ids.map((id) => byId.get(id)!).filter(Boolean)}
+                      items={viewer.ids.filter((_, j) => j !== reference).map((id) => byId.get(id)!).filter(Boolean)}
                       current={item.id}
                       marks={marks}
                       top={barTop(i)}
@@ -1437,14 +1490,17 @@ export function Viewer() {
                         top={insets.top}
                         align={i === 0 ? "left" : "right"}
                         onActivate={() => setActive(i)}
-                        onStep={(d) => setSlot(i, indices[i] + d)}
+                        pinned={pinned === i}
+                        reference={reference}
+                        onPin={!reviewing && indices.length === 2 ? () => togglePin(i) : undefined}
+                        onStep={(d) => setSlot(i, indices[i] + (indices[i] + d === reference ? 2 * d : d))}
                         onPick={() => setPicking(picking === i ? null : i)}
                       />
                     ),
                 )}
               {picking !== null && slotItems[picking] && (
                 <ComparePicker
-                  items={viewer.ids.map((id) => byId.get(id)!).filter(Boolean)}
+                  items={viewer.ids.filter((_, j) => j !== reference).map((id) => byId.get(id)!).filter(Boolean)}
                   current={slotItems[picking]!.id}
                   marks={marks}
                   top={insets.top}
@@ -1642,6 +1698,7 @@ export function Viewer() {
             </div>
           )}
 
+          {faceReview.faces.length > 1 && !live && !crop && <FaceControls review={faceReview} />}
           {reviewing ? (
             <>
               <ReviewBar
@@ -1767,6 +1824,9 @@ export function Viewer() {
             useStore.getState().notify(t.cameraCropApplied);
           }}
         />
+      )}
+      {faceReview.inGrid && currentMeta && (
+        <FaceWall review={faceReview} item={current} meta={currentMeta} turn={turnOf(quarters, current)} />
       )}
       {wall && (
         <LookWall

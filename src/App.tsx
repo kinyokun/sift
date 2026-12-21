@@ -1,9 +1,10 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Icon } from "./ui/Icon";
 import { ActionHud } from "./components/ActionHud";
 import { CommandPalette } from "./components/CommandPalette";
+import { ResumeReview } from "./components/ResumeReview";
 import { Library } from "./components/Library";
 import { Viewer } from "./components/Viewer";
 import { Welcome, openFile } from "./components/Welcome";
@@ -11,16 +12,22 @@ import { WindowTitlebar } from "./components/WindowTitlebar";
 import { api } from "./lib/api";
 import { resolveLang, stringsFor, useT } from "./lib/i18n";
 import { actionFor, isTyping } from "./lib/shortcuts";
-import { folderName, useStore } from "./lib/store";
+import { folderName, framesOf, visibleEntries, useStore } from "./lib/store";
+import { PasteEdits } from "./sheets/PasteEdits";
 import { DeleteSheet } from "./sheets/Delete";
 import { UnlockSheet } from "./sheets/Unlock";
-import { ExportSheet, FindRawSheet, RenameSheet, TransferSheet } from "./sheets/Export";
 import { KeysOverlay } from "./sheets/Keys";
 import { ApplePhotosSheet } from "./sheets/Photos";
 import { HelpSheet, PrivacySheet, SettingsSheet } from "./sheets/Settings";
 import { LooksSheet } from "./sheets/Looks";
 import { ChangelogSheet, UpdateSheet } from "./sheets/Update";
 import { Tips } from "./ui/Tip";
+
+// Leave the delivery controls out of the initial culling bundle.
+const ExportSheet = lazy(() => import("./sheets/Export").then((m) => ({ default: m.ExportSheet })));
+const FindRawSheet = lazy(() => import("./sheets/Export").then((m) => ({ default: m.FindRawSheet })));
+const RenameSheet = lazy(() => import("./sheets/Export").then((m) => ({ default: m.RenameSheet })));
+const TransferSheet = lazy(() => import("./sheets/Export").then((m) => ({ default: m.TransferSheet })));
 
 /** Toasts are raised with short codes so the store stays free of UI text. */
 function Toast() {
@@ -30,6 +37,15 @@ function Toast() {
   if (!toast) return null;
   const [code, detail] = toast.text.split(/:(.*)/s);
   const known: Record<string, string> = {
+    recipeMissing: t.recipeMissing,
+    recipeNone: t.recipeNone,
+    recipeTargetChanged: t.recipeTargetChanged,
+    recipeLookGone: t.recipeLookGone,
+    recipeDone: t.recipeDone(Number(detail)),
+    copiedRecipe: t.copiedRecipe(detail ?? ""),
+    passEmpty: t.passEmpty,
+    passDone: t.passDone,
+    sentAside: t.sentAside(Number(detail)),
     resultsPending: t.resultsPending,
     sessionFailed: t.sessionFailed,
     readOnly: t.readOnly,
@@ -152,6 +168,7 @@ export function App() {
 
   // The menu bar on macOS is made outside the window.
   useEffect(() => {
+    document.documentElement.lang = resolveLang(lang) === "zh" ? "zh-CN" : "en";
     api.setMenuLanguage(resolveLang(lang)).catch(() => {});
   }, [lang]);
 
@@ -210,6 +227,14 @@ export function App() {
         return;
       }
       const action = actionFor(st.settings.keys, e);
+      if (!st.sheet && !st.viewer && st.folder && (action === "copyEdits" || action === "pasteEdits" || action === "defer")) {
+        e.preventDefault();
+        const items = framesOf(visibleEntries(st), st.selection.length ? st.selection : st.cursor ? [st.cursor] : []);
+        if (!items.length) return st.notify("selectFirst");
+        if (action === "copyEdits") return st.copyEdits(items.find((it) => it.id === st.cursor)?.id ?? items[0].id);
+        if (action === "pasteEdits") return st.pasteEdits(items.map((it) => it.id));
+        return st.defer(items.map((it) => it.id));
+      }
       if (action === "refresh" && !st.sheet) {
         // Also keeps the webview from reloading the whole page on Ctrl+R.
         e.preventDefault();
@@ -244,10 +269,14 @@ export function App() {
     <>
       {!folder ? <Welcome /> : <Library />}
       {folder && viewer && <Viewer />}
-      {(sheet === "export" || sheet === "exportSelection") && folder && <ExportSheet key={sheet} onClose={close} />}
-      {sheet === "findraw" && <FindRawSheet onClose={close} />}
-      {sheet === "rename" && folder && <RenameSheet onClose={close} />}
-      {sheet === "transfer" && folder && <TransferSheet onClose={close} />}
+      {folder && <ResumeReview />}
+      <Suspense fallback={null}>
+        {(sheet === "export" || sheet === "exportSelection" || sheet === "exportWinner") && folder && <ExportSheet key={sheet} onClose={close} />}
+        {sheet === "pasteEdits" && folder && <PasteEdits onClose={close} />}
+        {sheet === "findraw" && <FindRawSheet onClose={close} />}
+        {sheet === "rename" && folder && <RenameSheet onClose={close} />}
+        {sheet === "transfer" && folder && <TransferSheet onClose={close} />}
+      </Suspense>
       {sheet === "settings" && <SettingsSheet onClose={close} />}
       {sheet === "help" && <HelpSheet onClose={close} />}
       {sheet === "privacy" && <PrivacySheet onClose={close} />}

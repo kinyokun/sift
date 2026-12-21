@@ -284,3 +284,46 @@ pub fn subject<'a>(faces: &'a [Face], af: &[AfBox]) -> Option<&'a Face> {
         .find_map(|b| faces.iter().find(|f| f.contains(b.x + b.w / 2.0, b.y + b.h / 2.0)))
         .or_else(|| faces.iter().max_by(|a, b| a.area().total_cmp(&b.area())))
 }
+
+/// Keep the initial eye zoom on the AF subject (or largest face), then visit the
+/// other faces from left to right. No recognition or identity information is used.
+pub fn review_order(faces: &[Face], af: &[AfBox]) -> Vec<Face> {
+    let Some(first) = subject(faces, af) else { return Vec::new() };
+    let mut ordered: Vec<_> = faces.iter().filter(|f| !std::ptr::eq(*f, first)).copied().collect();
+    ordered.sort_by(|a, b| {
+        let (ax, ay) = a.eye_center();
+        let (bx, by) = b.eye_center();
+        ax.total_cmp(&bx).then_with(|| ay.total_cmp(&by))
+    });
+    ordered.insert(0, *first);
+    ordered
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    fn person(center: f32, width: f32) -> Face {
+        Face {
+            x: center - width / 2.0,
+            y: 0.3,
+            w: width,
+            h: 0.2,
+            score: 0.95,
+            eyes: [(center - 0.025, 0.4), (center + 0.025, 0.4)],
+        }
+    }
+
+    #[test]
+    fn review_order_starts_at_focus_then_uses_horizontal_position() {
+        let faces = [person(0.5, 0.2), person(0.8, 0.1), person(0.1, 0.1)];
+        let af = [AfBox { x: 0.79, y: 0.39, w: 0.02, h: 0.02, focused: true }];
+        let order = review_order(&faces, &af);
+        assert_eq!(order.len(), 3);
+        assert_eq!(order[0].x, faces[1].x);
+        assert_eq!(order[1].x, faces[2].x);
+        assert_eq!(order[2].x, faces[0].x);
+        assert_eq!(review_order(&faces, &[])[0].x, faces[0].x);
+        assert!(review_order(&[], &af).is_empty());
+    }
+}

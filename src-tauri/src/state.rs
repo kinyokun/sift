@@ -375,6 +375,7 @@ pub struct AppState {
     pub linear: Mutex<Option<LinearEntry>>,
     /// The results files of the folders beside their photos, as last read or written.
     pub shared: crate::results::Shared,
+    pub completed_export: Mutex<Option<crate::delivery::Receipt>>,
 }
 
 impl AppState {
@@ -404,6 +405,7 @@ impl AppState {
             nikon: RwLock::new(None),
             linear: Mutex::new(None),
             shared: Default::default(),
+            completed_export: Mutex::new(None),
         }
     }
 

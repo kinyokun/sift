@@ -403,6 +403,10 @@ pub struct Brief {
     pub lens: Option<String>,
     /// Focal length in millimetres for EXIF sidebar filtering.
     pub focal: Option<f32>,
+    /// Thumbnail captions use the same fast EXIF pass, never a second read.
+    pub aperture: Option<f32>,
+    pub shutter: Option<f64>,
+    pub iso: Option<u32>,
     /// Pick (1) / Reject (-1) mapped from standard `xmp:Label` (Green / Red), if present.
     pub flag: Option<i8>,
     /// Keywords read from XMP `dc:subject` (`<rdf:Bag>`), if present.
@@ -465,6 +469,9 @@ pub fn brief(path: &Path) -> Result<Brief> {
         serial,
         lens,
         focal: ex.focal,
+        aperture: ex.aperture,
+        shutter: ex.shutter,
+        iso: ex.iso,
         flag: xmp.flag,
         subjects: xmp.subjects,
         motion_photo,
@@ -493,6 +500,9 @@ pub fn brief_beside(src: &Src, path: &Path, sidecar: Option<&Path>) -> Brief {
         serial,
         lens,
         focal: ex.focal,
+        aperture: ex.aperture,
+        shutter: ex.shutter,
+        iso: ex.iso,
         flag: xmp.flag,
         subjects: xmp.subjects,
         motion_photo,

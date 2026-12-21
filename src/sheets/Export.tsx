@@ -1,37 +1,21 @@
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { useEffect, useMemo, useState, type PointerEvent } from "react";
-import { api, isRawPath, type CropBox, type CopyReport, type ExportKind, type FrameOptions, type FrameStyle, type Item, type Output, type Progress, type Rename, type TagFolder } from "../lib/api";
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { api, isRawPath, type CropBox, type CopyReport, type ExportCounts, type ExportMode, type FrameOptions, type FrameStyle, type Item, type Output, type Progress, type Rename } from "../lib/api";
 import { resolveLang, useT } from "../lib/i18n";
 import { exportText } from "../lib/exportText";
 import { cropOf, curveOf, exposureOf, flagOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries } from "../lib/store";
 import { TagDot } from "../components/Tags";
 import { IconButton, NumberSlider, Row, Segmented, Sheet, Toggle } from "../ui/controls";
-import { MarkPanel, markReady, photoArea, pickPicture, savedMarks, toWatermark, usePictures, type MarkPreset } from "./Watermark";
+import { ExportPresets } from "./ExportPresets";
+import { bookKey, loadBook, profiles, plan, untagged as UNTAGGED, type Preset, type Style as Saved } from "./exportProfiles";
+import { MarkPanel, photoArea, pickPicture, usePictures, type MarkPreset } from "./Watermark";
 
 const LAST_DEST_KEY = "sift.exportDest";
-const LAST_RENAME_KEY = "sift.exportRename";
 const DEFAULT_TEMPLATE = "{date}_{seq}";
-/** An export sorted by tag has a rule of its own, remembered apart from the plain one. */
-const LAST_TAG_RENAME_KEY = "sift.exportRenameTag";
-const DEFAULT_TAG_TEMPLATE = "{tag}_{seq}";
-/** What stands for "photos without a tag" among the tags to export. */
-const UNTAGGED = "";
-const SIZES = [0, 4096, 3000, 2560, 2048, 1600, 1080];
-const OUTPUT_KEY = "sift.exportOutput";
-/** How pictures come out, remembered between exports, with the watermarks kept and the one chosen; they stay
- * while watermarking is off. */
-type Saved = { size: number; quality: number; strip: boolean; marks: MarkPreset[]; markId: string; marked: boolean };
-
-function savedOutput(): Saved {
-  let raw: Record<string, unknown> = {};
-  try {
-    raw = JSON.parse(localStorage.getItem(OUTPUT_KEY) || "{}");
-  } catch {}
-  const { mark: _, ...rest } = raw;
-  return { size: 0, quality: 93, strip: false, marked: false, ...rest, ...savedMarks(raw) } as Saved;
-}
+const SIZES = [0, 4096, 3840, 3000, 2560, 2160, 2048, 1920, 1600, 1440, 1200, 1080];
+type DeliveryReport = CopyReport & { notes?: string[] };
 
 type Scope = "current" | "picked" | "selection" | "shown";
 
@@ -56,6 +40,9 @@ export function useScopes(viewed = false): { scopes: Record<Scope, Item[]>; init
     s.itemById,
     s.items,
     s.flags,
+    s.viewed,
+    s.later,
+    s.stackOf,
     s.selection,
     s.hiddenSelection,
     s.filter,
@@ -105,7 +92,23 @@ function ProgressBar({ progress }: { progress: Progress | null }) {
   );
 }
 
-function Report({ report, dest }: { report: CopyReport; dest: string }) {
+function Report({ report, dest }: { report: DeliveryReport; dest: string }) {
+  const text = exportText[resolveLang(useStore((s) => s.settings.lang))];
+  const [feedback, setFeedback] = useState("");
+  const finish = async (copy: boolean) => {
+    if (!report.receipt) return;
+    try {
+      if (copy) {
+        await api.exportClipboard(report.receipt);
+        setFeedback(text.copied(report.copied));
+      } else {
+        await api.openExportFolder(report.receipt);
+        setFeedback("");
+      }
+    } catch (e) {
+      setFeedback(String(e) === "exportChanged" ? text.changed : String(e) === "exportExpired" ? text.expired : copy ? text.copyError : text.folderError);
+    }
+  };
   const t = useT();
   const mobile = useStore((s) => !!s.info?.mobile);
   return (
@@ -115,7 +118,13 @@ function Report({ report, dest }: { report: CopyReport; dest: string }) {
       {report.missing.length > 0 && <span>{t.missingRaw(report.missing.length)}</span>}
       {report.failed.length > 0 && <span className="bad">{t.failedCount(report.failed.length)}</span>}
       {(report.missing.length > 0 || report.failed.length > 0) && <pre>{[...report.failed, ...report.missing].slice(0, 200).join("\n")}</pre>}
-      {!mobile && (
+      {report.notes?.map((note, i) => <span key={i}>{note}</span>)}
+      {report.receipt && !mobile && <div className="export-results">
+        <button className="button" onClick={() => void finish(false)}>{text.open}</button>
+        {report.copied > 0 && <button className="button" onClick={() => void finish(true)}>{text.copy}</button>}
+      </div>}
+      {feedback && <span role="status">{feedback}</span>}
+      {!mobile && !report.receipt && (
         <button className="link" onClick={() => revealItemInDir(dest).catch(() => {})}>
           {t.reveal}
         </button>
@@ -148,61 +157,103 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
   // The selection bar and inspector never widen an empty selection to the
   // folder. The toolbar's general export sheet keeps its own scope controls.
   const [requested, setScope] = useState<Scope>(initial);
-  const scope = selectionOnly ? "selection" : requested;
-  const [mode, setMode] = useState<"copy" | "frame" | "share">(mobile ? "frame" : "copy");
-  const sharing = mode === "share";
+  const winnerOnly = useStore((s) => s.sheet === "exportWinner");
+  const scope = winnerOnly ? "current" : selectionOnly ? "selection" : requested;
+  const items = scopes[scope];
   const [dest, setDest] = useState(() => (mobile ? `${folder}/Export` : localStorage.getItem(LAST_DEST_KEY) || ""));
-  const [options, setOptions] = useState<FrameOptions>({ style: "bar", dark: false, camera: true, lens: true, params: true, date: true, caption: "" });
-  const [saved, setSaved] = useState(savedOutput);
-  // Changes build on the latest settings: a picture chosen in a dialog lands after other changes.
-  const keep = (patch: Partial<Saved> | ((s: Saved) => Partial<Saved>)) =>
-    setSaved((s) => {
-      const next = { ...s, ...(typeof patch === "function" ? patch(s) : patch) };
-      localStorage.setItem(OUTPUT_KEY, JSON.stringify(next));
-      return next;
-    });
-  const mark = saved.marks.find((m) => m.id === saved.markId) ?? saved.marks[0];
-  const pictures = usePictures(saved.marks.filter((m) => m.kind === "picture").map((m) => m.picture));
-  const marked = saved.marked && markReady(mark, pictures);
-  const output: Output = { size: saved.size, quality: saved.quality, strip: sharing || saved.strip, share_jpeg: sharing, watermark: marked ? toWatermark(mark) : null };
-  const [copyKind, setKind] = useState<ExportKind>("all");
-  const kind = mode === "copy" ? copyKind : "all";
-  const [renaming, setRenaming] = useState(false);
-  const [plainTemplate, setPlainTemplate] = useState(() => localStorage.getItem(LAST_RENAME_KEY) || DEFAULT_TEMPLATE);
-  const [tagTemplate, setTagTemplate] = useState(() => localStorage.getItem(LAST_TAG_RENAME_KEY) || DEFAULT_TAG_TEMPLATE);
+  const [book, setBook] = useState(() => loadBook(mobile));
+  const mode = book.current;
+  const saved = book.drafts[mode];
+  const { options, renaming, plainTemplate, tagTemplate, start } = saved;
+  const [active, setActive] = useState(() => {
+    const id = localStorage.getItem("sift.exportProfileId") ?? "";
+    if (book.custom.some((p) => p.id === id && p.style.mode === mode)) return id;
+    return id === mode || (id === "portrait" && mode === "share" && saved.portrait) ? id : "";
+  });
+  const [extra, setExtra] = useState<string[]>([]);
+  const [left, setLeft] = useState<string[]>([]);
+  const [report, setReport] = useState<DeliveryReport | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [running, setRunning] = useState("");
+  const cancel = useRef(false);
+  const [example, setExample] = useState("");
+  const [preview, setPreview] = useState<string | null>(null);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const [sampleAt, setSampleAt] = useState(0);
+  const progress = useProgress();
   const tags = useStore((s) => s.tags);
   const tagged = useStore((s) => s.tagged);
-  const [byTag, setByTag] = useState(false);
-  /** Tags that get no folder. Photos without a tag get one of their own unless it is put here too. */
-  const [left, setLeft] = useState<string[]>([]);
-  const [template, setTemplate] = byTag ? [tagTemplate, setTagTemplate] : [plainTemplate, setPlainTemplate];
-  const [start, setStart] = useState(1);
-  const [example, setExample] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [report, setReport] = useState<CopyReport | null>(null);
-  const [preview, setPreview] = useState<string | null>(null);
-  const progress = useProgress();
-  const items = scopes[scope];
-  const [sampleAt, setSampleAt] = useState(0);
-  const sampleItem = items[Math.min(sampleAt, items.length - 1)];
+  const byTag = saved.byTag && !!tags.length;
+  const template = byTag ? tagTemplate : plainTemplate;
+  const setTemplate = (value: string) => keep(byTag ? { tagTemplate: value } : { plainTemplate: value });
+  const sharing = mode === "share";
+  const copy = mode === "copy";
+  const kind = copy ? saved.kind : "all";
+  const mark = saved.marks.find((m) => m.id === saved.markId) ?? saved.marks[0];
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(bookKey, JSON.stringify(book));
+      localStorage.setItem("sift.exportProfileId", active);
+      // Keep the watermark format readable by earlier builds.
+      if (!copy) localStorage.setItem("sift.exportOutput", JSON.stringify(saved));
+    } catch { useStore.getState().notify(text.storage); }
+  }, [book, active]);
+  const keep = (patch: Partial<Saved> | ((s: Saved) => Partial<Saved>)) => {
+    setBook((current) => {
+      const style = current.drafts[mode];
+      const next = { ...style, ...(typeof patch === "function" ? patch(style) : patch) };
+      return { ...current, drafts: { ...current.drafts, [mode]: next } };
+    });
+    if (!active.startsWith("user-")) setActive("");
+  };
+  const choose = (preset: Preset) => {
+    const { style, id } = preset;
+    setBook((old) => ({ ...old, current: style.mode, drafts: { ...old.drafts, [style.mode]: style } }));
+    setActive(id);
+    setExtra((prev) => prev.filter((n) => n !== id));
+    setLeft([]);
+  };
+  const changeMode = (next: ExportMode) => {
+    if (next === mode) return;
+    setBook((old) => ({ ...old, current: next }));
+    setActive("");
+    setExtra((prev) => prev.filter((n) => n !== next));
+    setLeft([]);
+  };
+  const all = useMemo(() => profiles(book, text), [book, text]);
+  const currentId = active || (sharing && saved.portrait ? "portrait" : mode);
+  const additional = useMemo(() => all.filter((p) => p.id !== currentId), [all, currentId]);
+  const batch = useMemo(() => {
+    const name = all.find((p) => p.id === currentId)?.name ?? text.presets[mode];
+    return [{ name, id: currentId, style: saved }, ...additional.filter((p) => extra.includes(p.id))];
+  }, [additional, all, currentId, extra, mode, saved, text]);
+  const pictures = usePictures(batch.flatMap(({ style }) => style.marks.filter((m) => m.kind === "picture").map((m) => m.picture)));
+  const jobs = useMemo(() => plan(batch, items, tags, tagged, left, t.untagged, pictures, text), [batch, items, tags, tagged, left, t.untagged, pictures, text]);
+  const [{ draft: { shots, rename, folders }, output, groups, items: included }] = jobs;
+  const sampleItem = included[Math.min(sampleAt, included.length - 1)];
   const sample = sampleItem?.id;
-  const rename: Rename | null = renaming && template.trim() ? { template: template.trim(), start: Math.max(0, start) } : null;
-  // The photos that have a file of the chosen type, and those files.
-  const kept = useMemo(() => (mode === "frame" ? items : items.filter((it) => kind === "all" || it.paths.some((p) => (kind === "raw") === isRawPath(p)))), [items, kind, mode]);
-  const shots = useMemo(() => kept.map((it) => (mode === "frame" ? [it.id] : it.paths.filter((p) => kind === "all" || (kind === "raw") === isRawPath(p)))), [kept, kind, mode]);
-  // Sorted by tag: the photos of every tag, by their place in `kept`; a photo with two tags is in both.
-  const groups = useMemo(() => {
-    const of = kept.map((it) => tagsOf(tagged, it));
-    const listed = (carries: (ids: string[]) => boolean) => of.flatMap((ids, i) => (carries(ids) ? [i] : []));
-    return [
-      ...tags.map((tag) => ({ id: tag.id, name: tag.name, color: tag.color as number | null, shots: listed((ids) => ids.includes(tag.id)) })),
-      { id: UNTAGGED, name: t.untagged, color: null, shots: listed((ids) => !ids.some((id) => tags.some((tag) => tag.id === id))) },
-    ].filter((g) => g.shots.length > 0);
-  }, [kept, tags, tagged, t]);
-  const folders: TagFolder[] = byTag ? groups.filter((g) => !left.includes(g.id)).map((g) => ({ tag: g.name, shots: g.shots })) : [];
   const untaggedLeft = byTag && left.includes(UNTAGGED) ? (groups.find((g) => g.id === UNTAGGED)?.shots.length ?? 0) : 0;
-  const ready = shots.length > 0 && (!byTag || folders.length > 0);
-  const hasRaw = items.some((it) => it.paths.some(isRawPath));
+  const total = useMemo(() => new Set(jobs.flatMap((j) => j.items.map((it) => it.id))).size, [jobs]);
+  const ready = total > 0;
+  const [counts, setCounts] = useState<ExportCounts[] | null>(null);
+  const [checkFailed, setCheckFailed] = useState(false);
+  useEffect(() => {
+    setCounts(null);
+    setCheckFailed(false);
+    if (!dest || !ready || busy || report) return;
+    let stale = false;
+    const timer = setTimeout(() => {
+      api.exportPreflight(dest, jobs.map((j) => j.draft)).then(
+        (data) => { if (!stale) setCounts(data); },
+        () => { if (!stale) setCheckFailed(true); },
+      );
+    }, 200);
+    return () => { stale = true; clearTimeout(timer); };
+  }, [dest, jobs, ready, busy, report]);
+  const conflicts = counts?.reduce((n, c) => n + c.conflicts, 0) ?? 0;
+  const amount = counts ? text.summary(total, counts.reduce((n, c) => n + c.files, 0)) : text.photos(total);
+  const setOptions = (options: FrameOptions) => keep({ options });
   // Looks, RAW exposure and tone curves chosen while culling are applied on export.
   const chosen = useStore((s) => s.looks);
   const savedExposures = useStore((s) => s.exposures);
@@ -215,14 +266,12 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
   const sources: Record<string, string> = {};
   const crops: Record<string, CropBox> = {};
   const turns: Record<string, number> = {};
-  let styled = 0;
   for (const it of items) {
     const look = lookOf(chosen, it);
     const ev = exposureOf(savedExposures, it);
     const curve = curveOf(savedCurves, it);
     const crop = cropOf(cropped, it);
     const turn = turnOf(turned, it);
-    if (look || ev || curve || crop || turn) styled++;
     for (const p of it.paths) {
       if (look) looks[p] = look;
       if (ev) exposures[p] = ev;
@@ -232,10 +281,6 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
     }
     if (look || ev || curve) sources[it.id] = it.paths.find(isRawPath) ?? it.id;
   }
-  // The copy job gets every file of a shot; a look is rendered from its RAW even when only JPEGs are wanted.
-  // The movie of a Live Photo goes with its still.
-  const wanted = kept.map((it) => (!sharing && it.live && !it.paths.includes(it.live) && kind !== "raw" ? [...it.paths, it.live] : it.paths));
-
   // Show what the first and last file will be called; sorted by tag, those of the first folder.
   const first = folders[0];
   const named = useMemo(() => (first ? first.shots.map((i) => shots[i]) : shots), [first?.tag, first?.shots.join(), shots]);
@@ -258,7 +303,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
   }, [renaming, template, start, named]);
 
   // Live preview of a photo with its frame or watermark.
-  const previewing = mode === "frame" || (saved.marked && kind !== "raw");
+  const previewing = !copy && (mode === "frame" || saved.marked || (sharing && saved.portrait));
   const sampleTurn = sampleItem ? turnOf(turned, sampleItem) : 0;
   const sampleCrop = sampleItem ? cropOf(cropped, sampleItem) : null;
   const sampleLook = sampleItem ? lookOf(chosen, sampleItem) : null;
@@ -267,6 +312,8 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
   const sampleCurve = sampleItem ? curveOf(savedCurves, sampleItem) : null;
   const samplePath = sampleItem && (sampleLook || sampleEv || sampleCurve) ? (sampleItem.paths.find(isRawPath) ?? sampleItem.id) : sample;
   useEffect(() => {
+    setPreview(null);
+    setPreviewFailed(false);
     if (!previewing || !samplePath) return;
     let url: string | null = null;
     let stale = false;
@@ -277,7 +324,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
         url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
         setPreview(url);
       } catch {
-        setPreview(null);
+        if (!stale) setPreviewFailed(true);
       }
     }, 180);
     return () => {
@@ -285,7 +332,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
       clearTimeout(timer);
       if (url) URL.revokeObjectURL(url);
     };
-  }, [previewing, mode, samplePath, JSON.stringify(options), JSON.stringify(output.watermark), sampleTurn, JSON.stringify(sampleCrop), sampleLook, sampleRevision, sampleEv, sampleCurve]);
+  }, [previewing, mode, samplePath, JSON.stringify(options), JSON.stringify(output.watermark), output.portrait_3_4, sampleTurn, JSON.stringify(sampleCrop), sampleLook, sampleRevision, sampleEv, sampleCurve]);
 
   const setMark = (patch: Partial<MarkPreset>, more: Partial<Saved> = {}) => {
     const id = mark.id;
@@ -295,8 +342,8 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
     try {
       const kept = await pickPicture(t.watermarkPictures);
       if (kept) setMark({ kind: "picture", picture: kept.id, backdrop: kept.backdrop, knockout: kept.backdrop }, { marked: true });
-    } catch (e) {
-      useStore.getState().notify(String(e));
+    } catch {
+      useStore.getState().notify(text.failedMark);
     }
   };
   const addMark = () => {
@@ -310,7 +357,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
       return { marks: rest, markId: rest[Math.max(0, at - 1)].id };
     });
   // A click or drag on the preview puts the watermark there.
-  const placing = saved.marked && !mark.tile && kind !== "raw";
+  const placing = !!output.watermark && !mark.tile && !copy;
   const placeAt = (e: PointerEvent<HTMLImageElement>) => {
     if (!placing || (e.type === "pointermove" && !e.buttons)) return;
     const img = e.currentTarget;
@@ -324,17 +371,34 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
   const run = async () => {
     if (!ready || !dest || busy) return;
     setBusy(true);
-    setReport(null);
+    cancel.current = false;
+    const result: DeliveryReport = { copied: 0, skipped: 0, missing: [], failed: [], cancelled: false, notes: [] };
     try {
-      if (!mobile) localStorage.setItem(LAST_DEST_KEY, dest);
-      if (rename) localStorage.setItem(byTag ? LAST_TAG_RENAME_KEY : LAST_RENAME_KEY, rename.template);
-      const result =
-        mode !== "frame"
-          ? await api.exportFiles(wanted, dest, kind, rename, looks, crops, folders, turns, output, exposures, curves)
-          : await api.exportFramed(shots.map((shot) => shot[0]), dest, options, output.size, rename, looks, sources, crops, folders, turns, output, exposures, curves);
+      if (!mobile) {
+        try { localStorage.setItem(LAST_DEST_KEY, dest); } catch { useStore.getState().notify(text.storage); }
+      }
+      for (const [index, job] of jobs.entries()) {
+        if (cancel.current) { result.cancelled = true; break; }
+        const { draft, style, name } = job;
+        if (!job.items.length) { result.notes!.push(name + " · " + text.empty); continue; }
+        setRunning(`${index + 1}/${jobs.length} · ${name}`);
+        const out: Output = { ...job.output, receipt: result.receipt };
+        try {
+          const r = draft.mode === "frame"
+            ? await api.exportFramed(draft.shots.map((s) => s[0]), dest, style.options, out.size, draft.rename, looks, sources, crops, draft.folders, turns, out, exposures, curves)
+            : await api.exportFiles(draft.shots, dest, draft.kind, draft.rename, looks, crops, draft.folders, turns, out, exposures, curves);
+          result.copied += r.copied;
+          result.skipped += r.skipped;
+          result.receipt = r.receipt;
+          result.failed.push(...r.failed.map((f) => name + " · " + f.split(": ")[0] + " · " + text.fileError));
+          if (jobs.length > 1) result.notes!.push(name + " · " + t.exported(r.copied) + (r.skipped ? " · " + t.skippedExisting(r.skipped) : ""));
+          if (job.warning || r.watermark_omitted) result.notes!.push(name + " · " + text.omitted);
+          if (r.cancelled) { result.cancelled = true; break; }
+        } catch {
+          result.failed.push(name + " · " + text.operation);
+        }
+      }
       setReport(result);
-    } catch (e) {
-      useStore.getState().notify(String(e));
     } finally {
       setBusy(false);
     }
@@ -348,7 +412,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
       ["shown", t.scopeShown(scopes.shown.length)],
     ] as [Scope, string][]
   )
-    .filter(([id]) => selectionOnly ? id === "selection" : scopes[id].length > 0 || id === "shown" || id === scope)
+    .filter(([id]) => winnerOnly ? id === "current" : selectionOnly ? id === "selection" : scopes[id].length > 0 || id === "shown" || id === scope)
     .map(([value, label]) => ({ value, label }));
   const set = (patch: Partial<FrameOptions>) => setOptions({ ...options, ...patch });
   const fields: [keyof FrameOptions, string][] = [
@@ -360,22 +424,21 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
 
   return (
     <Sheet
-      title={selectionOnly ? t.exportSelected : t.exportTitle}
-      onClose={onClose}
-      wide={previewing}
+      title={winnerOnly ? t.exportPhoto : selectionOnly ? t.exportSelected : t.exportTitle}
+      onClose={busy ? undefined : onClose}
+      wide={previewing && !report}
       footer={
         busy ? (
           <>
+            <span className="export-summary">{running}</span>
             <ProgressBar progress={progress} />
-            <button onClick={() => api.cancelTask()}>{t.cancel}</button>
+            <button onClick={() => { cancel.current = true; void api.cancelTask(); }}>{t.cancel}</button>
           </>
         ) : (
           <>
-            {!report && ready && (
-              <span className="export-summary">
-                {t.exportSummary(kept.length, sharing ? text.share : mode === "frame" ? t.modeFrame : kind === "raw" ? t.kindRaw : styled || saved.size || marked || saved.strip ? t.adjustedExport : kind === "jpeg" ? t.kindJpeg : t.modeCopy)}
-              </span>
-            )}
+            {!report && jobs.some((job) => !!job.warning) ? <span className="export-footer-warning">{text.unavailable}</span>
+              : !report && ready && <span className="export-summary" title={amount}>{amount}</span>}
+            {report && <button onClick={() => { setReport(null); setExtra([]); }}>{text.again}</button>}
             <span className="spacer" />
             <button onClick={onClose}>{report ? t.done : t.cancel}</button>
             {!report && (
@@ -390,34 +453,50 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
       {report ? (
         <Report report={report} dest={dest} />
       ) : (
-        <div className={previewing ? "split" : ""}>
-          <div className="form">
+        <div className={previewing ? "split" : ""} inert={busy}>
+          <div className="form export-form">
             <Segmented value={scope} options={scopeOptions} onChange={setScope} />
             {scope === "selection" && !items.length && <p className="note bad" role="status">{text.emptySelection}</p>}
             {scope === "selection" && items.length > 0 && hidden > 0 && <p className="note">{text.hidden(hidden)}</p>}
-            <Segmented
-              value={mode}
-              options={[
-                ...(!mobile ? [{ value: "copy" as const, label: t.modeCopy }] : []),
-                { value: "frame", label: t.modeFrame },
-                { value: "share", label: text.share },
-              ]}
-              onChange={setMode}
-            />
-            {sharing && <p className="note">{text.shareHint}</p>}
-            <p className="note">{text.skipHint}</p>
+            <Segmented value={mode} className="export-modes"
+              options={(["jpeg", "share", "copy", "frame"] as ExportMode[]).map((id) => ({ value: id, label: text.modes[id] }))}
+              onChange={changeMode} />
+            <ExportPresets text={text} all={all} additional={additional} style={saved} active={active} extra={batch.slice(1).map((p) => p.id)} choose={choose}
+              toggle={(id) => setExtra((v) => v.includes(id) ? v.filter((x) => x !== id) : [...v, id])}
+              save={(p) => {
+                setBook((b) => ({ ...b, custom: [...b.custom.filter((old) => old.id !== p.id), p] }));
+                setActive(p.id);
+              }}
+              remove={(id) => {
+                setBook((b) => ({ ...b, custom: b.custom.filter((p) => p.id !== id) }));
+                setExtra((prev) => prev.filter((item) => item !== id));
+                setActive("");
+              }} />
+            {mode !== "frame" && <p className="note">{sharing ? text.shareHint : copy ? text.copyHint : text.jpegHint}</p>}
+            {jobs.map((job, i) => job.warning && <div role="alert" className="export-warning" key={i}>
+              {jobs.length > 1 && <b>{job.name} · </b>}{job.warning}
+            </div>)}
+            {ready && <div className="export-check" role="status" aria-label={text.preview}>
+              <b>{amount}</b>
+              <span className={conflicts || checkFailed ? "warn" : ""}>{!dest ? text.choose : checkFailed ? text.verify : counts ? text.conflict(conflicts) : text.checking}</span>
+              {jobs.length > 1 && jobs.map((j, i) => <div key={i}>
+                <span>{j.name}</span>
+                <span>{counts?.[i] ? text.summary(j.items.length, counts[i].files) : text.photos(j.items.length)}</span>
+              </div>)}
+              <small>{text.skipHint}</small>
+            </div>}
             <div className="group">
               {!mobile && <FolderRow label={t.destination} value={dest} onChange={setDest} />}
-              {mode === "copy" && hasRaw && (
+              {copy && (
                 <Row label={t.fileTypes}>
                   <Segmented
                     value={kind}
                     options={[
                       { value: "all", label: t.kindAll },
                       { value: "raw", label: t.kindRaw },
-                      { value: "jpeg", label: t.kindJpeg },
+                      { value: "jpeg", label: text.nonRaw },
                     ]}
-                    onChange={setKind}
+                    onChange={(kind) => keep({ kind })}
                   />
                 </Row>
               )}
@@ -426,9 +505,9 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
                   <Toggle
                     checked={byTag}
                     onChange={(on) => {
-                      setByTag(on);
+                      keep({ byTag: on });
                       // Files in a tag's folder are named after the tag unless that is turned off again.
-                      if (on) setRenaming(true);
+                      if (on) keep({ renaming: true });
                     }}
                   />
                 </Row>
@@ -450,14 +529,14 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
                 </div>
               )}
               <Row label={t.renameFiles} hint={renaming ? example && `${t.renameExample}: ${first ? `${first.tag}/` : ""}${example}` : undefined}>
-                <Toggle checked={renaming} onChange={setRenaming} />
+                <Toggle checked={renaming} onChange={(value) => keep({ renaming: value })} />
               </Row>
               {renaming && (
                 <div className="row rename">
                   <input className="text" value={template} spellCheck={false} onChange={(e) => setTemplate(e.target.value)} aria-label={t.renameFiles} />
                   <label>
                     {t.renameStart}
-                    <input className="text number" type="number" min={0} value={start} onChange={(e) => setStart(Number(e.target.value) || 0)} />
+                    <input className="text number" type="number" min={0} value={start} onChange={(e) => keep({ start: Math.max(0, Math.min(99999999, Math.trunc(Number(e.target.value) || 0))) })} />
                   </label>
                   <div className="chips rename-presets">
                     {(byTag ? ["{tag}_{seq}", "{tag}_{date}_{seq}", "{date}_{seq}", "{name}"] : ["{date}_{seq}", "{camera}_{seq}", "{name}_{seq}"]).map((preset) => (
@@ -502,8 +581,13 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
                 </div>
               </div>
             )}
-            {(mode === "frame" || kind !== "raw") && (
+            {!copy && (
               <div className="group">
+                {sharing && (
+                  <Row label={text.center} hint={text.centerHint}>
+                    <Toggle checked={saved.portrait} onChange={(portrait) => keep({ portrait })} />
+                  </Row>
+                )}
                 <Row label={t.outputSize}>
                   <select value={saved.size} onChange={(e) => keep({ size: Number(e.target.value) })}>
                     {SIZES.map((n) => (
@@ -532,7 +616,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
                 </Row>
               </div>
             )}
-            {saved.marked && (mode === "frame" || kind !== "raw") && (
+            {saved.marked && !copy && (
               <div className="group watermark">
                 <MarkPanel
                   marks={saved.marks}
@@ -547,21 +631,21 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
               </div>
             )}
             {untaggedLeft > 0 && <p className="note">{t.exportUntaggedLeft(untaggedLeft)}</p>}
-            {byTag && shots.length > 0 && !folders.length && <p className="note bad">{t.exportNoTagged}</p>}
-            {mode === "copy" && kind !== "raw" && (styled > 0 || saved.size > 0 || saved.marked) && <p className="note">{t.rendersNote}</p>}
+            {byTag && !!groups.length && !folders.length && <p className="note bad">{t.exportNoTagged}</p>}
             {!items.length && scope !== "selection" && <p className="note">{t.nothingToExport}</p>}
-            {items.length > 0 && !shots.length && <p className="note bad">{t.nothingOfKind}</p>}
+            {items.length > 0 && !shots.length && !byTag && <p className="note bad">{t.nothingOfKind}</p>}
           </div>
           {previewing && (
             <div className="frame-preview">
+              {previewFailed && <p className="note">{text.missingPreview}</p>}
               {preview && <img src={preview} alt="" draggable={false} className={placing ? "placing" : ""} onPointerDown={placeAt} onPointerMove={placeAt} />}
-              {items.length > 1 && (
+              {included.length > 1 && (
                 <div className="preview-nav">
-                  <IconButton icon="back" size={16} label={t.previewPrev} onClick={() => setSampleAt((i) => (Math.min(i, items.length - 1) + items.length - 1) % items.length)} />
+                  <IconButton icon="back" size={16} label={t.previewPrev} onClick={() => setSampleAt((i) => (Math.min(i, included.length - 1) + included.length - 1) % included.length)} />
                   <span>
-                    {Math.min(sampleAt, items.length - 1) + 1} / {items.length}
+                    {Math.min(sampleAt, included.length - 1) + 1} / {included.length}
                   </span>
-                  <IconButton icon="forward" size={16} label={t.previewNext} onClick={() => setSampleAt((i) => (Math.min(i, items.length - 1) + 1) % items.length)} />
+                  <IconButton icon="forward" size={16} label={t.previewNext} onClick={() => setSampleAt((i) => (Math.min(i, included.length - 1) + 1) % included.length)} />
                 </div>
               )}
             </div>

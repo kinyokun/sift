@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { imageUrl, type Item } from "../lib/api";
+import type { Round } from "../lib/reviewProgress";
 import { useT } from "../lib/i18n";
 import { flagOf, turnOf, useStore } from "../lib/store";
 import { IconButton, tipProps } from "../ui/controls";
@@ -46,9 +47,6 @@ export function useCompareScope() {
   return { viewer, scoped, setIndex, readIndex, release: () => setChosen(undefined) };
 }
 
-/** A round keeps just the winning candidate and a link back. No flags change until confirmation. */
-export type Round = { best: number; next: number; previous: Round | null };
-
 type ReviewProps = {
   round: Round;
   count: number;
@@ -70,7 +68,7 @@ export function ReviewBar({ round, count, vertical, mobile, ready, choose, undo,
   }, [final, ready, mobile]);
   return (
     <div className="dock-capsule glass review-bar" role="group" aria-label={t.compareReview(count)}>
-      <IconButton icon="x" label={t.cancel} keys={["Escape"]} onClick={cancel} />
+      <IconButton icon="x" label={t.reviewPause} keys={["Escape"]} onClick={cancel} />
       {final ? (
         <button ref={confirmButton} className="button primary review-confirm" disabled={!ready} {...tipProps(t.compareFinish, ["Enter"])} onClick={confirm}>
           <Icon name="check" size={15} />{t.compareConfirm}{!mobile && <kbd>↵</kbd>}
@@ -96,6 +94,9 @@ export function ReviewBar({ round, count, vertical, mobile, ready, choose, undo,
 
 type BarProps = {
   review?: boolean;
+  pinned?: boolean;
+  reference?: number;
+  onPin?: () => void;
   /** 1-based number of the pane, as marked in the burst strip and the picker. */
   number: number;
   item: Item;
@@ -111,7 +112,7 @@ type BarProps = {
 };
 
 /** One pane's own controls in compare: which photo it shows, and stepping it alone. */
-export function SlotBar({ review, number, item, index, total, active, picking, top, align, onActivate, onStep, onPick }: BarProps) {
+export function SlotBar({ review, pinned, reference, onPin, number, item, index, total, active, picking, top, align, onActivate, onStep, onPick }: BarProps) {
   const t = useT();
   const flag = useStore((s) => flagOf(s.flags, item));
   const stars = useStore((s) => s.ratings[item.id] || 0);
@@ -125,7 +126,13 @@ export function SlotBar({ review, number, item, index, total, active, picking, t
       ) : (
         <>
           <b className="slot-number">{number}</b>
-          <button className="slot-name" data-picker-toggle {...tipProps(t.compareChoose)} aria-label={t.compareChoose} aria-expanded={picking} onClick={onPick}>
+          {onPin && (
+            <button className="slot-pin" aria-label={pinned ? t.unpinReference : t.pinReference} aria-pressed={!!pinned}
+              {...tipProps(pinned ? t.unpinReference : t.pinReference)} onClick={onPin}>
+              <Icon name="pin" size={15} />
+            </button>
+          )}
+          <button className="slot-name" disabled={pinned} data-picker-toggle {...tipProps(t.compareChoose)} aria-label={t.compareChoose} aria-expanded={picking} onClick={onPick}>
             <span>{item.name}</span>
             <small>{index + 1}/{total}</small>
             <Icon name="wall" size={13} />
@@ -135,12 +142,12 @@ export function SlotBar({ review, number, item, index, total, active, picking, t
       {flag === 1 && <i className="slot-flag pick" />}
       {flag === -1 && <i className="slot-flag reject" />}
       {stars > 0 && <i className="slot-stars">★{stars}</i>}
-      {!review && (
+      {!review && !pinned && (
         <>
-          <button className="slot-step" aria-label={t.actions.prev} disabled={index === 0} onClick={() => onStep(-1)}>
+          <button className="slot-step" aria-label={t.actions.prev} disabled={index === 0 || (index === 1 && reference === 0)} onClick={() => onStep(-1)}>
             <Icon name="back" size={15} />
           </button>
-          <button className="slot-step" aria-label={t.actions.next} disabled={index >= total - 1} onClick={() => onStep(1)}>
+          <button className="slot-step" aria-label={t.actions.next} disabled={index >= total - 1 || (index === total - 2 && reference === total - 1)} onClick={() => onStep(1)}>
             <Icon name="forward" size={15} />
           </button>
         </>

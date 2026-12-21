@@ -112,6 +112,9 @@ export type Brief = {
   serial?: string | null;
   lens: string | null;
   focal: number | null;
+  aperture?: number | null;
+  shutter?: number | null;
+  iso?: number | null;
   flag: number | null;
   subjects: string[];
   motion_photo?: boolean;
@@ -171,6 +174,8 @@ export type UpdateProgress = { downloaded: number; total: number | null; step: "
 
 export type CopyReport = {
   copied: number;
+  receipt?: string;
+  watermark_omitted?: boolean;
   skipped: number;
   failed: string[];
   missing: string[];
@@ -179,7 +184,8 @@ export type CopyReport = {
 
 export type Progress = { done: number; total: number; name: string };
 /** `kind` is "face" for a person, otherwise the animal ("cat", "bird", ...). */
-export type EyeTarget = { x: number; y: number; face: [number, number, number, number]; kind: string };
+export type FaceTarget = { x: number; y: number; face: [number, number, number, number] };
+export type EyeTarget = FaceTarget & { kind: string; faces: FaceTarget[] };
 export type Album = { path: string; name: string; count: number; cover: string | null };
 export type AppleAlbum = { id: string; title: string; count: number; kind: "all" | "smart" | "album" };
 export type TransferInfo = { url: string; pin: string; qr: string; count: number; inbox: string };
@@ -259,7 +265,15 @@ export type KeptMark = { id: string; backdrop: boolean };
 /** How exported pictures come out. `size` is the long edge (0: as they are); any size or a watermark
  * renders every photo again, at `quality`. `strip` applies to the JPEG only.
  * `share_jpeg` always makes a clean JPEG and excludes originals, sidecars and movies. */
-export type Output = { size: number; quality: number; strip: boolean; watermark: Watermark | null; share_jpeg?: boolean };
+export type Output = {
+  size: number; quality: number; strip: boolean; watermark: Watermark | null;
+  share_jpeg?: boolean; render_jpeg?: boolean; portrait_3_4?: boolean; originals?: boolean; subdir?: string; receipt?: string;
+};
+export type ExportMode = "copy" | "jpeg" | "frame" | "share";
+export type ExportDraft = {
+  mode: ExportMode; kind: ExportKind; shots: string[][]; subdir: string; rename: Rename | null; folders: TagFolder[];
+};
+export type ExportCounts = { files: number; conflicts: number };
 export type Rename = { template: string; start: number };
 /** A label for sorting photos into piles: a person, a client, a use. `color` is a place in the palette. */
 export type Tag = { id: string; name: string; color: number };
@@ -268,6 +282,13 @@ export type TagFolder = { tag: string; shots: number[] };
 
 /** Culling progress of one folder, saved continuously. */
 export type Session = {
+  // Never shared with other computers. File names are relative to this session root.
+  workspace?: {
+    query: string; camera: string | null; lens: string | null; focal: string | null; type: string;
+    selected: string[]; hidden: string[]; expanded: string[];
+    viewed: string[]; later: string[];
+    pass?: { stage: "unseen" | "later"; queue: string[]; current: string };
+  };
   localRatings?: Record<string, number>;
   /** File name ([shotKey]) -> 1 picked, -1 rejected. */
   flags: Record<string, number>;
@@ -388,6 +409,9 @@ export const api = {
   locateEyes: (path: string, af: AfBox[]) => invoke<EyeTarget | null>("locate_eyes", { path, af }),
   developRaw: (path: string) => invoke<void>("develop_raw", { path }),
   cancelTask: () => invoke<void>("cancel_task"),
+  exportPreflight: (dest: string, drafts: ExportDraft[]) => invoke<ExportCounts[]>("export_preflight", { dest, drafts }),
+  exportClipboard: (receipt: string) => invoke<void>("export_clipboard", { receipt }),
+  openExportFolder: (receipt: string) => invoke<void>("open_export_folder", { receipt }),
   exportFiles: (
     shots: string[][],
     dest: string,

@@ -1,12 +1,12 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PRESETS, api, shotKey } from "../lib/api";
-import { chooseEditor, editorName } from "../lib/editor";
+import { chooseEditor, editorName, editorList } from "../lib/editor";
 import { addPresets, importLooks } from "../lib/looks";
 import { resolveLang, useT } from "../lib/i18n";
 import privacyZh from "../../PRIVACY.md?raw";
 import privacyEn from "../../PRIVACY.en.md?raw";
-import { ACTIONS, DEFAULT_KEYS, comboOf, keyCaps, type Action } from "../lib/shortcuts";
+import { ACTIONS, DEFAULT_KEYS, KEY_STYLES, keyStyleOf, type KeyStyle, comboOf, keyCaps, type Action } from "../lib/shortcuts";
 import {
   DEFAULT_INSPECTOR_LAYOUT,
   INSPECTOR_CARD_FIELDS,
@@ -369,6 +369,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
     setTab(initialTab);
   }, [initialTab]);
   const [capturing, setCapturing] = useState<Action | null>(null);
+  const keyStyle = keyStyleOf(settings.keys);
   const [keyQuery, setKeyQuery] = useState("");
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [workspaceBytes, setWorkspaceBytes] = useState<number | null>(null);
@@ -616,20 +617,18 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
               <h4>{t.editing}</h4>
               <div className="group">
                 <Row label={t.editorApp} hint={settings.editor ? editorName(settings.editor) : t.notChosen} onClick={() => void chooseEditor()}>
-                  {settings.editor ? (
-                    <button
-                      className="link"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSettings({ editor: null });
-                      }}
-                    >
-                      {t.remove}
-                    </button>
-                  ) : (
-                    <span className="link">{t.choose}</span>
-                  )}
+                  <span className="link">{t.editorAdd}</span>
                 </Row>
+                {editorList(settings).map((app) => (
+                  <Row key={app} label={<span title={app}>{editorName(app)}</span>}>
+                    {settings.editor === app ? <span className="dim">{t.editorDefault}</span> :
+                      <button className="link" onClick={() => setSettings({ editor: app })}>{t.editorUse}</button>}
+                    <button className="link" onClick={() => {
+                      const editors = editorList(settings).filter((entry) => entry !== app);
+                      setSettings({ editors, editor: settings.editor === app ? editors[0] ?? null : settings.editor });
+                    }}>{t.remove}</button>
+                  </Row>
+                ))}
                 <Row label={t.editorRaw} hint={t.editorRawHint}>
                   <Toggle checked={settings.editorRaw} onChange={(editorRaw) => setSettings({ editorRaw })} />
                 </Row>
@@ -669,6 +668,19 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
           </div>
           {!q && (
             <div className="group">
+              <Row label={t.keyStyle} hint={keyStyle === "lightroom" ? t.lrKeysHint : keyStyle === "mechanic" ? t.pmKeysHint : t.ownKeysHint}>
+                <select aria-label={t.keyStyle} value={keyStyle} onChange={(e) => {
+                  const style = e.target.value as KeyStyle;
+                  const customKeys = keyStyle === "custom" ? settings.keys : settings.customKeys;
+                  setCapturing(null);
+                  setSettings({ customKeys, keys: { ...(style === "custom" ? customKeys ?? DEFAULT_KEYS : KEY_STYLES[style]) } });
+                }}>
+                  <option value="sift">Sift</option>
+                  <option value="lightroom">{t.lrKeys}</option>
+                  <option value="mechanic">{t.pmKeys}</option>
+                  {(settings.customKeys || keyStyle === "custom") && <option value="custom">{t.ownKeys}</option>}
+                </select>
+              </Row>
               <Row label={t.shortcutList} onClick={() => useStore.getState().setSheet("keys")}>
                 <Binding value={settings.keys.help} />
               </Row>

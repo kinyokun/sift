@@ -103,6 +103,17 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
         }
         "read_svg" => ok(Value::String(std::fs::read_to_string(arg::<String>(args, "source")?).map_err(|e| e.to_string())?)),
         "watermark" => Ok(([(header::CONTENT_TYPE, "image/png")], commands::watermark_png(state, &arg::<String>(args, "id")?).unwrap_or_default()).into_response()),
+        "export_preflight" => json(&sift_lib::delivery::inspect(state, &arg::<String>(args, "dest")?, &arg::<Vec<sift_lib::delivery::Draft>>(args, "drafts")?)?),
+        // Resolve and validate exactly as the native commands do. A headless
+        // test never opens a real folder or modifies the system clipboard.
+        "export_clipboard" => {
+            sift_lib::delivery::files(state, &arg::<String>(args, "receipt")?)?;
+            ok(Value::Null)
+        }
+        "open_export_folder" => {
+            sift_lib::delivery::directory(state, &arg::<String>(args, "receipt")?)?;
+            ok(Value::Null)
+        }
         "export_files" => {
             let plan = arg(args, "plan")?;
             json(&commands::export_shots(state, &arg::<Vec<Vec<String>>>(args, "shots")?, &arg::<String>(args, "dest")?, &plan, |_| {})?)

@@ -46,6 +46,13 @@ fn stamp(m: &fs::Metadata) -> Stamp {
     (m.len(), t)
 }
 
+#[derive(Debug, PartialEq, Clone, Copy, Default)]
+struct Exposure {
+    aperture: Option<f32>,
+    shutter: Option<f64>,
+    iso: Option<u32>,
+}
+
 /// A brief as kept. Stars, color labels, and keywords are read again from
 /// `places` / sidecar when the file is opened; what is stored here lets the
 /// folder lay out and filter immediately.
@@ -59,6 +66,8 @@ struct Entry {
     serial: Option<String>,
     lens: Option<String>,
     focal: Option<f32>,
+    /// Absent only on older indexes. Keep their fast initial layout.
+    exposure: Option<Exposure>,
     flag: Option<i8>,
     subjects: Vec<String>,
     motion_photo: bool,
@@ -77,6 +86,7 @@ impl Entry {
             serial: b.serial.clone(),
             lens: b.lens.clone(),
             focal: b.focal,
+            exposure: Some(Exposure { aperture: b.aperture, shutter: b.shutter, iso: b.iso }),
             flag: b.flag,
             subjects: b.subjects.clone(),
             motion_photo: b.motion_photo,
@@ -88,6 +98,7 @@ impl Entry {
     // Layout never uses cached XMP flags and tags. A refresh fills these
     // from a fresh sidecar read, so neither path needs to clone old tags.
     fn layout(&self) -> meta::Brief {
+        let exposure = self.exposure.unwrap_or_default();
         meta::Brief {
             rating: self.rating,
             date: self.date.clone(),
@@ -96,6 +107,9 @@ impl Entry {
             serial: self.serial.clone(),
             lens: self.lens.clone(),
             focal: self.focal,
+            aperture: exposure.aperture,
+            shutter: exposure.shutter,
+            iso: exposure.iso,
             flag: None,
             subjects: Vec::new(),
             motion_photo: self.motion_photo,
@@ -302,6 +316,11 @@ fn encode_record(name: &str, e: &Entry, rec: &mut Vec<u8>) {
     if is_heif(name) {
         rec.push(HEIF_HDR_REV);
     }
+    if let Some(ex) = e.exposure {
+        put_opt_f32(rec, ex.aperture);
+        put_u64(rec, ex.shutter.unwrap_or_default().to_bits());
+        put_opt_u32(rec, ex.iso);
+    }
     let len = (rec.len() - start - 4) as u32;
     rec[start..start + 4].copy_from_slice(&len.to_le_bytes());
 }
@@ -430,7 +449,14 @@ fn decode_record(buf: &[u8]) -> Option<(String, Option<Entry>)> {
     let places = rating::Places::from_raw(jpeg, xmp, sony);
     let motion_photo = r.u8().is_some_and(|v| v != 0);
     let current = !is_heif(&name) || r.u8() == Some(HEIF_HDR_REV);
-    Some((name, current.then_some(Entry { file, rating, date, hdr, camera, serial, lens, focal, flag, subjects, motion_photo, series, places })))
+    let exposure = if current && r.at < buf.len() {
+        let aperture = r.opt_f32()?;
+        let seconds = f64::from_bits(r.u64()?);
+        Some(Exposure { aperture, shutter: (seconds > 0.0 && seconds.is_finite()).then_some(seconds), iso: r.opt_u32()? })
+    } else {
+        None
+    };
+    Some((name, current.then_some(Entry { file, rating, date, hdr, camera, serial, lens, focal, exposure, flag, subjects, motion_photo, series, places })))
 }
 
 fn load_folder(file: &Path) -> FolderCache {
@@ -707,7 +733,8 @@ pub fn briefs_of_with(state: &AppState, paths: &[String], fresh: bool, backgroun
         state.remember_stat(f, FileStamp::from_meta(&md));
         let src = Src::file(open, file.0);
         let sidecar = around.sidecar(f);
-        let was = if fresh { None } else { known.get(dir)?.entry(&name).filter(|e| e.file == file) };
+        // Refresh pre-caption records once in the existing background pass.
+        let was = if fresh { None } else { known.get(dir)?.entry(&name).filter(|e| e.file == file && e.exposure.is_some()) };
         let again = was.as_deref().and_then(|e| Some((e, rating::read_xmp_at(&src, &e.places, sidecar)?)));
         let (mut brief, reused) = match again {
             Some((e, xmp)) => (meta::Brief { rating: xmp.rating, flag: xmp.flag, subjects: xmp.subjects, ..e.layout() }, Some(e)),
@@ -906,6 +933,24 @@ mod tests {
     }
 
     #[test]
+    fn thumbnail_exposure_is_cached_without_discarding_older_layouts() {
+        let brief = meta::Brief { rating: 5, aperture: Some(2.8), shutter: Some(1.0 / 320.0), iso: Some(640), ..Default::default() };
+        for name in ["day.nef", "night.heic"] {
+            let mut entry = Entry::from_brief((10, 20), &brief);
+            let mut current = Vec::new();
+            encode_record(name, &entry, &mut current);
+            let cached = decode_record(&current[4..]).unwrap().1.unwrap().layout();
+            assert_eq!((cached.aperture, cached.shutter, cached.iso), (brief.aperture, brief.shutter, brief.iso));
+            entry.exposure = None;
+            let mut legacy = Vec::new();
+            encode_record(name, &entry, &mut legacy);
+            let old = decode_record(&legacy[4..]).unwrap().1.unwrap();
+            assert_eq!(old.layout().rating, 5);
+            assert!(old.exposure.is_none());
+        }
+    }
+
+    #[test]
     fn old_heif_records_refresh_once_without_rebuilding_the_rest_of_the_log() {
         let root = std::env::temp_dir().join(format!("sift-briefs-heif-{}", rand::random::<u64>()));
         fs::create_dir(&root).unwrap();
@@ -919,7 +964,7 @@ mod tests {
         let file = kept_file(&state.cache_dir, &dir);
         let cached = |path: &Path| Entry::from_brief(stamp(&fs::metadata(path).unwrap()), &meta::Brief { rating: 4, ..Default::default() });
         let mut old = MAGIC.to_vec();
-        encode_record("a.HEIC", &cached(&heic), &mut old);
+        encode_record("a.HEIC", &Entry { exposure: None, ..cached(&heic) }, &mut old);
         assert_eq!(old.pop(), Some(HEIF_HDR_REV));
         let old_len = (old.len() - MAGIC.len() - 4) as u32;
         old[MAGIC.len()..MAGIC.len() + 4].copy_from_slice(&old_len.to_le_bytes());

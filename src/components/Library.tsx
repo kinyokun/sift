@@ -1,13 +1,16 @@
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { NO_LOOK, api, imageUrl, isNefPath, isRawPath, type Item, type StackKind } from "../lib/api";
 import { copyOriginals, copyPicture } from "../lib/clipboard";
-import { editIn } from "../lib/editor";
+import { PassPanel, useSaveStatus } from "./PassPanel";
+import { editIn, editorChoices } from "../lib/editor";
 import { importLooks, lookName, lookPicker, saveCameraLooks } from "../lib/looks";
-import { useT } from "../lib/i18n";
+import { resolveLang, useT } from "../lib/i18n";
+import { configure, libraryFilters, presetFilters, useLibraryTools, type Tool } from "../lib/libraryTools";
+import { availableTools, captionText, LibraryOptions, LibraryTips, toolLabels, type LibraryPanel } from "./LibraryOptions";
 import { actionFor, isTyping, keyOf, ratingOf, tagOf } from "../lib/shortcuts";
 import { useShallow } from "zustand/react/shallow";
-import { cropOf, curveOf, exposureOf, flagOf, focalBandOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries, type Entry, type FlagFilter, type FocalBand, type SortBy, type TypeFilter } from "../lib/store";
+import { cropOf, curveOf, exposureOf, flagOf, matching, passOf, focalBandOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries, type Entry, type FlagFilter, type FocalBand, type SortBy, type TypeFilter } from "../lib/store";
 import { turnRect } from "../lib/turn";
 import { ContextMenu, IconButton, Menu, Segmented, Stars, tipProps, type MenuItem } from "../ui/controls";
 import { Icon } from "../ui/Icon";
@@ -88,6 +91,7 @@ const Cell = memo(function Cell(props: {
   turn: number;
   /** The file name written under the photo; empty, none is. */
   name: string;
+  caption: string;
   /** Apple Photos style full-bleed square crop vs original aspect ratio. */
   square: boolean;
   selected: boolean;
@@ -130,7 +134,7 @@ const Cell = memo(function Cell(props: {
   const tags = props.tags ? props.tags.split("\n").map((line) => line.split("\t")) : [];
   const named = size >= TAG_NAMES_FROM && tags.length <= NAMED_TAGS;
   const inner = size - CELL_INSET * 2;
-  const room = props.name ? NAME_ROOM : 0;
+  const room = (props.name ? NAME_ROOM : 0) + (props.caption ? NAME_ROOM : 0);
   const tall = inner - room;
   // `ratio` is the upright thumbnail's; a photo turned a quarter is the other way round.
   const turn = props.turn;
@@ -300,7 +304,8 @@ const Cell = memo(function Cell(props: {
       >
         {selected && <Icon name="check" size={13} />}
       </button>
-      {props.name && <span className="cell-name">{props.name}</span>}
+      {props.name && <span className="cell-name" style={props.caption ? { bottom: 3 + NAME_ROOM } : undefined}>{props.name}</span>}
+      {props.caption && <span className="cell-name cell-caption tabular" {...tipProps(props.caption)}>{props.caption}</span>}
     </div>
   );
 });
@@ -310,6 +315,12 @@ const thumbEdge = (size: number) => (size * devicePixelRatio > THUMB_SHARP ? THU
 
 export function Library() {
   const t = useT();
+  const saveStatus = useSaveStatus(t);
+  const language = resolveLang(useStore((st) => st.settings.lang));
+  const dateFormat = useMemo(() => new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US",
+    { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "UTC" }), [language]);
+  const [panel, setPanel] = useState<LibraryPanel | null>(null);
+  const tools = useLibraryTools();
   const s = useStore(
     useShallow((st) => ({
       info: st.info,
@@ -335,12 +346,15 @@ export function Library() {
       tagFilter: st.tagFilter,
       order: st.order,
       filter: st.filter,
+      viewed: st.viewed,
+      later: st.later,
       starFilter: st.starFilter,
       hdr: st.hdr,
       hdrOnly: st.hdrOnly,
       cameras: st.cameras,
       lenses: st.lenses,
       focals: st.focals,
+      gridExif: tools.captions.length ? st.gridExif : null,
       cameraFilter: st.cameraFilter,
       lensFilter: st.lensFilter,
       focalFilter: st.focalFilter,
@@ -376,6 +390,8 @@ export function Library() {
     // Capture times only matter when sorting by them, tags and EXIF maps when narrowing to them.
     [
       s.items,
+      s.viewed,
+      s.later,
       s.subfolder,
       s.query,
       s.filter,
@@ -402,6 +418,13 @@ export function Library() {
       s.tagFilter.length ? s.tagged : null,
     ],
   );
+  const passCounts = useMemo(() => {
+    const counts = { unseen: 0, later: 0, decided: 0 };
+    if (s.viewing) return counts;
+    for (const photo of matching({ ...s, filter: "all" })) counts[passOf(s, photo)]++;
+    return counts;
+  }, [s.viewing, s.items, s.subfolder, s.query, s.flags, s.ratings, s.viewed, s.later, s.starFilter, s.tagFilter,
+    s.tagged, s.hdrOnly, s.hdr, s.typeFilter, s.cameraFilter, s.cameras, s.lensFilter, s.lenses, s.focalFilter, s.focals]);
   const photoCount = useMemo(() => items.reduce((n, e) => n + e.members.length, 0), [items]);
   /** The photos an action on these cells reaches: every frame of a folded stack. */
   const frames = useCallback((ids: string[]) => framesOf(items, ids), [items]);
@@ -1187,6 +1210,7 @@ export function Library() {
     ...(mobile ? [] : [{ label: t.folderTreeMenu, checked: s.folderView === "tree", onSelect: () => act.setFolderView(s.folderView === "tree" ? "flat" : "tree") } as MenuItem]),
     ...(s.stacks.length ? [{ label: t.stackPhotos, checked: s.stacking, onSelect: () => act.setSettings({ stacks: !s.stacking }) } as MenuItem] : []),
     { label: t.fileNames, checked: s.fileNames, onSelect: () => act.setSettings({ fileNames: !s.fileNames }) },
+    { label: t.libraryTools.captions, icon: "camera", onSelect: () => setPanel("captions") },
   ];
 
   /** Sets one look on every selected photo; "original" only where there is a RAW. */
@@ -1238,7 +1262,14 @@ export function Library() {
     ...(mobile ? [{ label: t.selectPhotos, icon: "check", onSelect: () => setSelecting(true) } as MenuItem] : []),
     { label: t.refresh, icon: "refresh", onSelect: () => void act.refresh(true) },
     "divider",
+    { section: t.passTitle },
+    { label: t.passFirst, icon: "play", onSelect: () => act.startPass("unseen") },
+    { label: t.passSecond, icon: "pause", onSelect: () => act.startPass("later") },
+    { label: saveStatus.text, icon: "save", onSelect: saveStatus.failed ? act.retrySession : () => act.openSettings("general") },
     { section: t.sidebarTools },
+    { label: t.actions.copyEdits, icon: "copy", onSelect: () => act.copyEdits(targetIds()[0]) },
+    { label: t.actions.pasteEdits, icon: "sliders", onSelect: () => act.pasteEdits(targetIds()) },
+    ...(!mobile ? [{ label: t.moreEditors, icon: "openIn", items: editorChoices(frames(s.selection.length ? s.selection : s.cursor ? [s.cursor] : [])) } as MenuItem] : []),
     { label: t.transferTitle, icon: "transfer", onSelect: () => act.setSheet("transfer") },
     ...(mobile ? [] : [{ label: t.findRaw, icon: "raw", onSelect: () => act.setSheet("findraw") } as MenuItem]),
     ...(mobile ? [] : [{ label: `${t.renameTitle}…`, icon: "rename", onSelect: () => act.setSheet("rename") } as MenuItem]),
@@ -1302,6 +1333,9 @@ export function Library() {
         ]
       : [];
     return [
+      { label: t.actions.defer, icon: "pause", onSelect: () => act.defer(ids) },
+      { label: t.actions.copyEdits, icon: "copy", onSelect: () => act.copyEdits(first.id) },
+      { label: t.actions.pasteEdits, icon: "sliders", onSelect: () => act.pasteEdits(ids) },
       { label: t.openPhoto, icon: "photo", hint: "↩", onSelect: () => act.openViewer(first.id) },
       ...(ids.length > 1 ? [{ label: ids.length > MAX_PANES ? t.compareReview(ids.length) : t.compareSelected, icon: "compare", onSelect: () => act.openViewer(ids[0], ids) } as MenuItem] : []),
       "divider",
@@ -1330,6 +1364,7 @@ export function Library() {
       ...(s.info?.platform === "windows" ? [{ label: t.copyFiles(ids.length), icon: "folder", onSelect: () => void copyOriginals(ids) } as MenuItem] : []),
       { label: t.revealIn(s.info?.platform), icon: "folder", onSelect: () => void revealItemInDir(first.id).catch((why) => act.notify(String(why))) },
       { label: t.actions.editor, icon: "openIn", onSelect: () => void editIn(members) },
+      ...editorChoices(members).slice(0, -1),
       { label: ids.length > 1 ? t.exportSelected : t.export, icon: "export", onSelect: () => act.setSheet("exportSelection") },
       "divider",
       ...(lockedCount ? [{ label: t.unlockN(lockedCount), icon: "unlock", onSelect: () => act.unlockPhotos(ids) } as MenuItem] : []),
@@ -1361,7 +1396,7 @@ export function Library() {
   const activeChips = useMemo(() => {
     const chips: { key: string; label: string; dot?: number; clear: () => void }[] = [];
     if (s.filter !== "all") {
-      const lbl = s.filter === "picked" ? t.filterPicked : s.filter === "rejected" ? t.filterRejected : t.filterUnflagged;
+      const lbl = s.filter === "later" ? t.passLater : s.filter === "unseen" ? t.passUnseen : s.filter === "picked" ? t.filterPicked : s.filter === "rejected" ? t.filterRejected : t.filterUnflagged;
       chips.push({ key: "flag", label: lbl, clear: () => act.setFilter("all") });
     }
     for (const n of s.starFilter) {
@@ -1387,8 +1422,82 @@ export function Library() {
     return chips;
   }, [s.filter, s.starFilter, s.hdrOnly, s.typeFilter, s.focalFilter, s.cameraFilter, s.lensFilter, s.subfolder, s.tree, s.tagFilter, s.tags, s.query, here, t]);
 
+  const toolLabel = toolLabels(t);
+  const summary = activeChips.filter((chip) => chip.key !== "sub").map((chip) => chip.label).join(" · ");
+  const savedFilters = useMemo(() => tools.presets.map((preset) => ({
+    name: preset.name, filters: presetFilters(preset, s.tags),
+  })), [tools.presets, s.tags]);
+  const selectedFilters = savedFilters.length ? JSON.stringify(libraryFilters(s)) : "";
+  const presetItems: MenuItem[] = [
+    ...savedFilters.map(({ name, filters }) => ({
+      label: name, disabled: !filters, hint: !filters ? t.libraryTools.missingTags : undefined,
+      checked: JSON.stringify(filters) === selectedFilters,
+      onSelect: () => { if (filters) act.applyLibraryFilters(filters); },
+    })),
+    ...(savedFilters.length ? ["divider" as const] : []),
+    { label: t.libraryTools.newPreset, icon: "plus", onSelect: () => setPanel("presets") },
+    ...(savedFilters.length ? [{ label: t.libraryTools.editPresets, icon: "sliders", onSelect: () => setPanel("presets") } as MenuItem] : []),
+  ];
+
+  // Keep More and navigation available in every layout. Conditional tools
+  // have an equivalent menu item when hidden or when space runs out.
+  const compactTools = box.width > 0 && box.width < (showSidebar ? 650 : 870);
+  const available = tools.order.filter(availableTools(mobile));
+  const customTools = available.filter((k) => !tools.hidden.includes(k)
+    && !(k === "inspector" && narrowWin)
+    && !(k === "size" && window.innerWidth <= 960)
+    && !(compactTools && ["size", "aspect", "inspector", "presets", "undo", "redo", "names", "refresh"].includes(k)));
+  const toggleShape = () => act.setSettings({ gridAspect: s.gridAspect === "square" ? "fit" : "square" });
+  const toggleNames = () => act.setSettings({ fileNames: !s.fileNames });
+  const toggleInspector = () => act.setSettings({ libInspector: !s.libInspector });
+  const showExport = () => act.setSheet("export");
+  const slider = (
+    <input className="slider size-slider" type="range" min={THUMB_MIN} max={thumbMax} step={2} value={Math.min(s.thumb, thumbMax)}
+      {...tipProps(`${t.size} · ${t.pinchOrCtrl}`)} aria-label={t.size} onChange={(e) => act.setSettings({ thumb: Number(e.target.value) })} />
+  );
+  const buttons: Record<Tool, React.ReactNode> = {
+    size: slider,
+    aspect: <IconButton icon={s.gridAspect === "square" ? "gridSquare" : "gridFit"} size={17} label={t.gridToggleTip(s.gridAspect)} active={s.gridAspect === "square"} onClick={toggleShape} />,
+    sort: <Menu label={t.sort} items={viewItems} className={customSort ? "on" : ""} button={<Icon name="sort" />} />,
+    looks: <Menu label={t.lookApply} items={lookMenu.items} search={lookMenu.search} button={<Icon name="look" />} />,
+    tags: <TagMenu ref={tagMenu} label={t.tagApply} targets={tagTargets} />,
+    presets: <Menu label={t.libraryTools.presets} items={presetItems} button={<Icon name="pin" size={17} />} />,
+    inspector: <IconButton icon="inspector" size={17} label={showInspector ? t.libInspectorHide : t.libInspectorShow} active={showInspector} keys={["Tab"]} onClick={toggleInspector} />,
+    export: mobile || box.width < 510 ? <IconButton icon="export" label={t.export} onClick={showExport} /> : (
+      <button className="toolbar-export" aria-label={t.export} {...tipProps(t.export)} onClick={showExport}>
+        <Icon name="export" size={14} /><span>{t.export}</span>
+      </button>
+    ),
+    refresh: <IconButton icon="refresh" label={t.refresh} onClick={() => void act.refresh(true)} />,
+    undo: <IconButton icon="undo" label={t.undoEdit} onClick={act.undoEdit} keys={["Mod+Z"]} />,
+    redo: <IconButton icon="undo" className="redo-tool" label={t.redoEdit} onClick={act.redoEdit} keys={["Mod+Shift+Z"]} />,
+    names: <IconButton icon="rename" label={t.fileNames} onClick={toggleNames} active={s.fileNames} />,
+  };
+  const hiddenItems: Partial<Record<Tool, MenuItem>> = {
+    size: { label: t.size, items: [{ custom: slider }] },
+    aspect: { label: t.gridToggleTip(s.gridAspect), icon: "gridSquare", onSelect: toggleShape },
+    sort: { label: t.sort, icon: "sort", items: viewItems },
+    looks: { label: t.lookApply, icon: "look", items: lookMenu.items },
+    tags: { label: t.tagApply, icon: "tag", onSelect: () => tagMenu.current?.open() },
+    presets: { label: t.libraryTools.presets, icon: "pin", items: presetItems },
+    export: { label: t.export, icon: "export", onSelect: showExport },
+    inspector: !narrowWin ? { label: toolLabel.inspector, icon: "inspector", onSelect: toggleInspector } : undefined,
+    undo: { label: t.undoEdit, icon: "undo", onSelect: act.undoEdit },
+    redo: { label: t.redoEdit, icon: "forward", onSelect: act.redoEdit },
+    names: { label: t.fileNames, checked: s.fileNames, onSelect: toggleNames },
+  };
+  const hidden = available.flatMap((k) => !customTools.includes(k) && hiddenItems[k] ? [hiddenItems[k]!] : []);
+  const menu: MenuItem[] = [
+    { label: t.libraryTools.toolbar, icon: "sliders", onSelect: () => setPanel("toolbar") },
+    { label: t.libraryTools.captions, icon: "camera", onSelect: () => setPanel("captions") },
+    ...(!mobile && tools.tipsHidden ? [{ label: t.libraryTools.showTips, icon: "keyboard", onSelect: () => configure({ tipsHidden: false }) } as MenuItem] : []),
+    ...hidden,
+    "divider", ...moreItems,
+  ];
+
   return (
     <div className={`library ${showSidebar ? "with-sidebar" : ""} ${showInspector ? "with-inspector" : ""}`}>
+      {panel && <LibraryOptions panel={panel} summary={summary} mobile={mobile} close={() => setPanel(null)} />}
       {showSidebar && (
         <aside className="lib-sidebar glass" aria-label={t.sidebar} style={{ width: dragWidth ?? s.sidebarWidth }} data-tauri-drag-region>
           <div className="sb-top" data-tauri-drag-region>
@@ -1414,6 +1523,7 @@ export function Library() {
           )}
 
           <div className="sb-scroll">
+            <PassPanel counts={passCounts} />
             <section className="sb-section">
               <header>{t.sidebarFilters}</header>
               <button className={`sb-item ${s.filter === "all" ? "on" : ""}`} onClick={() => act.setFilter("all")}>
@@ -1715,7 +1825,7 @@ export function Library() {
                   ) : showSidebar
                     ? s.subfolder
                       ? s.subfolder
-                      : s.filter === "picked"
+                      : s.filter === "unseen" ? t.passUnseen : s.filter === "later" ? t.passLater : s.filter === "picked"
                         ? t.filterPicked
                         : s.filter === "unflagged"
                           ? t.filterUnflagged
@@ -1780,7 +1890,7 @@ export function Library() {
               </div>
             )}
 
-            <div className="toolbar-side end" data-tauri-drag-region>
+            <div className="toolbar-side end library-tools" data-tauri-drag-region>
               {!showSidebar && folderNodes && folderNodes.root.children.length > 0 && (
                 <Menu
                   label={t.sidebarFolders}
@@ -1793,28 +1903,6 @@ export function Library() {
               )}
               {!s.tree && !showSidebar && s.deep && folders.length > 1 && (
                 <Menu label={t.subfolderPick} align="left" items={folderItems} button={<Icon name="tree" />} className={s.subfolder != null ? "on" : ""} />
-              )}
-              {!mobile && (
-                <input
-                  className="slider size-slider"
-                  type="range"
-                  min={THUMB_MIN}
-                  max={thumbMax}
-                  step={2}
-                  value={Math.min(s.thumb, thumbMax)}
-                  {...tipProps(`${t.size} · ${t.pinchOrCtrl}`)}
-                  aria-label={t.size}
-                  onChange={(e) => act.setSettings({ thumb: Number(e.target.value) })}
-                />
-              )}
-              {!mobile && (
-                <IconButton
-                  icon={s.gridAspect === "square" ? "gridSquare" : "gridFit"}
-                  size={17}
-                  label={t.gridToggleTip(s.gridAspect)}
-                  active={s.gridAspect === "square"}
-                  onClick={() => act.setSettings({ gridAspect: s.gridAspect === "square" ? "fit" : "square" })}
-                />
               )}
               {!showSidebar && (
                 <Menu
@@ -1830,31 +1918,31 @@ export function Library() {
                   }
                 />
               )}
-              <Menu label={t.sort} items={viewItems} className={customSort ? "on" : ""} button={<Icon name="sort" />} />
-              <Menu label={t.lookApply} items={lookMenu.items} search={lookMenu.search} button={<Icon name="look" />} />
-              <TagMenu ref={tagMenu} label={t.tagApply} targets={tagTargets} />
-              {!mobile && !narrowWin && (
-                <IconButton
-                  icon="inspector"
-                  size={17}
-                  label={showInspector ? t.libInspectorHide : t.libInspectorShow}
-                  active={showInspector}
-                  keys={["Tab"]}
-                  onClick={() => act.setSettings({ libInspector: !s.libInspector })}
-                />
-              )}
-              <i className="toolbar-sep" />
-              {mobile ? (
-                <IconButton icon="export" label={t.export} onClick={() => act.setSheet("export")} />
-              ) : (
-                <button className="toolbar-export" aria-label={t.export} {...tipProps(t.export)} onClick={() => act.setSheet("export")}>
-                  <Icon name="export" size={14} />
-                  <span>{t.export}</span>
-                </button>
-              )}
-              <Menu label={t.more} items={moreItems} button={<Icon name="more" />} />
+              {customTools.map((key, i) => (
+                <Fragment key={key}>
+                  {key === "export" && i > 0 && <i className="toolbar-sep" />}
+                  {buttons[key]}
+                </Fragment>
+              ))}
+              {!customTools.includes("tags") && <div className="hidden-tag-anchor">{buttons.tags}</div>}
+              <Menu label={t.more} items={menu} button={<Icon name="more" />} />
             </div>
           </div>
+
+          {!mobile && !tools.tipsHidden && !s.loading && s.items.length > 0 && <LibraryTips />}
+          {savedFilters.length > 0 && (
+            <div className="library-presets" role="group" aria-label={t.libraryTools.presets}>
+              <Icon name="pin" size={13} />
+              {savedFilters.map(({ name, filters }) => (
+                <button key={name} disabled={!filters} aria-pressed={JSON.stringify(filters) === selectedFilters}
+                  {...tipProps(filters ? name : t.libraryTools.missingTags)}
+                  onClick={() => filters && act.applyLibraryFilters(filters)}>{name}</button>
+              ))}
+              <button className="edit-presets" aria-label={t.libraryTools.editPresets} {...tipProps(t.libraryTools.editPresets)} onClick={() => setPanel("presets")}>
+                <Icon name="sliders" size={14} />
+              </button>
+            </div>
+          )}
 
           {activeChips.length > 0 && !mobile && (
             <div className="active-filters" role="region" aria-label={t.sidebarFilters}>
@@ -1865,6 +1953,11 @@ export function Library() {
                   <Icon name="x" size={11} />
                 </button>
               ))}
+              {summary && (
+                <button className="preset-save" {...tipProps(t.libraryTools.newPreset)} aria-label={t.libraryTools.newPreset} onClick={() => setPanel("presets")}>
+                  <Icon name="plus" size={12} />{t.libraryTools.save}
+                </button>
+              )}
               {s.hiddenCount > 0 && <span className="filter-hidden-count">{t.hiddenSelected(s.hiddenCount)}</span>}
               {activeChips.length > 1 && (
                 <button className="filter-pill-reset" onClick={act.clearFilters}>
@@ -1947,6 +2040,7 @@ export function Library() {
                   tags={tagLine(item)}
                   turn={turnOf(s.turns, item)}
                   name={s.fileNames ? item.name : ""}
+                  caption={tools.captions.length ? captionText(tools.captions, s.gridExif?.[item.id], s.focals[item.id], s.cameras[item.id], s.lenses[item.id], s.dates[item.id], dateFormat) : ""}
                   square={s.gridAspect === "square"}
                   selected={selected.has(entry.id)}
                   lifted={!!lifted?.has(entry.id)}
@@ -2012,6 +2106,11 @@ export function Library() {
               </button>
             </span>
             <i className="bar-sep" />
+            <Menu label={t.recipeSync} up items={[
+              { label: t.actions.copyEdits, icon: "copy", disabled: chosen.length !== 1, onSelect: () => act.copyEdits(chosen[0]) },
+              { label: t.actions.pasteEdits, icon: "sliders", onSelect: () => act.pasteEdits(chosen) },
+              { label: t.actions.defer, icon: "pause", onSelect: () => act.defer(chosen) },
+            ]} button={<Icon name="sliders" size={17} />} />
             <IconButton icon="rotate" label={t.actions.rotateRight} onClick={() => act.turn(chosen, 1)} />
             {chosen.length > 1 && (
               <IconButton icon="compare" label={chosen.length > MAX_PANES ? t.compareReview(chosen.length) : t.compareSelected} onClick={() => act.openViewer(chosen[0], chosen)} />

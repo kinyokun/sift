@@ -4,6 +4,35 @@
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-21
+
+### 选片和复核
+
+- 用「第一轮 · 初选」查看未浏览的照片。按 `H` 把一张留到第二轮，看过但没有打星或标记的照片也会进入待定。再次打开文件夹时恢复本机进度、筛选、选中范围和位置。
+- 双图对比可固定一侧，另一侧连续换图。逐轮对比能暂停、恢复和撤回上一轮。确认后可以单独导出或编辑入选的这一张，也能复核原组。
+- 合照按 `E` 定位眼睛，用 `[` 和 `]` 逐人检查，或点开人脸一览。换图时按画面位置寻找附近的人脸。
+- 快速指令可搜索配对照片的两个文件名，支持翻页、跨目录打开和返回原筛选位置。
+
+### 工作台和交付
+
+- 图库新增五个常用键提示、同步状态、自定义工具栏、常用组合筛选和缩略图拍摄参数。最近打开的项目显示封面、数量、进度和时间。
+- 可配置多个外部编辑器、设置默认程序，并选择 Sift、Lightroom 风格或 Photo Mechanic 风格键位。自定义键位可保留。
+- 按 `⌘Shift+C` 复制参考照片的编辑参数，再按 `⌘Shift+V` 选择要同步的项目。Windows 使用 Ctrl 代替 ⌘。默认保留各张的构图，整批可撤销。
+- 复制原片、生成 JPG、分享 JPG 和参数边框分别记忆设置。可以保存自己的预设，一次导出多套规格，包括小红书 3:4。开始前可查看文件数和同名冲突。
+- 水印为空、加载中或图片不可用时会提示，仍可直接导出。完成后可打开目录、复制本次生成的文件或继续导出。
+
+### English
+
+- **Two-pass culling.** Review unseen photos first. Press `H` to set one aside. Viewed photos without ratings or flags also go to the second pass. Reopen the folder to resume filters, selections, position and progress.
+- Pin a reference in a two-photo comparison. Pause and resume longer reviews, undo a round, edit or export just the winner, or revisit the original candidates.
+- Press `E` on a group shot. Use `[` and `]` or the face grid to inspect each face. Sift uses nearby positions when you switch photos.
+- Find either file of a RAW + JPEG pair. Page through search results, open a photo in another folder and return to your previous filters and scroll position.
+- Customize the toolbar and thumbnail metadata, save filter combinations, and check folder sync status. Recent folders now show a cover, progress and last activity.
+- Keep multiple external editors and a default app. Switch between Sift, Lightroom-style and Photo Mechanic-style shortcuts, or use custom bindings.
+- Copy edits with `Cmd+Shift+C` and paste selected adjustments with `Cmd+Shift+V` (Ctrl on Windows). Crop and rotation stay unchanged by default. Undo the batch in one step.
+- Save export presets, deliver several versions to separate folders, and preview counts and conflicts. Each export mode remembers its settings. The Portrait 3:4 preset crops only the exported image.
+- Unavailable watermarks show a warning without blocking export. Open the destination, copy just the new files, or keep exporting.
+
 ## [0.18.0] - 2026-12-21
 
 ### 新增

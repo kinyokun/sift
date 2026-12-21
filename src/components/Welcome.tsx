@@ -1,7 +1,8 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
 import { PHOTO_EXTENSIONS, api, imageUrl, type Album } from "../lib/api";
-import { useT } from "../lib/i18n";
+import { recentSummaries } from "../lib/recent";
+import { resolveLang, useT } from "../lib/i18n";
 import { APPLE, isTyping } from "../lib/shortcuts";
 import { folderName, useStore, type ThemeMode } from "../lib/store";
 import { tipProps } from "../ui/controls";
@@ -114,6 +115,14 @@ export function Welcome() {
   const mobile = !!info?.mobile;
   const applePhotos = !!info?.apple_photos;
   const hasRecents = !mobile && recents.length > 0;
+  const [summaries, setSummaries] = useState(recentSummaries);
+  const locale = resolveLang(useStore((s) => s.settings.lang));
+  useEffect(() => {
+    const update = () => setSummaries(recentSummaries());
+    update();
+    window.addEventListener("sift-recent-cover", update);
+    return () => window.removeEventListener("sift-recent-cover", update);
+  }, [recents]);
 
   useEffect(() => {
     if (mobile) api.listAlbums().then(setAlbums).catch(() => {});
@@ -212,15 +221,21 @@ export function Welcome() {
               </button>
             </div>
             <div className="recent-list">
-              {recents.map((r, i) => (
+              {recents.map((r, i) => {
+                const detail = summaries[r];
+                return (
                 <div key={r} className="recent-item">
                   <button className="recent-open" onClick={() => openFolder(r)}>
                     <span className="recent-icon">
-                      <Icon name="folder" size={17} />
+                      {detail?.cover ? <img alt="" src={detail.cover} /> : <Icon name="folder" size={17} />}
                     </span>
                     <span className="recent-meta">
                       <strong>{folderName(r)}</strong>
                       <small>{parentPath(r) || r}</small>
+                      {detail && <small className="recent-progress">
+                        {t.recentProgress(detail.viewed, detail.count)} · {new Date(detail.time).toLocaleString(locale === "zh" ? "zh-CN" : "en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                      </small>}
+                      {detail && <progress max={Math.max(1, detail.count)} value={detail.viewed} aria-label={t.recentProgress(detail.viewed, detail.count)} />}
                     </span>
                     {i < 6 && <kbd className="recent-kbd">{APPLE ? `⌘${i + 1}` : `^${i + 1}`}</kbd>}
                     <Icon name="chevronRight" size={14} className="recent-arrow" />
@@ -234,7 +249,7 @@ export function Welcome() {
                     <Icon name="x" size={12} />
                   </button>
                 </div>
-              ))}
+              );})}
             </div>
           </section>
         )}

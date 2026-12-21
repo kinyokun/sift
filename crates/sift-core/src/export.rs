@@ -15,6 +15,12 @@ const COPY_BLOCK: usize = 4 * 1024 * 1024;
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct CopyReport {
     pub copied: usize,
+    /// Kept on the native side so only files actually created can be copied.
+    #[serde(skip)]
+    pub created: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
+    pub watermark_omitted: bool,
     pub skipped: usize,
     pub failed: Vec<String>,
     /// Selected files for which no RAW was found (find-RAW only).
@@ -111,7 +117,10 @@ fn run_copies(
         let name = from.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
         on_progress(Progress { done: i, total, name: name.clone() });
         match copy_file(&from, &to, cancel) {
-            Ok(Saved::Created) => report.copied += 1,
+            Ok(Saved::Created) => {
+                report.copied += 1;
+                report.created.push(to);
+            }
             Ok(Saved::Skipped) if skip_existing => report.skipped += 1,
             Ok(Saved::Skipped) => report.failed.push(format!("{name}: destination already exists")),
             Err(Error::Cancelled) => {
@@ -265,6 +274,16 @@ pub fn stems(shots: &[Vec<PathBuf>], rename: Option<&Rename>) -> Vec<String> {
         .collect()
 }
 
+/// Two distinct inputs in one folder (e.g. a.jpg, a.heic) that both
+/// become JPEGs need different stems, unlike byte-for-byte copies.
+pub fn jpeg_stems(shots: &[Vec<PathBuf>], rename: Option<&Rename>) -> Vec<String> {
+    let mut used = std::collections::HashSet::new();
+    stems(shots, rename).into_iter().map(|stem| {
+        (1..).map(|n| if n == 1 { stem.clone() } else { format!("{stem}_{n}") })
+            .find(|s| used.insert(s.to_lowercase())).unwrap()
+    }).collect()
+}
+
 /// Copies the chosen kind of file of every shot into `dest`, renaming on the
 /// way if asked. A RAW file's `.xmp` sidecar travels with it, and the halves
 /// of a Live Photo bundle come out as a still and a movie of the shot's name.
@@ -289,6 +308,14 @@ pub fn export_named(
     on_progress: impl FnMut(Progress),
 ) -> Result<CopyReport> {
     fs::create_dir_all(dest)?;
+    let jobs = copy_jobs(shots, stems, dest, kind);
+    let mut report = CopyReport::default();
+    run_copies(jobs, true, cancel, on_progress, &mut report);
+    Ok(report)
+}
+
+/// Both preflight and execution include the same sidecars, movies and file types.
+pub fn copy_jobs(shots: &[Vec<PathBuf>], stems: &[String], dest: &Path, kind: Kind) -> Vec<(PathBuf, PathBuf)> {
     let mut jobs = Vec::new();
     for (shot, stem) in shots.iter().zip(stems) {
         for f in shot {
@@ -305,9 +332,7 @@ pub fn export_named(
         }
     }
     jobs.dedup();
-    let mut report = CopyReport::default();
-    run_copies(jobs, true, cancel, on_progress, &mut report);
-    Ok(report)
+    jobs
 }
 
 fn list_files(dir: &Path) -> Result<Vec<PathBuf>> {

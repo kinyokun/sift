@@ -79,7 +79,7 @@ type Props = {
   onZoomOut?: () => void;
   onStatus?: (status: PaneStatus) => void;
   /** The photo's picture has been on screen for a frame, or will never be. */
-  onShown?: (id: string) => void;
+  onShown?: (id: string, success: boolean) => void;
 };
 
 export type PaneStatus = "developing" | "original" | "look" | "ev" | "curve" | "failed" | null;
@@ -421,11 +421,17 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
 
   // The viewer turns the page only after this photo was shown: tell it once a frame with the picture is out.
   const shown = useRef(0);
+  const visibleId = useRef("");
   useEffect(() => () => cancelAnimationFrame(shown.current), []);
-  const onPicture = () => {
+  if (visibleId.current !== item.id) visibleId.current = "";
+  const onPicture = (success: boolean) => {
     const id = item.id;
     cancelAnimationFrame(shown.current);
-    shown.current = requestAnimationFrame(() => setTimeout(() => props.onShown?.(id)));
+    shown.current = requestAnimationFrame(() => setTimeout(() => {
+      if (live.current.id !== id || visibleId.current === id) return;
+      if (success) visibleId.current = id;
+      props.onShown?.(id, success);
+    }));
   };
 
   // What the pane is busy with, for the viewer's status pill.
@@ -821,6 +827,7 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
       // Ignore if the user already moved to another photo or URL while decoding.
       if (live.current.id !== photoId || live.current.fullUrl !== url) return;
       setReadyUrl(url);
+      onPicture(true);
       setSettledFull({ id: photoId, url, ev: loadedEv, curve: loadedCurve });
       // Keep true sensor dimensions intact while showing an interim mid-res embedded preview before zoom develops RAW.
       if (interim) return;
@@ -907,8 +914,8 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
             alt=""
             draggable={false}
             decoding="async"
-            onLoad={onPicture}
-            onError={onPicture}
+            onLoad={() => onPicture(true)}
+            onError={() => onPicture(false)}
           />
           {prevFullUrl && !fullReady && (
             <img className="tier full ready" src={prevFullUrl} alt="" draggable={false} decoding="async" />
@@ -937,8 +944,8 @@ export const Pane = forwardRef<PaneHandle, Props>(function Pane(props, ref) {
           alt=""
           draggable={false}
           style={turn ? { transform: `rotate(${turn * 90}deg)` } : undefined}
-          onLoad={onPicture}
-          onError={onPicture}
+          onLoad={() => onPicture(true)}
+          onError={() => onPicture(false)}
         />
       )}
       {dims && (

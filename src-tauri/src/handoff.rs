@@ -177,3 +177,30 @@ pub async fn copy_files(window: tauri::WebviewWindow, paths: Vec<String>) -> Res
     .await
     .map_err(|e| e.to_string())?
 }
+
+/// File clipboard for a completed export. A receipt is not a folder grant.
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn export_clipboard(window: tauri::WebviewWindow, receipt: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let files = crate::delivery::files(&window.state::<AppState>(), &receipt)?;
+        #[cfg(windows)]
+        return win_clipboard::files(window.hwnd().map_err(|e| e.to_string())?.0, &files);
+        #[cfg(not(windows))]
+        {
+            let mut clip = CLIPBOARD.lock().unwrap();
+            if clip.is_none() {
+                *clip = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+            }
+            clip.as_mut().unwrap().set().file_list(&files).map_err(|e| e.to_string())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn export_clipboard() -> Result<(), String> {
+    Err("exportClipboard".into())
+}

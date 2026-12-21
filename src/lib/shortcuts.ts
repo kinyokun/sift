@@ -40,6 +40,9 @@ export const ACTIONS = [
   "rotateLeft",
   "rotateRight",
   "editor",
+  "defer",
+  "copyEdits",
+  "pasteEdits",
   "compare",
   "panes",
   "side",
@@ -116,6 +119,9 @@ export const DEFAULT_KEYS: Record<Action, string> = {
   rotateLeft: "Alt+A",
   rotateRight: "Alt+D",
   editor: "Mod+E",
+  defer: "H",
+  copyEdits: "Mod+Shift+C",
+  pasteEdits: "Mod+Shift+V",
   compare: "C",
   panes: "Shift+C",
   side: "Shift+Tab",
@@ -249,4 +255,23 @@ export function keyCaps(binding: string): string[] {
 export function isTyping(e: KeyboardEvent): boolean {
   const el = e.target as HTMLElement | null;
   return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
+}
+
+/** Familiar bindings for the actions we share. Relocate conflicting Sift
+ * defaults so every existing action remains available for customization. */
+export const KEY_STYLES = {
+  sift: DEFAULT_KEYS,
+  lightroom: {
+    ...DEFAULT_KEYS, pick: "P", unflag: "U", info: "I", clipping: "J", slideshow: "Shift+P",
+    immersive: "F", prev: "ArrowLeft", next: "ArrowRight",
+  },
+  mechanic: {
+    ...DEFAULT_KEYS, pick: "T", tags: "Shift+T", unflag: "U",
+    prev: "ArrowLeft", next: "ArrowRight", info: "I",
+  },
+};
+export type KeyStyle = keyof typeof KEY_STYLES | "custom";
+export function keyStyleOf(keys: Record<Action, string>): KeyStyle {
+  return (Object.keys(KEY_STYLES) as (keyof typeof KEY_STYLES)[])
+    .find((style) => ACTIONS.every((a) => keys[a] === KEY_STYLES[style][a])) ?? "custom";
 }

@@ -62,10 +62,10 @@ const loaded = new Map<string, Promise<string | null>>();
 /** Object URLs of the watermark pictures `ids`, null for one that is not there. */
 export function usePictures(ids: string[]): Record<string, string | null> {
   const [urls, setUrls] = useState<Record<string, string | null>>({});
-  const key = [...new Set(ids)].sort().join();
+  const key = JSON.stringify([...new Set(ids)].sort());
   useEffect(() => {
     let stale = false;
-    for (const id of key ? key.split(",") : []) {
+    for (const id of JSON.parse(key) as string[]) {
       if (!loaded.has(id))
         loaded.set(
           id,
@@ -74,7 +74,11 @@ export function usePictures(ids: string[]): Record<string, string | null> {
             .then((png) => (png.byteLength ? URL.createObjectURL(new Blob([png], { type: "image/png" })) : null))
             .catch(() => null),
         );
-      void loaded.get(id)!.then((url) => !stale && setUrls((u) => (u[id] === url ? u : { ...u, [id]: url })));
+      void loaded.get(id)!.then((url) => {
+        // Missing pictures can be restored or selected again.
+        if (!url) loaded.delete(id);
+        if (!stale) setUrls((u) => (u[id] === url ? u : { ...u, [id]: url }));
+      });
     }
     return () => void (stale = true);
   }, [key]);

@@ -1,5 +1,6 @@
 pub mod briefs;
 pub mod commands;
+pub mod delivery;
 pub mod handoff;
 pub mod menu;
 pub mod opened;
@@ -147,6 +148,9 @@ pub fn run() {
             commands::develop_raw,
             commands::cancel_task,
             commands::export_files,
+            delivery::export_preflight,
+            delivery::open_export_folder,
+            handoff::export_clipboard,
             commands::export_names,
             commands::rename_photos,
             commands::undo_rename,

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Icon } from "./Icon";
+import { useT } from "../lib/i18n";
 
 /** What a control says on hover, in the app's own tooltip (`Tips`): its name and, as key caps, the
  * shortcuts that do the same (bindings such as `Shift+V`). */
@@ -478,6 +479,7 @@ export function ContextMenu(props: { x: number; y: number; items: MenuItem[]; on
 
 /** Without `onClose` the sheet stays until whatever it shows has finished. `tabs` stay put above what scrolls. */
 export function Sheet(props: { title: string; sectionTitle?: string; onClose?: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; tabs?: ReactNode; sidebar?: ReactNode; className?: string }) {
+  const t = useT();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // A field that puts back what was typed on Escape gets it first.
@@ -504,7 +506,7 @@ export function Sheet(props: { title: string; sectionTitle?: string; onClose?: (
               <div className="sheet-content-head">
                 <h3>{props.sectionTitle ?? ""}</h3>
                 {props.onClose && (
-                  <button className="sheet-close" aria-label="Close" onClick={props.onClose}>
+                  <button className="sheet-close" aria-label={t.close} onClick={props.onClose}>
                     <Icon name="x" size={14} />
                   </button>
                 )}
@@ -518,7 +520,7 @@ export function Sheet(props: { title: string; sectionTitle?: string; onClose?: (
             <header>
               <h2>{props.title}</h2>
               {props.onClose && (
-                <button className="sheet-close" aria-label="Close" onClick={props.onClose}>
+                <button className="sheet-close" aria-label={t.close} onClick={props.onClose}>
                   <Icon name="x" size={14} />
                 </button>
               )}

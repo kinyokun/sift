@@ -89,7 +89,7 @@ export function WindowTitlebar() {
         )}
       </div>
 
-      <div className="win-controls" role="group" aria-label="Window controls">
+      <div className="win-controls" role="group" aria-label={t.winControls}>
         <button
           type="button"
           className="win-ctl"
