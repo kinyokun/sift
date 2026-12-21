@@ -139,7 +139,8 @@ The [privacy notice](PRIVACY.en.md) describes storage, updates, maps and LAN sha
 **Organize a library**
 
 - On desktop, browse a folder tree by default. Choose Flat in the sort menu to see all subfolders together. Sort by filename, capture time, rating or file size, or drag photos into a custom order.
-- Pair a RAW and JPEG with the same name. Fold bursts and pixel-shift sequences into stacks, then expand them to select individual frames. The grid refreshes when files arrive or disappear.
+- Click the count at the bottom right of a burst thumbnail to see each frame and its rating. To show every burst frame by default, uncheck **Stack bursts** in **Sort**. In the 0.19.0 release, the option is called **Stack bursts and pixel-shift series** and also affects brackets and pixel-shift series.
+- Pair a RAW and JPEG with the same name. The grid refreshes when files arrive or disappear.
 - Search by filename and combine filters for flags, stars, tags, HDR, file type, camera, lens and focal length. Choose Unrated to find photos left to review, or select 4★ and 5★ to see just those ratings.
 - Click the circle on a thumbnail, drag a box, use `Shift` for a range or `⌘` / `Ctrl` to toggle individual photos. On phones, long-press to start selecting. Sift keeps the selection across filters by default. Batch actions on the selection skip hidden photos.
 

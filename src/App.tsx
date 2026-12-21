@@ -54,6 +54,7 @@ function Toast() {
     ratingsPublished: t.ratingsPublished,
     publishPartial: (([ok, failed]) => t.publishPartial(Number(ok), Number(failed)))((detail ?? "").split(",")),
     ratingBusy: t.ratingBusy,
+    stackSelection: t.stackSelection,
     ratingPartial: (([ok, failed]) => t.ratingPartial(Number(ok), Number(failed)))((detail ?? "").split(",")),
     cacheError: t.cacheError,
     undone: t.undone,

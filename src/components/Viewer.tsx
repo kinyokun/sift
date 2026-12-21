@@ -10,7 +10,7 @@ import { useT } from "../lib/i18n";
 import { tiltOf } from "../lib/level";
 import { APPLE, NO_KEYS, RATE_ACTIONS, actionFor, isTyping, keyCaps, keyOf, ratingOf, tagOf, type Action } from "../lib/shortcuts";
 import { CURVE_PRESETS, LINEAR, encodeCurve, isLinear, parseCurve, type Point } from "../lib/curve";
-import { cropOf, curveOf, exposureOf, flagOf, lookOf, turnOf, useStore, wheelModeOf } from "../lib/store";
+import { cropOf, curveOf, exposureOf, flagOf, lookOf, stackEnabled, turnOf, useStore, wheelModeOf } from "../lib/store";
 import { fitCrop, turnRect, turnedSize } from "../lib/turn";
 import { IconButton, Menu, NumberSlider, Stars, tipProps, type MenuItem } from "../ui/controls";
 import { Icon } from "../ui/Icon";
@@ -322,8 +322,12 @@ export function Viewer() {
 
   // The frames of the stack the photo on screen is in, as far as the viewer holds them.
   const inViewer = useMemo(() => new Set(viewer.ids), [viewer.ids]);
-  const stackAt = current && settings.stacks ? stackOf[current.id] : undefined;
-  const stack = stackAt ? stacks[stackAt[0]] : undefined;
+  const stackFor = (id: string) => {
+    const at = stackOf[id];
+    const group = at && stacks[at[0]];
+    return group && stackEnabled(group.kind, settings) ? group : undefined;
+  };
+  const stack = current && stackFor(current.id);
   const stackFrames = useMemo(() => {
     const frames = (stack?.ids ?? []).filter((id) => inViewer.has(id)).map((id) => byId.get(id)!).filter(Boolean);
     return frames.length > 1 ? frames : [];
@@ -457,7 +461,7 @@ export function Viewer() {
 
   /** Where a step leaves the stack at `from` for the one after or before it; a photo on its own is a stack of one. */
   const stackBeside = (ids: string[], from: number, delta: number) => {
-    const key = (i: number) => (settings.stacks ? stackOf[ids[i]]?.[0] : undefined) ?? `one:${i}`;
+    const key = (i: number) => stackFor(ids[i]) ?? ids[i];
     let i = from + delta;
     while (i >= 0 && i < ids.length && key(i) === key(from)) i += delta;
     // Going back lands on the first frame of the stack before.

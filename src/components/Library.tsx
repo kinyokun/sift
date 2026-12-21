@@ -364,6 +364,7 @@ export function Library() {
       stackOf: st.stackOf,
       expanded: st.expanded,
       stacking: st.settings.stacks,
+      stackSeries: st.settings.stackSeries,
       sidebar: st.settings.sidebar,
       sidebarWidth: st.settings.sidebarWidth,
       gridAspect: st.settings.gridAspect,
@@ -386,7 +387,7 @@ export function Library() {
   const act = useStore.getState();
   // The cells of the grid; a folded stack is one of them.
   const items: Entry[] = useMemo(
-    () => visibleEntries({ ...s, settings: { sortBy: s.sortBy, sortDesc: s.sortDesc, stacks: s.stacking } }),
+    () => visibleEntries({ ...s, settings: { sortBy: s.sortBy, sortDesc: s.sortDesc, stacks: s.stacking, stackSeries: s.stackSeries } }),
     // Capture times only matter when sorting by them, tags and EXIF maps when narrowing to them.
     [
       s.items,
@@ -414,6 +415,7 @@ export function Library() {
       s.stacks,
       s.expanded,
       s.stacking,
+      s.stackSeries,
       s.tagFilter,
       s.tagFilter.length ? s.tagged : null,
     ],
@@ -1208,7 +1210,8 @@ export function Library() {
         : []),
     "divider",
     ...(mobile ? [] : [{ label: t.folderTreeMenu, checked: s.folderView === "tree", onSelect: () => act.setFolderView(s.folderView === "tree" ? "flat" : "tree") } as MenuItem]),
-    ...(s.stacks.length ? [{ label: t.stackPhotos, checked: s.stacking, onSelect: () => act.setSettings({ stacks: !s.stacking }) } as MenuItem] : []),
+    { label: t.stackPhotos, checked: s.stacking, onSelect: () => act.setSettings({ stacks: !s.stacking }) },
+    { label: t.stackSeries, checked: s.stackSeries, onSelect: () => act.setSettings({ stackSeries: !s.stackSeries }) },
     { label: t.fileNames, checked: s.fileNames, onSelect: () => act.setSettings({ fileNames: !s.fileNames }) },
     { label: t.libraryTools.captions, icon: "camera", onSelect: () => setPanel("captions") },
   ];
@@ -2030,7 +2033,10 @@ export function Library() {
                   stackOpen={!!stack?.open}
                   stackIndex={stack?.index ?? 0}
                   stackTotal={stack?.total ?? 0}
-                  stackLabel={!stack ? "" : `${stack.kind === "pixelshift" ? t.pixelShift : stack.kind === "bracket" ? t.bracket : t.burst} · ${stack.open ? t.stackFold : t.stackOpen(stack.total)}`}
+                  stackLabel={!stack ? "" : [
+                    stack.kind === "pixelshift" ? t.pixelShift : stack.kind === "bracket" ? t.bracket : t.burst,
+                    stack.open ? t.stackFold : t.stackOpen(stack.total, stack.kind === "burst"),
+                  ].join(" · ")}
                   lockedLabel={item.locked ? t.lockedTip(s.info?.platform === "macos") : ""}
                   rating={s.ratings[item.id] || 0}
                   flag={flagOf(s.flags, item)}

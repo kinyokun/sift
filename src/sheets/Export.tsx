@@ -62,6 +62,7 @@ export function useScopes(viewed = false): { scopes: Record<Scope, Item[]>; init
     s.stacks,
     s.expanded,
     s.settings.stacks,
+    s.settings.stackSeries,
     s.settings.sortBy,
     s.settings.sortDesc,
     s.tagged,

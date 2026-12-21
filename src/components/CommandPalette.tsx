@@ -263,8 +263,17 @@ export function CommandPalette() {
             label: t.stackPhotos,
             icon: "stack",
             active: settings.stacks,
-            keywords: "stack burst bracket pixel shift 连拍 聚合",
+            keywords: "stack unstack fold collapse expand bursts 连拍 聚合 展开连拍 取消折叠 逐张显示",
             run: () => st.setSettings({ stacks: !settings.stacks }),
+          },
+          {
+            id: "toggle-series",
+            group: t.commandGroupView,
+            label: t.stackSeries,
+            icon: "shift",
+            active: settings.stackSeries,
+            keywords: "stack unstack fold collapse expand brackets pixel shift 包围曝光 像素偏移 聚合 展开",
+            run: () => st.setSettings({ stackSeries: !settings.stackSeries }),
           },
         );
       } else {
