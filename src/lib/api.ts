@@ -341,9 +341,9 @@ export type SessionChanges = {
   order?: string[];
 };
 
-const RAW_EXTENSIONS = ["cr3", "cr2", "nef", "nefx", "nrw", "arw", "sr2", "srf", "dng", "raf", "orf", "rw2", "rwl", "pef", "3fr", "iiq", "erf", "srw"];
+const RAW_EXTENSIONS = ["cr3", "cr2", "crm", "nef", "nefx", "nrw", "arw", "arq", "sr2", "srf", "dng", "raf", "orf", "rw2", "rwl", "pef", "3fr", "fff", "iiq", "erf", "srw", "x3f", "gpr"];
 /** Every kind of file a folder is listed with (`formats.rs`), for the file dialog. */
-export const PHOTO_EXTENSIONS = ["jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff", "heic", "heif", "hif", ...RAW_EXTENSIONS];
+export const PHOTO_EXTENSIONS = ["jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff", "heic", "heif", "hif", "avif", "jxl", ...RAW_EXTENSIONS];
 const RAW_EXT = new RegExp(`\\.(${RAW_EXTENSIONS.join("|")})$`, "i");
 export const isRawPath = (path: string) => RAW_EXT.test(path);
 /** Pictures the webview shows from the file as it is, transparency and animation included (`preview::full`). */

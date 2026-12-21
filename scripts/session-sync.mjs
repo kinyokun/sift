@@ -522,3 +522,49 @@ test("#32 re-enabling grouping leaves only partially selected groups open, even 
   await reopen();
   check([1, 1, 2, 1, 1, 2], selected);
 });
+
+test("editor extensions normalize pasted lists, distinguish file names from paths, and forget removed apps", async () => {
+  const { parseExtensions, normalizeEditors, editorForFile } = await import("../src/lib/editorRules.ts");
+  assert.deepEqual(parseExtensions(" .NEF, *.arw；dng、NEF  3FR "), ["nef", "arw", "dng", "3fr"]);
+  for (const bad of ["*.jpg, *", "photo.dng", "../IMG", ".", "C:\\folder"]) assert.equal(parseExtensions(bad), null);
+  const original = { editor: "A", editors: ["B"], editorByExtension: { ".NEF": "B", png: "Missing" } };
+  const saved = normalizeEditors(original);
+  assert.deepEqual(saved, { editor: "A", editors: ["A", "B"], editorByExtension: { nef: "B" } });
+  assert.equal(editorForFile("C:\\c.f\\IMG.v2.NeF", saved), "B");
+  for (const path of ["dir.nef/shot", "x.nef.jpg", "shot.", "a.constructor"]) assert.equal(editorForFile(path, saved), "A");
+  assert.deepEqual(normalizeEditors({ ...saved, editors: ["A"] }).editorByExtension, {});
+});
+
+test("external editing chooses the file of each pair before matching, with one batch per editor", async () => {
+  const { editorBatches, editorFile } = await import("../src/lib/editorRules.ts");
+  const items = [
+    { id: "a.ARQ", paths: ["a.ARQ", "a.heic", "a.JPEG"] },
+    { id: "b.jpg", paths: ["b.jpg", "b.fff"] },
+    { id: "c.dng", paths: ["c.dng"] },
+    { id: "d.png", paths: ["d.png"] },
+  ];
+  const s = { editor: "A", editors: ["A", "B", "C"], editorByExtension: { arq: "B", fff: "B", jpeg: "C", jpg: "C" } };
+  assert.deepEqual([...editorBatches(items, { ...s, editorRaw: true })], [["B", ["a.ARQ", "b.fff"]], ["A", ["c.dng", "d.png"]]]);
+  assert.deepEqual([...editorBatches(items, s)], [["C", ["a.JPEG", "b.jpg"]], ["A", ["c.dng", "d.png"]]]);
+  assert.deepEqual([...editorBatches(items, s, "B")], [["B", ["a.JPEG", "b.jpg", "c.dng", "d.png"]]]);
+  assert.equal(editorFile({ id: "c.x3f", paths: ["c.x3f", "c.jxl"] }, false), "c.jxl");
+  assert.equal(editorFile({ id: "a.nef", paths: ["a.nef", "a.dng"] }, false), "a.nef");
+});
+
+test("a failed editor does not cancel another app or send its files to a fallback", async (t) => {
+  const { editIn } = await import("../src/lib/editor.ts");
+  const previous = state();
+  t.after(() => useStore.setState(previous));
+  const calls = [], failures = [];
+  t.mock.method(api, "openWith", async (paths, program) => {
+    calls.push([program, paths]);
+    if (program === "Missing.app") throw Error("offline");
+  });
+  useStore.setState({ info: { mobile: false }, notify: (msg) => failures.push(msg), settings: {
+    ...previous.settings, lang: "en", editor: "Default.app", editors: ["Missing.app", "Default.app"], editorByExtension: { jpg: "Missing.app" },
+  } });
+  await editIn([photo(0), { id: "a.dng", paths: ["a.dng"] }]);
+  assert.deepEqual(calls, [["Missing.app", [photo(0).id]], ["Default.app", ["a.dng"]]]);
+  assert.equal(failures.length, 1);
+  assert.match(failures[0], /Missing/);
+});

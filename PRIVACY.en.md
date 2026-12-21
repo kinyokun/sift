@@ -2,7 +2,7 @@
 
 [中文](PRIVACY.md)
 
-Updated December 21, 2026. This notice covers Sift 0.19.1.
+Updated December 21, 2026. This notice covers Sift 0.19.2.
 
 ## Culling on your device
 
@@ -43,6 +43,8 @@ You can turn off “Update automatically” in Settings → About. Manual checks
 ## Other apps and services
 
 Clicking the map button in photo information opens an Apple Maps link containing the photo’s coordinates and filename. Project, download and licence links open the corresponding sites in your browser.
+
+Sift stores your default editor and file extension preferences on this device. When you use external editing, Sift passes each editor the paths of the files assigned to it.
 
 When you copy an image or exported files, drag files out or open a photo in an external editor, the system clipboard or receiving app gets the relevant content or paths. Exports may retain GPS and other metadata. Check the files and export options before sharing.
 

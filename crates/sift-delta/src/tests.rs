@@ -8,7 +8,7 @@ fn write(root: &Path, rel: &str, content: &[u8]) {
 }
 
 /// Bytes that compress poorly, so a patch has to find them in the base.
-fn noise(len: usize, seed: u64) -> Vec<u8> {
+pub(super) fn noise(len: usize, seed: u64) -> Vec<u8> {
     let mut x = seed | 1;
     (0..len)
         .map(|_| {

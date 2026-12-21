@@ -27,6 +27,7 @@ import { encodeCurve, isLinear, parseCurve } from "./curve";
 import { changesFor, restoreEdit, withLocalRatings, type Edit, type EditMaps, type RatingEdit } from "./history";
 import { rememberSummary, retainSummaries } from "./recent";
 import { nearestFolder } from "./folders";
+import { normalizeEditors } from "./editorRules";
 import { DEFAULT_KEYS, OLD_DEFAULT_KEYS, resolveKeys, type Action } from "./shortcuts";
 import { quarter, turnRect } from "./turn";
 
@@ -257,6 +258,8 @@ export type Settings = {
   /** The program photos are edited in (an `.app` or `.exe`); unset, it is asked for the first time. */
   editor: string | null;
   editors: string[];
+  /** Lowercase extension without the dot → previously selected application path. */
+  editorByExtension: Record<string, string>;
   customKeys?: Record<Action, string>;
   /** Hand the editor the RAW of a pair rather than its JPEG. */
   editorRaw: boolean;
@@ -342,6 +345,7 @@ const defaults: Settings = {
   tagNames: [],
   editor: null,
   editors: [],
+  editorByExtension: {},
   editorRaw: true,
   inspector: DEFAULT_INSPECTOR_LAYOUT,
 };
@@ -368,6 +372,7 @@ function loadSettings(): Settings {
     const loaded: Settings = { ...defaults, wheel, ...rest, sidebarWidth, inspector, keys, keysVersion: KEYS_VERSION };
     // Through 0.19.0 the same preference controlled all three kinds of sequence.
     if (typeof saved.stackSeries !== "boolean") loaded.stackSeries = loaded.stacks;
+    Object.assign(loaded, normalizeEditors(loaded));
     applyTheme(loaded.theme);
     return loaded;
   } catch {
@@ -2124,6 +2129,9 @@ export const useStore = create<State>((set, get) => {
       }
       if ("localOnly" in patch || "xmpSync" in patch) syncGeneration++;
       const settings = { ...get().settings, ...patch };
+      if ("editor" in patch || "editors" in patch || "editorByExtension" in patch) {
+        Object.assign(settings, normalizeEditors(settings));
+      }
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
       if ("theme" in patch) applyTheme(settings.theme);
       if ("stacks" in patch || "stackSeries" in patch) {

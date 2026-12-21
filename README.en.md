@@ -15,18 +15,18 @@
 
 <img src="docs/readme/v019/grid-en.webp" alt="Sift 0.19.0 with two-pass culling, sync status, EXIF and tags" width="100%">
 
-**Sift 0.19.1** · See every burst frame and its rating. Search for settings with <kbd>⌘K</kbd> or <kbd>Ctrl+K</kbd>.
+**Sift 0.19.2** · Assign editors by file extension. Press <kbd>⌘E</kbd> or <kbd>Ctrl+E</kbd> to open a mixed selection in the right apps.
 
 </div>
 
 ## Download
 
-| Platform | [Sift 0.19.1](https://github.com/kinyokun/sift/releases/tag/v0.19.1) |
+| Platform | [Sift 0.19.2](https://github.com/kinyokun/sift/releases/tag/v0.19.2) |
 | --- | --- |
-| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/kinyokun/sift/releases/download/v0.19.1/Sift_0.19.1_universal.dmg) |
-| Windows 10 / 11 · x64 | [Windows installer](https://github.com/kinyokun/sift/releases/download/v0.19.1/Sift_0.19.1_x64-setup.exe) |
+| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/kinyokun/sift/releases/download/v0.19.2/Sift_0.19.2_universal.dmg) |
+| Windows 10 / 11 · x64 | [Windows installer](https://github.com/kinyokun/sift/releases/download/v0.19.2/Sift_0.19.2_x64-setup.exe) |
 
-The macOS app is signed and notarized. The Windows installer is unsigned. Check downloads against [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.19.1/SHA256SUMS.txt). For iOS and Android, [build from source](AGENTS.md).
+The macOS app is signed and notarized. The Windows installer is unsigned. Check downloads against [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.19.2/SHA256SUMS.txt). For iOS and Android, [build from source](AGENTS.md).
 
 <details>
 <summary>Homebrew, checksums and automatic updates</summary>
@@ -88,7 +88,9 @@ Open a folder and use the arrow keys to flip through photos. Press `F` to pick, 
 
 Keep selections across filters. Export selected only includes visible photos. Save filter combinations and search for either file of a pair with `⌘K`. After opening a result in another folder, return to the previous filters and scroll position.
 
-Use **More → Library view** to customize the toolbar, file names and thumbnail details. Under **Settings → Editors**, choose the default app for `⌘E`. **Settings → Shortcuts** offers Sift, Lightroom-style, Photo Mechanic-style and custom layouts.
+Use **More → Library view** to customize the toolbar, file names and thumbnail details. **Settings → Shortcuts** offers Sift, Lightroom-style, Photo Mechanic-style and custom layouts.
+
+Choose a default app in **Settings → Editors**. Enter extensions such as `.NEF, NRW` under an app and press Return. Press `⌘E` (`Ctrl+E` on Windows) to send a mixed selection to the assigned editors in batches. Other files open in the default app. For pairs, Sift chooses the RAW or JPEG before matching the extension. A manual choice in the context menu applies only once.
 
 <p align="center"><img src="docs/readme/v016/selection-en.webp" alt="A kingfisher, a fox and a squirrel stay selected after clearing the five-star filter" width="88%"></p>
 

@@ -3,7 +3,7 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { NO_LOOK, api, imageUrl, isNefPath, isRawPath, type Item, type StackKind } from "../lib/api";
 import { copyOriginals, copyPicture } from "../lib/clipboard";
 import { PassPanel, useSaveStatus } from "./PassPanel";
-import { editIn, editorChoices } from "../lib/editor";
+import { editIn, editorMenu } from "../lib/editor";
 import { importLooks, lookName, lookPicker, saveCameraLooks } from "../lib/looks";
 import { resolveLang, useT } from "../lib/i18n";
 import { configure, libraryFilters, presetFilters, useLibraryTools, type Tool } from "../lib/libraryTools";
@@ -352,6 +352,10 @@ export function Library() {
       lookGroups: st.settings.lookGroups,
       lookSort: st.settings.lookSort,
       keys: st.settings.keys,
+      editor: st.settings.editor,
+      editors: st.settings.editors,
+      editorByExtension: st.settings.editorByExtension,
+      editorRaw: st.settings.editorRaw,
       tags: st.tags,
       tagged: st.tagged,
       tagFilter: st.tagFilter,
@@ -1279,6 +1283,7 @@ export function Library() {
   const flagAll = (value: number) => chosen.length && act.flag(chosen, value);
   // Like a look from the toolbar, a tag goes on what is selected, or on the photo the keys act on.
   const targets = useMemo(() => frames(s.selection.length ? s.selection : s.cursor ? [s.cursor] : []), [frames, s.selection, s.cursor]);
+  const editors = useMemo(() => editorMenu(targets, s, t), [targets, s.editor, s.editors, s.editorByExtension, s.editorRaw, t]);
   const anyFilter =
     s.filter !== "all" ||
     s.starFilter.length > 0 ||
@@ -1348,7 +1353,7 @@ export function Library() {
         { label: t.actions.rotateLeft, hint: hint(s.keys.rotateLeft), onSelect: () => act.turn(ids, -1) },
         { label: t.actions.rotateRight, hint: hint(s.keys.rotateRight), onSelect: () => act.turn(ids, 1) },
       ] },
-      { label: t.menuGroups.editors, icon: "openIn", items: editorChoices(members) },
+      { label: t.menuGroups.editors, icon: "openIn", items: editorMenu(members, s, t).choices },
       { label: t.menuGroups.files, icon: "folder", items: [
         { label: t.copyImage, icon: "copy", hint: hint(s.keys.copy), onSelect: () => void copyPicture(first) },
         ...(s.info?.platform === "windows" ? [{ label: t.copyFiles(ids.length), icon: "folder", onSelect: () => void copyOriginals(ids) } as MenuItem] : []),
@@ -1359,7 +1364,7 @@ export function Library() {
       "divider",
       { label: t.delete, icon: "trash", danger: true, hint: hint(s.keys.delete), onSelect: () => act.deletePhotos(ids) },
     ];
-  }, [ctxMenu, s.selection, s.flags, s.ratings, s.tags, s.tagged, s.keys, s.info?.platform, frames, t]);
+  }, [ctxMenu, s.selection, s.flags, s.ratings, s.tags, s.tagged, s.keys, s.info?.platform, frames, s.editor, s.editors, s.editorByExtension, s.editorRaw, t]);
 
   const pickedPct = counts.total ? (counts.picked / counts.total) * 100 : 0;
   const rejectedPct = counts.total ? (counts.rejected / counts.total) * 100 : 0;
@@ -1479,7 +1484,7 @@ export function Library() {
   ];
   if (hidden("looks")) editItems.push({ label: t.lookApply, icon: "look", ...lookMenu });
   if (hidden("tags")) editItems.push({ label: t.tags, icon: "tag", onSelect: () => tagMenu.current?.open() });
-  if (!mobile) editItems.push({ label: t.menuGroups.editors, icon: "openIn", items: editorChoices(targets), disabled: !targets.length });
+  if (!mobile) editItems.push({ label: t.menuGroups.editors, icon: "openIn", items: editors.choices, disabled: !targets.length });
 
   const displayItems: MenuItem[] = [];
   if (hidden("size")) displayItems.push({ section: t.size }, { custom: slider }, "divider");
@@ -2166,7 +2171,7 @@ export function Library() {
             {chosen.length > 1 && (
               <IconButton icon="compare" label={chosen.length > MAX_PANES ? t.compareReview(chosen.length) : t.compareSelected} onClick={() => act.openViewer(chosen[0], chosen)} />
             )}
-            {!mobile && <IconButton icon="openIn" label={t.actions.editor} onClick={() => void editIn(frames(s.selection))} />}
+            {!mobile && <IconButton icon="openIn" label={editors.label} keys={[s.keys.editor]} onClick={() => void editIn(targets)} />}
             {s.info?.save_to_photos && <IconButton icon="save" label={t.saveToPhotos} onClick={() => act.saveToPhotos(frames(s.selection))} />}
             <IconButton icon="export" label={t.exportSelected} disabled={!chosen.length} onClick={() => act.setSheet("exportSelection")} />
             <IconButton icon="trash" label={t.delete} className="danger" onClick={() => act.deletePhotos(chosen)} />

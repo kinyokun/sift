@@ -15,18 +15,18 @@
 
 <img src="docs/readme/v019/grid-zh.webp" alt="Sift 0.19.0 图库，含两轮选片、同步状态、拍摄参数和自定义标签" width="100%">
 
-**Sift 0.19.1** · 连拍可逐张看星级，菜单按用途分组。按 <kbd>⌘K</kbd> 或 <kbd>Ctrl+K</kbd> 搜索设置。
+**Sift 0.19.2** · 按文件后缀指定编辑软件。混选照片后按 <kbd>⌘E</kbd> 或 <kbd>Ctrl+E</kbd>，一次交给对应的软件。
 
 </div>
 
 ## 下载
 
-| 平台 | [v0.19.1 正式版](https://github.com/kinyokun/sift/releases/tag/v0.19.1) |
+| 平台 | [v0.19.2 正式版](https://github.com/kinyokun/sift/releases/tag/v0.19.2) |
 | --- | --- |
-| macOS · Apple 芯片和 Intel 通用 | [下载 DMG](https://github.com/kinyokun/sift/releases/download/v0.19.1/Sift_0.19.1_universal.dmg) |
-| Windows 10 / 11 · x64 | [下载安装程序](https://github.com/kinyokun/sift/releases/download/v0.19.1/Sift_0.19.1_x64-setup.exe) |
+| macOS · Apple 芯片和 Intel 通用 | [下载 DMG](https://github.com/kinyokun/sift/releases/download/v0.19.2/Sift_0.19.2_universal.dmg) |
+| Windows 10 / 11 · x64 | [下载安装程序](https://github.com/kinyokun/sift/releases/download/v0.19.2/Sift_0.19.2_x64-setup.exe) |
 
-macOS 安装包已签名并通过 Apple 公证。Windows 安装程序没有代码签名。可对照 [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.19.1/SHA256SUMS.txt) 校验下载的文件。iOS 和 Android 目前需要[从源码构建](AGENTS.md)。
+macOS 安装包已签名并通过 Apple 公证。Windows 安装程序没有代码签名。可对照 [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.19.2/SHA256SUMS.txt) 校验下载的文件。iOS 和 Android 目前需要[从源码构建](AGENTS.md)。
 
 <details>
 <summary>Homebrew 安装、文件校验与自动更新</summary>
@@ -88,7 +88,9 @@ brew install --cask kinyokun/tap/sift-cn
 
 筛选时保留勾选，导出所选只处理可见照片。常用组合可保存复用。用 `⌘K` 按配对照片任一文件名搜索，打开其他子目录里的照片后，返回可恢复原筛选和滚动位置。
 
-在「更多 → 图库显示」自定义工具栏、文件名和缩略图拍摄参数。「设置 → 编辑软件」可添加多个外部编辑器，指定 `⌘E` 打开的默认程序。快捷键有 Sift、Lightroom 风格及 Photo Mechanic 风格三套方案，也可以自定义。
+在「更多 → 图库显示」自定义工具栏、文件名和缩略图拍摄参数。「设置 → 快捷键」提供 Sift、Lightroom 风格及 Photo Mechanic 风格三套方案，也可以自定义。
+
+在「设置 → 编辑软件」选择默认程序。要单独指定某类文件的编辑器，在软件名下输入 `.NEF, NRW` 等后缀并按回车。混选后按 `⌘E`（Windows 用 `Ctrl+E`），Sift 会按软件分批打开，未匹配的文件交给默认程序。配对照片先按「有 RAW 时打开 RAW」选取文件，再匹配后缀。右键手动指定软件只对本次生效。
 
 <p align="center"><img src="docs/readme/v016/selection-zh.webp" alt="清除五星筛选后，图库仍选中了翠鸟、狐狸和松鼠三张照片" width="88%"></p>
 
