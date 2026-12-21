@@ -1,0 +1,98 @@
+[
+  {
+    "name": "kingfisher-on-a-rock.jpg",
+    "nbytes": 7072496,
+    "sha256": "106191f59ca981618261a11e0ef1ba2b771feb3402b95fa59f35ccf0e0dc2cf0",
+    "copies": 63
+  },
+  {
+    "name": "cat-portrait.jpg",
+    "nbytes": 575218,
+    "sha256": "53db51f2d1c7ba0ac389e31e31d82a76d165b8b6994cf89cd2b65a33eaf9e8e7",
+    "copies": 63
+  },
+  {
+    "name": "cross-fox.jpg",
+    "nbytes": 8263155,
+    "sha256": "64ec224e9ca3535990459d0fc0e947e9b0f49f5370a3e3f13421d0f087fe43c4",
+    "copies": 63
+  },
+  {
+    "name": "DSC02429.jpg",
+    "nbytes": 6730200,
+    "sha256": "6bc3c13c9183f6ad2ed5761525abf65ec838cd2f49ad7bf85c81883f168a7fc6",
+    "copies": 63
+  },
+  {
+    "name": "squirrel.jpg",
+    "nbytes": 13704516,
+    "sha256": "26e9eb208ac124541eefb3e6a4b77a46e96dda9b7e5cf9e68c195267258748af",
+    "copies": 63
+  },
+  {
+    "name": "kingfisher-on-a-branch.jpg",
+    "nbytes": 3774019,
+    "sha256": "85468a37d5d5f5631f8a9eda8ea62dab2a1628e6fd9fa63908ea4122730f8b6a",
+    "copies": 63
+  },
+  {
+    "name": "tabby-on-the-porch.jpg",
+    "nbytes": 6706291,
+    "sha256": "39512ca0b6dc81ed04a7900f8ea1bf3ce40004f276b75df301fb89ea60b240c6",
+    "copies": 63
+  },
+  {
+    "name": "white-throated-kingfisher.jpg",
+    "nbytes": 6095519,
+    "sha256": "f9c81864e6897d831eba3e88e24215d392ebdbf46539eb45e4cd563642c7ad5d",
+    "copies": 63
+  },
+  {
+    "name": "DSC_0040.jpg",
+    "nbytes": 2744992,
+    "sha256": "3e036ec4ecd8ae2aea6ecaf8617f139853324968d8a060fc39c06ab4f981f84a",
+    "copies": 62
+  },
+  {
+    "name": "DSC0070.jpg",
+    "nbytes": 1601177,
+    "sha256": "4a3a0d4e8854ba93d7cc3b699a4e626223b1ffb277d5ab957773c8a93655b74a",
+    "copies": 62
+  },
+  {
+    "name": "pony.jpg",
+    "nbytes": 8842274,
+    "sha256": "057f3e4c8806d300f42f7eb8252749cc02ac6c471e7e6053482e42686b557b81",
+    "copies": 62
+  },
+  {
+    "name": "cat-in-the-sun.jpg",
+    "nbytes": 961280,
+    "sha256": "7793263018feaee99151853faa3067195f8f4ea1594e1ffad4fbe5fab6806310",
+    "copies": 62
+  },
+  {
+    "name": "pied-kingfisher-00P3.jpg",
+    "nbytes": 8113400,
+    "sha256": "51552c96b413011605c486fc7d7765459514c4a8fd1a26418db8c1cfa224b526",
+    "copies": 62
+  },
+  {
+    "name": "boxer.jpg",
+    "nbytes": 5064166,
+    "sha256": "0b8c9a7bef29d4ec0cac71e6f93a1560ca41b65720ef23b3e6b4a6c24445da65",
+    "copies": 62
+  },
+  {
+    "name": "pied-kingfisher-catch.jpg",
+    "nbytes": 945164,
+    "sha256": "b6a6b382564869d8b357b1c7e13cd58050370b64773daabec2be1100bc90afba",
+    "copies": 62
+  },
+  {
+    "name": "IMG_1361.jpg",
+    "nbytes": 5362887,
+    "sha256": "3788dcd4f0d9979a67f6f57812ab1951e67896b1a84f4f85c8f0a8ef6a4f5dfd",
+    "copies": 62
+  }
+]

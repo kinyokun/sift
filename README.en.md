@@ -13,30 +13,28 @@
 
 [**Download for macOS / Windows**](https://github.com/kinyokun/sift/releases/latest) · [Performance](#performance) · [All features](#all-features) · [Privacy](PRIVACY.en.md) · [简体中文](README.md)
 
-<img src="docs/readme/culling/review-en.webp" alt="Two kingfishers in a head-to-head comparison in the Sift development build" width="100%">
+<img src="docs/readme/culling/review-en.webp" alt="Two kingfishers in a head-to-head comparison in Sift 0.18.0" width="100%">
 
-**Preview from main** · Select five or more photos and press <kbd>C</kbd>. Keep one photo each round, then press <kbd>Enter</kbd> to flag your pick.
+**Sift 0.18.0** · Select five or more photos and press <kbd>C</kbd>. Keep one photo each round, then press <kbd>Enter</kbd> to flag your pick.
 
 </div>
 
 ## Download
 
-> **Release and development builds**　The 0.16.2 installers below predate the features marked as previews. In 0.16.2, export edited images to a new folder to prevent overwrites. Back up shared `.sift.json` files before moving between computers.
-
-| Platform | [Sift 0.16.2](https://github.com/kinyokun/sift/releases/tag/v0.16.2) |
+| Platform | [Sift 0.18.0](https://github.com/kinyokun/sift/releases/tag/v0.18.0) |
 | --- | --- |
-| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/kinyokun/sift/releases/download/v0.16.2/Sift_0.16.2_universal.dmg) |
-| Windows 10 / 11 · x64 | [Windows installer](https://github.com/kinyokun/sift/releases/download/v0.16.2/Sift_0.16.2_x64-setup.exe) |
+| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/kinyokun/sift/releases/download/v0.18.0/Sift_0.18.0_universal.dmg) |
+| Windows 10 / 11 · x64 | [Windows installer](https://github.com/kinyokun/sift/releases/download/v0.18.0/Sift_0.18.0_x64-setup.exe) |
 
-The macOS app is signed and notarized. The Windows installer is unsigned. Check downloads against [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.16.2/SHA256SUMS.txt). For iOS and Android, [build from source](AGENTS.md).
+The macOS app is signed and notarized. The Windows installer is unsigned. Check downloads against [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.18.0/SHA256SUMS.txt). For iOS and Android, [build from source](AGENTS.md).
 
 <details>
 <summary>Homebrew, checksums and automatic updates</summary>
 
 ```bash
-# Install one of these casks on macOS
+# Recommended on macOS, direct from GitHub
 brew install --cask kinyokun/tap/sift
-# Alternative download mirror for mainland China
+# Optional third-party mirror. Use the command above if the mirror is unavailable.
 brew install --cask kinyokun/tap/sift-cn
 ```
 
@@ -48,7 +46,7 @@ Official desktop builds check for updates after launch and every six hours. They
 
 ## Pick one from a sequence
 
-**Preview from main** · [Changes in development](CHANGELOG.md#unreleased) · [Screenshot credits](docs/readme/culling/README.md)
+**New in 0.18.0** · [Release notes](CHANGELOG.md) · [Screenshot credits](docs/readme/culling/README.md)
 
 | Task | How it works |
 | --- | --- |
@@ -90,19 +88,21 @@ The filter, focus and editing examples were captured in **Sift 0.16.0 for macOS*
 
 ## Performance
 
-**With 1,000 JPEG files in a folder, the first 20 visible thumbnails settled in a median of 1.16 seconds from launch.** Other images can continue loading after the first screen appears.
+<img src="docs/readme/bench-018/startup/library.webp" width="100%" alt="Sift 0.18.0 for macOS showing the folder of 1,000 JPEG files used in the benchmark">
 
-We used a 16 GB Apple M4 Mac running macOS 27.2.1 and a local APFS volume. We repeated 16 public samples to make 1,000 files, leaving default burst grouping on. After one warm-up, the three runs took 1.183, 1.137 and 1.162 seconds. Each used a fresh Sift cache. We left the OS file cache intact. [Frame log and procedure](docs/readme/bench-016/startup/README.md)
+**In Sift 0.18.0, with 1,000 JPEG files in a folder, the first 20 visible thumbnails settled in a median of 1.75 seconds from launch.** Other images can continue loading after the first screen appears.
+
+We used a 16 GB Apple M4 Mac running macOS 27.2.1 and an external USB SSD (APFS). We repeated 16 public samples to make 1,000 files, leaving default burst grouping on. After one warm-up, the three runs took 1.387, 1.877 and 1.752 seconds. Each used a fresh Sift cache. We left the OS file cache intact. [Frame log and procedure](docs/readme/bench-018/startup/README.md)
 
 When browsing RAW files, Sift prefers the camera’s embedded preview. These per-file timings cover **78 RAW samples in nine formats** on the same Mac, with a warm OS file cache. We ran each operation five times per file and calculated the group statistics from the per-file medians.
 
-| Sift 0.16.0 core operation | Median | P95 |
+| Sift 0.18.0 core operation | Median | P95 |
 | --- | ---: | ---: |
-| Read metadata | 0.049 ms | 0.192 ms |
-| Retrieve the largest preview | 0.30 ms | 30.99 ms |
-| Make a thumbnail with a 512 px long edge | 13.97 ms | 55.81 ms |
+| Read metadata | 0.044 ms | 0.181 ms |
+| Retrieve the largest preview | 0.28 ms | 30.26 ms |
+| Make a thumbnail with a 512 px long edge | 13.52 ms | 55.94 ms |
 
-Of those files, 71 allowed direct JPEG extraction, six required cropping and re-encoding and one required HEVC decoding. These timings end when the core returns data, before the interface displays it. Results vary with camera, storage and cache state. [Scripts and raw measurements](docs/readme/bench-016/README.md)
+Of those files, 71 allowed direct JPEG extraction, six required cropping and re-encoding and one required HEVC decoding. These timings end when the core returns data, before the interface displays it. Results vary with camera, storage and cache state. [Scripts and raw measurements](docs/readme/bench-018/README.md)
 
 ## Photos and privacy
 
@@ -131,7 +131,7 @@ The [privacy notice](PRIVACY.en.md) describes storage, updates, maps and LAN sha
 
 - Sift remembers progress locally for each folder. By default the desktop app also saves flags, tags, looks, crops, rotations, exposure, curves and custom order in a `.sift.json` file beside the photos. Open the same shared folder on a second computer to continue.
 - Star ratings are stored separately. Sift can update a rating field in the photo itself, including some unlocked RAW files. If the rating cannot be stored there, or the photo is locked, Sift uses a matching `.xmp` sidecar. Ratings may also sync to existing Nikon, Capture One and DxO sidecars.
-- In Settings → General, you can turn off folder results and XMP flag and tag sync independently. Neither setting controls rating writes. In the development build, use “Cull on this device only” to keep originals unchanged when rating. After resuming sync, writing local ratings requires separate confirmation. See the [privacy notice](PRIVACY.en.md).
+- In Settings → General, you can turn off folder results and XMP flag and tag sync independently. Neither setting controls rating writes. Use “Cull on this device only” to keep originals unchanged when rating. After resuming sync, writing local ratings requires separate confirmation. See the [privacy notice](PRIVACY.en.md).
 
 **Edit and deliver**
 

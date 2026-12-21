@@ -4,7 +4,7 @@
 
 # Sift
 
-**在本机挑照片。翻看 RAW 和 JPEG，放大检查焦点，把好片留在一起。**
+**快速翻看 RAW 和 JPEG，按键打星、逐轮对比，选好就能调色出图。**
 
 [![最新版](https://img.shields.io/github/v/release/kinyokun/sift?label=Sift&color=248044)](https://github.com/kinyokun/sift/releases/latest)
 [![构建与测试](https://github.com/kinyokun/sift/actions/workflows/ci.yml/badge.svg)](https://github.com/kinyokun/sift/actions/workflows/ci.yml)
@@ -13,30 +13,28 @@
 
 [**下载 macOS / Windows 版**](https://github.com/kinyokun/sift/releases/latest)　·　[性能实测](#性能)　·　[全部功能](#全部功能)　·　[隐私声明](PRIVACY.md)　·　[English](README.en.md)
 
-<img src="docs/readme/culling/review-zh.webp" alt="Sift 开发版逐轮对比两张翠鸟照片，底部可以保留左图或右图" width="100%">
+<img src="docs/readme/culling/review-zh.webp" alt="Sift 0.18.0 逐轮对比两张翠鸟照片，底部可以保留左图或右图" width="100%">
 
-**主分支预览** · 选 5 张以上按 <kbd>C</kbd>，每轮留下更喜欢的一张。按 <kbd>Enter</kbd> 确认后才标记入选。
+**Sift 0.18.0** · 勾选至少 5 张，按 <kbd>C</kbd>，每轮留下更喜欢的一张。按 <kbd>Enter</kbd> 确认后才标记入选。
 
 </div>
 
 ## 下载
 
-> **正式版与开发版**　下方 0.16.2 安装包尚未包含本页标注的主分支新功能。使用该版时，请把调整后的照片导出到新文件夹，避免同名覆盖。共享选片前建议备份文件夹里的 `.sift.json`。
-
-| 平台 | [v0.16.2 正式版](https://github.com/kinyokun/sift/releases/tag/v0.16.2) |
+| 平台 | [v0.18.0 正式版](https://github.com/kinyokun/sift/releases/tag/v0.18.0) |
 | --- | --- |
-| macOS · Apple 芯片和 Intel 通用 | [下载 DMG](https://github.com/kinyokun/sift/releases/download/v0.16.2/Sift_0.16.2_universal.dmg) |
-| Windows 10 / 11 · x64 | [下载安装程序](https://github.com/kinyokun/sift/releases/download/v0.16.2/Sift_0.16.2_x64-setup.exe) |
+| macOS · Apple 芯片和 Intel 通用 | [下载 DMG](https://github.com/kinyokun/sift/releases/download/v0.18.0/Sift_0.18.0_universal.dmg) |
+| Windows 10 / 11 · x64 | [下载安装程序](https://github.com/kinyokun/sift/releases/download/v0.18.0/Sift_0.18.0_x64-setup.exe) |
 
-macOS 安装包已签名并通过 Apple 公证。Windows 安装程序没有代码签名。可对照 [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.16.2/SHA256SUMS.txt) 校验下载的文件。iOS 和 Android 目前需要[从源码构建](AGENTS.md)。
+macOS 安装包已签名并通过 Apple 公证。Windows 安装程序没有代码签名。可对照 [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.18.0/SHA256SUMS.txt) 校验下载的文件。iOS 和 Android 目前需要[从源码构建](AGENTS.md)。
 
 <details>
 <summary>Homebrew 安装、文件校验与自动更新</summary>
 
 ```bash
-# macOS，任选一种安装
+# macOS，优先使用 GitHub 直链
 brew install --cask kinyokun/tap/sift
-# 使用下载镜像
+# 或使用第三方镜像。连接失败时请改用上面的直链
 brew install --cask kinyokun/tap/sift-cn
 ```
 
@@ -48,7 +46,7 @@ brew install --cask kinyokun/tap/sift-cn
 
 ## 从一组照片里挑出一张
 
-**主分支新功能** · [开发版改动](CHANGELOG.md#unreleased) · [截图与样片](docs/readme/culling/README.md)
+**0.18.0 新功能** · [更新记录](CHANGELOG.md) · [截图与样片](docs/readme/culling/README.md)
 
 | 你想做什么 | 操作 |
 | --- | --- |
@@ -90,19 +88,21 @@ brew install --cask kinyokun/tap/sift-cn
 
 ## 性能
 
-**打开一个有 1,000 个 JPEG 文件的目录，从启动 Sift 到首屏 20 格缩略图稳定显示，中位数为 1.16 秒。** 这是首屏时间，其他照片仍可在后台加载。
+<img src="docs/readme/bench-018/startup/library.webp" width="100%" alt="Sift 0.18.0 正式版在 macOS 上打开含 1,000 个 JPEG 文件的实测目录">
 
-测试使用 Apple M4、16 GB 内存、macOS 27.2.1 和本地 APFS 卷。16 张公开样片循环复制为 1,000 个文件，保留默认连拍分组。预热后用全新应用缓存测三轮，未清空系统文件缓存。三轮分别为 1.183、1.137 和 1.162 秒。[逐帧记录与复测方法](docs/readme/bench-016/startup/README.md)
+**用 Sift 0.18.0 打开含 1,000 张 JPEG 的目录，从启动到首屏 20 格缩略图稳定显示，中位耗时为 1.75 秒。** 这是首屏时间，其他照片仍可在后台加载。
 
-Sift 浏览 RAW 时优先使用相机写入的预览。下面是 0.16.0 核心在同一台电脑上处理 **78 份 RAW、9 种文件格式** 的单张耗时。每张测 5 次，先取每张的中位数，再统计整组。系统文件缓存已预热。
+测试使用 Apple M4、16 GB 内存、macOS 27.2.1 和 USB 外接 SSD（APFS）。16 张公开样片循环复制为 1,000 个文件，保留默认连拍分组。预热后用全新应用缓存测三轮，未清空系统文件缓存。三轮分别为 1.387、1.877 和 1.752 秒。[逐帧记录与复测方法](docs/readme/bench-018/startup/README.md)
+
+Sift 浏览 RAW 时优先使用相机写入的预览。下面是 0.18.0 核心在同一台电脑上处理 **78 份 RAW、9 种文件格式** 的单张耗时。每张测 5 次，先取每张的中位数，再统计整组。系统文件缓存已预热。
 
 | 核心操作 | 中位数 | P95 |
 | --- | ---: | ---: |
-| 读取拍摄信息 | 0.049 ms | 0.192 ms |
-| 取出最大预览 | 0.30 ms | 30.99 ms |
-| 生成长边 512 像素的缩略图 | 13.97 ms | 55.81 ms |
+| 读取拍摄信息 | 0.044 ms | 0.181 ms |
+| 取出最大预览 | 0.28 ms | 30.26 ms |
+| 生成长边 512 像素的缩略图 | 13.52 ms | 55.94 ms |
 
-71 张可以直接读取内嵌 JPEG，6 张需要按记录的裁切范围重新编码，1 张需要解码 HEVC。上表计时到核心返回数据为止，不含界面绘制。网络盘、不同相机及冷缓存下的速度会有差异。[脚本与原始数据](docs/readme/bench-016/README.md)
+71 张可以直接读取内嵌 JPEG，6 张需要按记录的裁切范围重新编码，1 张需要解码 HEVC。上表计时到核心返回数据为止，不含界面绘制。网络盘、不同相机及冷缓存下的速度会有差异。[脚本与原始数据](docs/readme/bench-018/README.md)
 
 ## 照片与隐私
 
@@ -131,7 +131,7 @@ Sift 浏览 RAW 时优先使用相机写入的预览。下面是 0.16.0 核心�
 
 - Sift 在本机按文件夹保存进度。桌面版还默认把旗标、标签、滤镜、裁剪、旋转、曝光、曲线和自定义顺序写入照片旁的 `.sift.json`。在另一台电脑上打开同一份共享文件夹，就能接着选。
 - 星级另存。打星时，Sift 可直接更新照片里的评分字段，包括部分未锁定的 RAW。无法写入或照片已锁定时，使用同名 `.xmp` 旁车文件。已有的尼康、Capture One 或 DxO 旁车也可能同步星级。
-- 「设置 → 通用」可分别关闭文件夹结果保存和 XMP 标记与标签同步。两者都不控制星级写入。主分支增加了「仅在本机选片」。恢复同步后，已有本机星级仍需单独确认写回。详见[隐私声明](PRIVACY.md)。
+- 「设置 → 通用」可分别关闭文件夹结果保存和 XMP 标记与标签同步。两者都不控制星级写入。开启「仅在本机选片」后，打星不会写入照片或旁车。恢复同步后，已有本机星级仍需单独确认写回。详见[隐私声明](PRIVACY.md)。
 
 **调整与交付**
 
