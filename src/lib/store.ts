@@ -2062,7 +2062,7 @@ export const useStore = create<State>((set, get) => {
     syncState: "saved",
     recipe: null,
     recipeTargets: [],
-    retrySession: saveNow,
+    retrySession: () => saveNow(),
     applyLibraryFilters: (patch) => { filterGrid(patch, true); save(); },
     resumeReview: (ids, index) => {
       const s = get();
