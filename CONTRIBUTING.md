@@ -5,7 +5,7 @@
 ## 开始之前
 
 - 较大的改动请先开 issue 说明想法，避免做了却合不进来
-- 架构、命令和容易踩的坑写在 [AGENTS.md](AGENTS.md)，动手前先读一遍，尤其是 “Rules that are easy to break” 一节
+- 架构、命令和容易踩的坑写在 [AGENTS.md](AGENTS.md)，动手前先读一遍，再读要改的目录里的那一份：[sift-core](crates/sift-core/AGENTS.md)、[src-tauri](src-tauri/AGENTS.md)、[src](src/AGENTS.md)
 - 问题反馈请附上相机型号、文件格式和系统版本；涉及某个文件解析错误时，能提供样张最好（注意照片里的 GPS 等隐私信息）
 
 ## 本地开发
@@ -23,15 +23,21 @@ pnpm tauri dev
 提交前请跑：
 
 ```bash
-cargo test -p sift-core
+cargo test --workspace
 ```
 
 ```bash
-cargo clippy --workspace
+cargo clippy --workspace --all-targets
 ```
 
 ```bash
-pnpm typecheck
+pnpm typecheck && pnpm test
+```
+
+改了界面再跑一遍界面检查。它自己启动所需的服务、生成测试照片，需要装有 Google Chrome：
+
+```bash
+pnpm check:ui
 ```
 
 样张测试需要先 `bash samples/fetch.sh`（约 2.3 GB，来自 raw.pixls.us）；没有样张时这些测试直接通过。
@@ -51,11 +57,14 @@ pnpm typecheck
 
 `.github/workflows/ci.yml` 在每次推送和 pull request 时运行：
 
-- Linux 上的核心测试与 clippy
-- 类型检查与前端构建
+- Linux 和 Windows 上的核心测试，Linux 上的 clippy
+- macOS 上的应用测试、clippy 和界面检查（`pnpm check:ui`）
+- 类型检查、会话测试与前端构建
 - Windows 安装包（快速配置：不开 LTO、16 个 codegen unit、构建在 Dev Drive 上），可在该次运行的 Artifacts 里下载
 
 macOS 构建只在手动触发时运行（Actions → ci → Run workflow，勾选 macOS）。
+
+测试都写在 `tests.yml` 里，发版时也会先跑一遍，不通过就不会创建 Release。第三方 action 固定到提交，由 Dependabot 更新。
 
 ## 发版
 

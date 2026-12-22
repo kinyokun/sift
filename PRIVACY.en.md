@@ -2,7 +2,7 @@
 
 [中文](PRIVACY.md)
 
-Updated December 21, 2026. This notice covers Sift 0.19.2.
+Updated December 22, 2026. This notice covers Sift 0.20.0.
 
 ## Culling on your device
 
@@ -12,7 +12,7 @@ When you open a folder, Sift scans it and its subfolders for photos and reads fi
 
 ## Where your edits go
 
-By default, the desktop app saves flags, tags, looks, crops, rotations, exposure, curves and custom order in a .sift.json file beside your photos. On a NAS, shared folder or synced drive, other people with access and sync services may also read these records. You can turn off “Keep results in the photo folder” in Settings → Storage & Sync.
+By default, the desktop app saves flags, tags, looks, crops, rotations, exposure, curves, custom order, and which photos you have viewed or set aside in a .sift.json file beside your photos. On a NAS, shared folder or synced drive, other people with access and sync services may also read these records. You can turn off “Keep results in the photo folder” in Settings → Storage & Sync.
 
 Setting a star rating can change the rating field inside a photo, including some unlocked RAW files. If Sift cannot store it there or the photo is locked, it uses a matching .xmp sidecar. Sift may also update ratings in existing Nikon .nksc, Capture One .cos and DxO .dop files.
 
@@ -20,7 +20,7 @@ Setting a star rating can change the rating field inside a photo, including some
 
 “Cull on this device only” in Settings → Storage & Sync keeps new marks, ratings and edits local and pauses folder and XMP sync. Operations already sent may still finish. Sift asks before resuming sync. Writing local ratings back takes a separate confirmation. Manual exports still create files in the destination.
 
-Sift stores viewing and second-pass status, combined filters, selections, review candidate paths and round progress on this device. They stay out of the shared .sift.json. Face positions and eye detection results may be cached locally. Sift matches nearby positions between photos without building an identity profile.
+Sift stores combined filters, selections, the time difference between two cameras, review candidate paths and round progress on this device. They stay out of the shared .sift.json. Face positions and eye detection results may be cached locally. Sift matches nearby positions between photos without building an identity profile.
 
 ## System photo libraries
 
