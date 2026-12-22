@@ -5,6 +5,7 @@
 //! are addressed by index into the shared list, never by path, and uploaded
 //! names are reduced to a bare file name inside the inbox folder.
 
+use crate::bundle::Bundle;
 use crate::state::{cache_file, cached};
 use axum::body::Body;
 use axum::extract::{Path as UrlPath, Query, Request, State};
@@ -188,7 +189,7 @@ async fn bundle(State(ctx): Ctx, headers: HeaderMap) -> Response {
     if !authed(&ctx, &headers) {
         return deny();
     }
-    zip_of(&ctx, ctx.files.clone(), Some(ctx.title.clone()), &ctx.title).await
+    zip_of(ctx.files.clone(), Some(ctx.title.clone()), &ctx.title).await
 }
 
 /// A Live Photo's still and movie together, as one ZIP named after it: a
@@ -200,37 +201,20 @@ async fn live_pair(State(ctx): Ctx, headers: HeaderMap, UrlPath(index): UrlPath<
     let Some(movie) = live_movies(&ctx.files).get(&index).map(|&m| ctx.files[m].clone()) else { return StatusCode::NOT_FOUND.into_response() };
     let still = ctx.files[index].clone();
     let name = still.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    zip_of(&ctx, vec![still, movie], None, &name).await
+    zip_of(vec![still, movie], None, &name).await
 }
 
 /// Streams `files` as `<name>.zip`, inside a folder of that name when given.
-async fn zip_of(ctx: &Shared, files: Vec<PathBuf>, folder: Option<String>, name: &str) -> Response {
-    let tmp = ctx.cache_dir.join(format!("transfer-{}.zip", rand::rng().random::<u64>()));
-    let out = tmp.clone();
-    let built = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        if let Some(dir) = out.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let mut zip = zip::ZipWriter::new(std::fs::File::create(&out)?);
-        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).large_file(true);
-        for f in &files {
-            let name = f.file_name().unwrap_or_default().to_string_lossy();
-            let entry = folder.as_ref().map_or_else(|| name.to_string(), |dir| format!("{dir}/{name}"));
-            zip.start_file(entry, options).map_err(std::io::Error::other)?;
-            std::io::copy(&mut std::fs::File::open(f)?, &mut zip)?;
-        }
-        zip.finish().map_err(std::io::Error::other)?;
-        Ok(())
-    })
-    .await;
-    if !matches!(built, Ok(Ok(()))) {
-        let _ = tokio::fs::remove_file(&tmp).await;
+async fn zip_of(files: Vec<PathBuf>, folder: Option<String>, name: &str) -> Response {
+    let Ok(Ok(bundle)) = tokio::task::spawn_blocking(move || Bundle::of(files, folder.as_deref())).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    }
-    let response = stream_file(&tmp, &format!("{name}.zip"), "application/zip").await;
-    // The open handle keeps the data readable; the name can go right away.
-    let _ = tokio::fs::remove_file(&tmp).await;
-    response
+    };
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(header::CONTENT_LENGTH, bundle.len())
+        .header(header::CONTENT_DISPOSITION, attachment(&format!("{name}.zip")))
+        .body(bundle.into_body())
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 /// Reduces a client-supplied name to a safe file name inside the inbox.
@@ -242,14 +226,66 @@ fn safe_name(raw: &str) -> Option<String> {
     ok.then_some(name)
 }
 
-fn free_path(dir: &Path, name: &str) -> PathBuf {
-    let candidate = dir.join(name);
-    if !candidate.exists() {
-        return candidate;
-    }
+/// Takes a free name for `name` in `dir`: an empty file is made there, so two
+/// devices sending photos named alike at once do not get the same one.
+fn claim(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     let p = Path::new(name);
     let (stem, ext) = (p.file_stem().unwrap_or_default().to_string_lossy(), p.extension().unwrap_or_default().to_string_lossy());
-    (2..).map(|n| dir.join(format!("{stem} {n}.{ext}"))).find(|c| !c.exists()).unwrap()
+    let mut path = dir.join(name);
+    for n in 2.. {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => path = dir.join(format!("{stem} {n}.{ext}")),
+            made => return made.map(|_| path),
+        }
+    }
+    unreachable!()
+}
+
+/// A file being received. Whatever ends the upload before it is complete,
+/// the device going out of reach included, takes the file away.
+struct Partial(PathBuf);
+
+impl Partial {
+    fn keep_as(self, dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+        let target = claim(dir, name)?;
+        std::fs::rename(&self.0, &target).inspect_err(|_| {
+            let _ = std::fs::remove_file(&target);
+        })?;
+        Ok(target)
+    }
+}
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+async fn receive(inbox: PathBuf, name: String, body: Body) -> std::io::Result<PathBuf> {
+    use futures_util::StreamExt;
+    tokio::fs::create_dir_all(&inbox).await?;
+    let path = inbox.join(format!(".{name}.{:016x}.part", rand::rng().random::<u64>()));
+    let mut file = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&path).await?;
+    let partial = Partial(path);
+    let mut stream = body.into_data_stream();
+    let mut written = 0u64;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(std::io::Error::other)?;
+        written += chunk.len() as u64;
+        if written > MAX_UPLOAD_BYTES {
+            return Err(std::io::Error::other("upload too large"));
+        }
+        file.write_all(&chunk).await?;
+    }
+    file.flush().await?;
+    let file = file.into_std().await;
+    tokio::task::spawn_blocking(move || {
+        sift_core::io::sync(&file)?;
+        drop(file);
+        partial.keep_as(&inbox, &name)
+    })
+    .await
+    .map_err(std::io::Error::other)?
 }
 
 async fn upload(State(ctx): Ctx, headers: HeaderMap, Query(q): Query<HashMap<String, String>>, request: Request) -> Response {
@@ -257,37 +293,12 @@ async fn upload(State(ctx): Ctx, headers: HeaderMap, Query(q): Query<HashMap<Str
         return deny();
     }
     let Some(name) = q.get("name").and_then(|n| safe_name(n)) else { return StatusCode::BAD_REQUEST.into_response() };
-    if tokio::fs::create_dir_all(&ctx.inbox).await.is_err() {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    }
-    let target = free_path(&ctx.inbox, &name);
-    let partial = target.with_extension("part");
-    let result: std::io::Result<()> = async {
-        use futures_util::StreamExt;
-        let mut file = tokio::fs::File::create(&partial).await?;
-        let mut stream = request.into_body().into_data_stream();
-        let mut written = 0u64;
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(std::io::Error::other)?;
-            written += chunk.len() as u64;
-            if written > MAX_UPLOAD_BYTES {
-                return Err(std::io::Error::other("upload too large"));
-            }
-            file.write_all(&chunk).await?;
-        }
-        file.sync_all().await?;
-        tokio::fs::rename(&partial, &target).await
-    }
-    .await;
-    match result {
-        Ok(()) => {
+    match receive(ctx.inbox.clone(), name, request.into_body()).await {
+        Ok(target) => {
             (ctx.on_received)(target.to_string_lossy().into_owned());
             StatusCode::OK.into_response()
         }
-        Err(_) => {
-            let _ = tokio::fs::remove_file(&partial).await;
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -336,9 +347,133 @@ pub async fn start(
 
 #[cfg(test)]
 mod tests {
-    use super::{live_movies, safe_name};
-    use std::collections::HashMap;
-    use std::path::PathBuf;
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::{Duration, Instant};
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sift-transfer-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The names in the inbox, sorted.
+    fn inbox(dir: &Path) -> Vec<String> {
+        let Ok(list) = std::fs::read_dir(dir.join(INBOX)) else { return Vec::new() };
+        let mut names: Vec<String> = list.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    async fn serve(dir: &Path, files: Vec<PathBuf>) -> (Handle, u16, String) {
+        let (handle, info) = start(dir.join("cache"), Box::new(|_| ()), dir.to_path_buf(), files).await.unwrap();
+        let port = info.url.rsplit(':').next().unwrap().parse().unwrap();
+        let cookie = tokio::task::spawn_blocking(move || {
+            let body = format!("pin={}", info.pin);
+            let answer = ask(port, &format!("POST /pin HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()), b"");
+            let answer = String::from_utf8_lossy(&answer).into_owned();
+            let line = answer.lines().find(|l| l.to_ascii_lowercase().starts_with("set-cookie:")).unwrap();
+            line.split_once(' ').unwrap().1.split(';').next().unwrap().to_string()
+        })
+        .await
+        .unwrap();
+        (handle, port, cookie)
+    }
+
+    fn ask(port: u16, head: &str, body: &[u8]) -> Vec<u8> {
+        let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket.write_all(head.as_bytes()).unwrap();
+        socket.write_all(body).unwrap();
+        let mut answer = Vec::new();
+        socket.read_to_end(&mut answer).unwrap();
+        answer
+    }
+
+    fn sending(name: &str, len: usize, cookie: &str) -> String {
+        format!("POST /up?name={name} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nCookie: {cookie}\r\nContent-Length: {len}\r\n\r\n")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn photos_named_alike_sent_at_once_are_all_kept() {
+        let dir = folder("alike");
+        let (handle, port, cookie) = serve(&dir, Vec::new()).await;
+        // The still and the movie of a Live Photo arrive together too.
+        let sent: Vec<(String, Vec<u8>)> = (0..12u8).map(|i| (if i % 2 == 0 { "IMG_1.HEIC" } else { "IMG_1.MOV" }.to_string(), vec![i; 300_000])).collect();
+        let tasks: Vec<_> = sent
+            .iter()
+            .cloned()
+            .map(|(name, data)| {
+                let cookie = cookie.clone();
+                tokio::task::spawn_blocking(move || ask(port, &sending(&name, data.len(), &cookie), &data))
+            })
+            .collect();
+        for task in tasks {
+            assert!(task.await.unwrap().starts_with(b"HTTP/1.1 200"));
+        }
+        let names = inbox(&dir);
+        assert_eq!(names.len(), 12, "{names:?}");
+        let mut firsts: Vec<u8> = names
+            .iter()
+            .map(|n| {
+                let data = std::fs::read(dir.join(INBOX).join(n)).unwrap();
+                assert!(data.len() == 300_000 && data.iter().all(|&b| b == data[0]), "{n}");
+                data[0]
+            })
+            .collect();
+        firsts.sort_unstable();
+        assert_eq!(firsts, (0..12).collect::<Vec<u8>>());
+        handle.stop();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_device_that_goes_away_leaves_nothing() {
+        let dir = folder("away");
+        let (handle, port, cookie) = serve(&dir, Vec::new()).await;
+        let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket.write_all(sending("a.jpg", 1_000_000, &cookie).as_bytes()).unwrap();
+        socket.write_all(&[7; 200_000]).unwrap();
+        let wait = |want: usize| {
+            let since = Instant::now();
+            while inbox(&dir).len() != want {
+                assert!(since.elapsed() < Duration::from_secs(10), "{:?}", inbox(&dir));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        tokio::task::block_in_place(|| wait(1));
+        assert!(inbox(&dir)[0].ends_with(".part"));
+        drop(socket);
+        tokio::task::block_in_place(|| wait(0));
+        handle.stop();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn everything_downloads_as_one_archive() {
+        let dir = folder("zip");
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        let files = vec![dir.join("1.jpg"), dir.join("b/1.jpg")];
+        std::fs::write(&files[0], b"one").unwrap();
+        std::fs::write(&files[1], b"two").unwrap();
+        let (handle, port, cookie) = serve(&dir, files).await;
+        let answer = tokio::task::spawn_blocking(move || ask(port, &format!("GET /zip HTTP/1.1\r\nHost: x\r\nConnection: close\r\nCookie: {cookie}\r\n\r\n"), b"")).await.unwrap();
+        let split = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&answer[..split]).to_ascii_lowercase();
+        let body = answer[split + 4..].to_vec();
+        assert!(head.contains(&format!("content-length: {}", body.len())), "{head}");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(body)).unwrap();
+        let title = dir.file_name().unwrap().to_string_lossy().into_owned();
+        for (name, data) in [("1.jpg", "one"), ("1 2.jpg", "two")] {
+            let mut text = String::new();
+            zip.by_name(&format!("{title}/{name}")).unwrap().read_to_string(&mut text).unwrap();
+            assert_eq!(text, data);
+        }
+        assert!(!dir.join("cache").exists());
+        handle.stop();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn upload_names_cannot_leave_the_inbox() {

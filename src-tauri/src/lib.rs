@@ -1,4 +1,5 @@
 pub mod briefs;
+mod bundle;
 pub mod commands;
 pub mod delivery;
 pub mod handoff;
@@ -6,7 +7,9 @@ pub mod menu;
 pub mod opened;
 pub mod photos;
 pub mod protocol;
+pub mod quit;
 pub mod results;
+pub mod sharpest;
 pub mod state;
 pub mod transfer;
 pub mod update;
@@ -96,6 +99,7 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 keep_keys_on_webview(&window);
             }
+            quit::attach(app.handle());
             #[cfg(desktop)]
             update::startup(app.handle());
             #[cfg(all(desktop, debug_assertions))]
@@ -137,14 +141,13 @@ pub fn run() {
             commands::group_shots,
             commands::live_photo_pace,
             commands::save_live_photo,
-            commands::set_rating,
-            commands::sync_xmp_flag,
-            commands::sync_xmp_tags,
-            commands::sync_xmp_exposure,
-            commands::sync_xmp_curve,
+            commands::set_ratings,
+            commands::sync_xmp,
             commands::delete_photos,
             commands::unlock_photos,
             commands::locate_eyes,
+            commands::compare_sharpness,
+            commands::cancel_sharpness,
             commands::develop_raw,
             commands::cancel_task,
             commands::export_files,
@@ -192,6 +195,7 @@ pub fn run() {
             transfer_start,
             transfer_stop,
             menu::set_menu_language,
+            quit::quit_progress,
             handoff::open_with,
             handoff::drag_out,
             handoff::copy_image,

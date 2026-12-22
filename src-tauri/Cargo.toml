@@ -24,12 +24,16 @@ serde_json = "1"
 tokio = { version = "1", features = ["sync", "net", "rt", "rt-multi-thread", "fs", "io-util", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
-zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+crc32fast = "1"
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 rand = "0.10"
 percent-encoding = "2"
 futures-util = { version = "0.3", default-features = false }
 image = { version = "0.25", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros"] }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "=2.14.1"

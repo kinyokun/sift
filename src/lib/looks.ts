@@ -144,7 +144,7 @@ export async function importLooks(): Promise<void> {
   } catch (e) {
     // Earlier files in a batch may already have replaced a look of the same name.
     await api.listLooks().then(st.setLibrary).catch(() => {});
-    st.notify(String(e));
+    st.notify(`error:${e}`);
   }
 }
 
@@ -157,7 +157,7 @@ export async function addPresets(keys: PresetKey[]): Promise<void> {
     st.setLibrary(next);
     st.notify(`presetsAdded:${next.filter((l) => !known.has(l.id)).length}`);
   } catch (e) {
-    st.notify(String(e));
+    st.notify(`error:${e}`);
   }
 }
 
@@ -168,7 +168,7 @@ export async function removeLooks(ids: string[]): Promise<void> {
     st.setLibrary(await api.removeLooks(ids));
     patchLooks(ids, () => NO_META);
   } catch (e) {
-    st.notify(String(e));
+    st.notify(`error:${e}`);
   }
 }
 
@@ -186,7 +186,7 @@ export async function saveCameraLooks(files: string[]): Promise<void> {
       failed ||= String(e);
     }
   }
-  if (!ids.size) return st.notify(files.length === 1 && failed ? failed : "noCameraLook");
+  if (!ids.size) return st.notify(files.length === 1 && failed ? `error:${failed}` : "noCameraLook");
   const library = await api.listLooks().catch(() => st.library);
   st.setLibrary(library);
   const added = [...ids].filter((id) => !known.has(id));

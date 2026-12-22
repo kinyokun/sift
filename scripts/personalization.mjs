@@ -55,12 +55,12 @@ try {
   await key("Escape");
   await key("t");
   assert.equal(await p.evaluate(()=>s().flags["a.jpg"]),undefined);
-  // The ordinary viewer intentionally still responds to repeated X events.
+  // A held key marks the one photo it was pressed on.
   await p.locator(".cell").first().dblclick();
   await p.locator(".tier.full.ready").first().waitFor();
   for(let i=0;i<4;i++){ await p.keyboard.down("x");await p.waitForTimeout(90); }
   await p.keyboard.up("x");
-  assert.equal(await p.evaluate(()=>Object.values(s().flags).filter(v=>v===-1).length),4);
+  assert.equal(await p.evaluate(()=>Object.values(s().flags).filter(v=>v===-1).length),1);
   await key("Escape");
   await p.evaluate(()=>s().flushEdits());
   assert.equal(await p.locator(".pass-status").textContent(),"Progress on this device");

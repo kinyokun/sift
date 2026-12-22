@@ -4,6 +4,7 @@ import {
   api,
   isRawPath,
   NO_LOOK,
+  keysOf,
   shotKey,
   type AppInfo,
   type CropBox,
@@ -22,10 +23,13 @@ import {
   type Tag,
   type UpdateOffer,
   type UpdateProgress,
+  type XmpEdit,
 } from "./api";
+import { isFailure } from "./errors";
 import { encodeCurve, isLinear, parseCurve } from "./curve";
 import { changesFor, restoreEdit, withLocalRatings, type Edit, type EditMaps, type RatingEdit } from "./history";
 import { rememberSummary, retainSummaries } from "./recent";
+import { between, clockText, shifted } from "./clocks";
 import { nearestFolder } from "./folders";
 import { normalizeEditors } from "./editorRules";
 import { DEFAULT_KEYS, OLD_DEFAULT_KEYS, resolveKeys, type Action } from "./shortcuts";
@@ -427,6 +431,8 @@ type State = {
   redoEdit: () => void;
   /** Capture time of each photo ("YYYY-MM-DD HH:MM:SS"), where the file records one. */
   dates: Record<string, string>;
+  /** Camera (as in `cameras`) -> seconds its clock was behind the others in this folder; for sorting only. */
+  clocks: Record<string, number>;
   /** The HDR photos, and what kind of HDR each is. */
   hdr: Record<string, Hdr>;
   /** Camera body name per photo id, for EXIF sidebar filtering (disambiguated by serial when multiple identical bodies exist). */
@@ -500,6 +506,8 @@ type State = {
   /** The locked photos the unlock sheet is asking about. */
   unlocking: { ids: string[]; busy?: boolean } | null;
   toast: Toast | null;
+  /** Something that did not work; it stays longer, and no other notice takes its place. */
+  alert: Toast | null;
   hud: HudEvent | null;
   paletteOpen: boolean;
   update: UpdateState;
@@ -544,6 +552,9 @@ type State = {
   moveCells: (cells: string[], to: number) => void;
   /** Forgets the order of their own the photos were given. */
   clearOrder: () => void;
+  /** Two photos of one moment, taken by two cameras: sorts the second camera's photos as if its clock agreed with the first's. */
+  alignClocks: (ids: string[]) => void;
+  clearClocks: () => void;
   /** Renames photos where they are, by id in the order they are numbered in; says whether it was done. */
   renamePhotos: (ids: string[], rule: Rename) => Promise<boolean>;
   /** Gives the photos renamed last their names back. */
@@ -597,6 +608,9 @@ type State = {
   openSettings: (tab?: SettingsTab) => void;
   setPaletteOpen: (open: boolean) => void;
   notify: (text: string) => void;
+  dismissAlert: () => void;
+  /** Keeps the alert up while it is being read. */
+  holdAlert: (held: boolean) => void;
   flashHud: (event: Omit<HudEvent, "id">) => void;
   /** Saves photos to the system photo library (iOS), Live Photos as Live Photos. */
   saveToPhotos: (items: Item[]) => Promise<void>;
@@ -621,8 +635,8 @@ export function folderName(path: string): string {
 
 /** The confirmed crop of a shot, if any. */
 export function cropOf(crops: Record<string, CropBox>, item: Item): CropBox | null {
-  for (const p of item.paths) {
-    const c = crops[shotKey(item.dir, p)];
+  for (const key of keysOf(item)) {
+    const c = crops[key];
     if (c) return c;
   }
   return null;
@@ -630,8 +644,8 @@ export function cropOf(crops: Record<string, CropBox>, item: Item): CropBox | nu
 
 /** How many quarter turns clockwise a shot was given, 0 to 3. */
 export function turnOf(turns: Record<string, number>, item: Item): number {
-  for (const p of item.paths) {
-    const q = turns[shotKey(item.dir, p)];
+  for (const key of keysOf(item)) {
+    const q = turns[key];
     if (q) return quarter(q);
   }
   return 0;
@@ -639,8 +653,8 @@ export function turnOf(turns: Record<string, number>, item: Item): number {
 
 /** The look chosen for a shot, if any. */
 export function lookOf(looks: Record<string, string>, item: Item): string | null {
-  for (const p of item.paths) {
-    const l = looks[shotKey(item.dir, p)];
+  for (const key of keysOf(item)) {
+    const l = looks[key];
     if (l) return l;
   }
   return null;
@@ -648,8 +662,8 @@ export function lookOf(looks: Record<string, string>, item: Item): string | null
 
 /** The saved exposure compensation (EV) for a shot, or 0 if untouched. */
 export function exposureOf(exposures: Record<string, number>, item: Item): number {
-  for (const p of item.paths) {
-    const ev = exposures[shotKey(item.dir, p)];
+  for (const key of keysOf(item)) {
+    const ev = exposures[key];
     if (typeof ev === "number" && Number.isFinite(ev) && Math.abs(ev) >= 0.05) return Math.round(ev * 10) / 10;
   }
   return 0;
@@ -657,8 +671,8 @@ export function exposureOf(exposures: Record<string, number>, item: Item): numbe
 
 /** The saved tone curve of a shot (`x,y,x,y,…`), or null. */
 export function curveOf(curves: Record<string, string>, item: Item): string | null {
-  for (const p of item.paths) {
-    const c = curves[shotKey(item.dir, p)];
+  for (const key of keysOf(item)) {
+    const c = curves[key];
     if (c) return c;
   }
   return null;
@@ -666,8 +680,8 @@ export function curveOf(curves: Record<string, string>, item: Item): string | nu
 
 /** The flag of a shot: any of its files may carry it. */
 export function flagOf(flags: Record<string, number>, item: Item): number {
-  for (const p of item.paths) {
-    const f = flags[shotKey(item.dir, p)];
+  for (const key of keysOf(item)) {
+    const f = flags[key];
     if (f) return f;
   }
   return 0;
@@ -675,8 +689,8 @@ export function flagOf(flags: Record<string, number>, item: Item): number {
 
 /** The tags a shot carries, by id: any of its files may hold them. */
 export function tagsOf(tagged: Record<string, string[]>, item: Item): string[] {
-  for (const p of item.paths) {
-    const ids = tagged[shotKey(item.dir, p)];
+  for (const key of keysOf(item)) {
+    const ids = tagged[key];
     if (ids?.length) return ids;
   }
   return NO_TAGS;
@@ -688,10 +702,11 @@ const tagName = (name: string) => name.replace(/\s+/g, " ").trim().slice(0, MAX_
 
 const two = (n: number) => String(n).padStart(2, "0");
 
-/** When a photo was taken, as sortable text; the file's own date stands in when it records none. */
-export function takenAt(dates: Record<string, string>, item: Item): string {
+/** When a photo was taken, as sortable text, by the clock the folder's cameras were brought to; the file's own
+ * date stands in when it records none. */
+function takenAt({ dates, clocks, cameras }: Pick<Shown, "dates" | "clocks" | "cameras">, item: Item): string {
   const known = dates[item.id];
-  if (known) return known;
+  if (known) return shifted(known, clocks?.[cameras?.[item.id] ?? ""] ?? 0);
   const d = new Date(item.mtime);
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
 }
@@ -712,6 +727,7 @@ export type Entry = {
 type Shown = Pick<State, "items" | "filter" | "starFilter" | "hdr" | "hdrOnly" | "flags" | "ratings" | "dates" | "stacks" | "stackOf" | "expanded" | "tagged" | "tagFilter" | "order"> & {
   viewed?: Set<string>;
   later?: Record<string, number>;
+  clocks?: Record<string, number>;
   subfolder?: string | null;
   query?: string;
   cameras?: Record<string, string>;
@@ -765,18 +781,20 @@ function disambiguateCameras(rawCameras: Record<string, string>, serials: Record
 
 /** A pending frame is independent of the photographer's flags and portable XMP. */
 export function passOf(s: Pick<Shown, "ratings" | "flags" | "later" | "viewed">, it: Item): Pass | "decided" {
-  if (it.paths.some((p) => s.later?.[shotKey(it.dir, p)])) return "later";
+  const keys = keysOf(it);
+  if (s.later && keys.some((k) => s.later![k])) return "later";
   if (flagOf(s.flags, it) || s.ratings[it.id]) return "decided";
-  return it.paths.some((p) => s.viewed?.has(shotKey(it.dir, p))) ? "later" : "unseen";
+  return s.viewed && keys.some((k) => s.viewed!.has(k)) ? "later" : "unseen";
 }
 
 /** Shared by the grid and the pass counters, without sorting or folding. */
 export function matching(s: Omit<Shown, "settings">): Item[] {
   const q = s.query?.trim().toLowerCase() ?? "";
+  const byFlag = s.filter === "picked" || s.filter === "rejected" || s.filter === "unflagged";
   return s.items.filter((it) => {
     if (s.subfolder != null && it.dir !== s.subfolder) return false;
     if (q && !it.name.toLowerCase().includes(q) && !it.dir.toLowerCase().includes(q) && !it.paths.some((path) => fileName(path).toLowerCase().includes(q))) return false;
-    const flag = flagOf(s.flags, it);
+    const flag = byFlag ? flagOf(s.flags, it) : 0;
     if ((s.filter === "unseen" || s.filter === "later") && passOf(s, it) !== s.filter) return false;
     if (s.filter === "picked" && flag !== 1) return false;
     if (s.filter === "rejected" && flag !== -1) return false;
@@ -795,8 +813,44 @@ export function matching(s: Omit<Shown, "settings">): Item[] {
   });
 }
 
-/** The cells of the grid: the photos that pass the filters, stacks folded, in the chosen order. */
+/** All that decides what the grid looks like now: marking photos leaves it as it is unless it is narrowed,
+ * sorted or stacked by that mark. */
+function layoutOf(s: Shown): unknown[] {
+  const { sortBy, sortDesc, stacks, stackSeries } = s.settings;
+  const folded = (stacks || stackSeries) && s.stacks.length > 0;
+  const byPass = s.filter === "unseen" || s.filter === "later";
+  return [
+    s.items, s.filter, s.starFilter, s.hdrOnly, s.tagFilter, s.subfolder, s.query, s.cameraFilter, s.lensFilter, s.focalFilter, s.typeFilter,
+    sortBy, sortDesc, stacks, stackSeries, s.stacks, s.stackOf, s.expanded,
+    folded || s.filter !== "all" ? s.flags : null,
+    folded || byPass || s.starFilter.length || sortBy === "rating" ? s.ratings : null,
+    byPass ? s.later : null,
+    // It grows in place while photos are turned.
+    byPass ? s.viewed : null, byPass ? s.viewed?.size : 0,
+    s.hdrOnly ? s.hdr : null,
+    s.tagFilter.length ? s.tagged : null,
+    s.cameraFilter || (sortBy === "time" && Object.keys(s.clocks ?? {}).length) ? s.cameras : null,
+    s.lensFilter ? s.lenses : null,
+    s.focalFilter ? s.focals : null,
+    sortBy === "time" ? s.dates : null,
+    sortBy === "time" ? s.clocks : null,
+    sortBy === "custom" ? s.order : null,
+  ];
+}
+/** The grids laid out last, with what they were laid out from: one mark asks for the same grid several times over. */
+const laidOut: { from: unknown[]; entries: Entry[] }[] = [];
+
+/** The cells of the grid: the photos that pass the filters, stacks folded, in the chosen order. Not to be changed. */
 export function visibleEntries(s: Shown): Entry[] {
+  const from = layoutOf(s);
+  const at = laidOut.findIndex((kept) => kept.from.every((v, i) => v === from[i]));
+  const kept = at < 0 ? { from, entries: layOut(s) } : laidOut.splice(at, 1)[0];
+  laidOut.unshift(kept);
+  laidOut.length = Math.min(laidOut.length, 3);
+  return kept.entries;
+}
+
+function layOut(s: Shown): Entry[] {
   const shown = matching(s);
   const single = (it: Item): Entry => ({ id: it.id, item: it, members: [it], stack: null });
   let entries: Entry[];
@@ -842,7 +896,7 @@ export function visibleEntries(s: Shown): Entry[] {
       .map((x) => x.e);
   }
   const key: (it: Item) => string | number =
-    sortBy === "time" ? (it) => takenAt(s.dates, it) : sortBy === "rating" ? (it) => s.ratings[it.id] || 0 : (it) => it.size;
+    sortBy === "time" ? (it) => takenAt(s, it) : sortBy === "rating" ? (it) => s.ratings[it.id] || 0 : (it) => it.size;
   const sign = sortDesc ? -1 : 1;
   // Array.sort is stable, so equal photos stay in name order either way.
   return entries
@@ -854,7 +908,7 @@ export function visibleEntries(s: Shown): Entry[] {
 /** A photo's place in an order of its own, by any of its files; one that is not in it comes last. */
 function rankOf(order: string[]): (it: Item) => number {
   const at = new Map(order.map((key, i) => [key, i]));
-  return (it) => it.paths.reduce((best, p) => Math.min(best, at.get(shotKey(it.dir, p)) ?? Infinity), Infinity);
+  return (it) => keysOf(it).reduce((best, key) => Math.min(best, at.get(key) ?? Infinity), Infinity);
 }
 
 /** Every photo of the folder in the order shown, whatever the filters hide and with stacks open. */
@@ -899,6 +953,8 @@ function patched<T>(now: Record<string, T>, patch: Record<string, T | null> | un
   return next;
 }
 
+const marks = (names: string[] = []): Record<string, 1> => Object.fromEntries(names.map((name) => [name, 1]));
+
 /** `tags` with those added or recoloured elsewhere. */
 function withTags(tags: Tag[], changed: Tag[] | undefined): Tag[] {
   let out = tags;
@@ -906,7 +962,13 @@ function withTags(tags: Tag[], changed: Tag[] | undefined): Tag[] {
   return out;
 }
 
+/** Edits a control holds back for a moment (a slider being dragged); called to hand them over before Sift closes. */
+export const unsettledEdits = new Set<() => void>();
+
 let toastSeq = 0;
+let alertTimer: ReturnType<typeof setTimeout> | undefined;
+/** Long enough to read twice. */
+const ALERT_MS = 12000;
 let hudSeq = 0;
 let hudTimer: ReturnType<typeof setTimeout> | undefined;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -955,32 +1017,29 @@ export const useStore = create<State>((set, get) => {
   // Snapshot the payload when queued. A later local-only edit must never leak
   // into an older XMP job, even across a quick off/on toggle.
   let syncGeneration = 0;
-  const queueXmp = (write: () => Promise<unknown>) => {
+  const queueXmp = (edits: XmpEdit[]) => {
+    const shots = edits.filter((e) => e.paths.length);
+    if (!shots.length) return;
     const generation = syncGeneration;
     metadataWrites = metadataWrites.then(async () => {
       const { localOnly, xmpSync } = get().settings;
       if (generation !== syncGeneration || localOnly || !xmpSync) return;
-      await write();
+      if (await api.syncXmp(shots)) throw new Error();
     }).catch(() => get().notify("xmpFailed"));
   };
   const syncFlagXmp = (ids: string[], value: number) => {
     const { settings, itemById } = get();
     if (settings.localOnly || !settings.xmpSync) return;
-    for (const id of ids) {
-      const paths = itemById.get(id)?.paths;
-      if (paths?.length) queueXmp(() => api.syncXmpFlag(paths, value));
-    }
+    queueXmp(ids.map((id) => ({ paths: itemById.get(id)?.paths ?? [], flag: value })));
   };
   const syncTagsXmp = (ids: string[]) => {
     const { settings, itemById, tags, tagged } = get();
     if (settings.localOnly || !settings.xmpSync) return;
     const byTagId = new Map(tags.map((t) => [t.id, t.name]));
-    for (const id of ids) {
+    queueXmp(ids.flatMap((id) => {
       const item = itemById.get(id);
-      if (!item) continue;
-      const names = tagsOf(tagged, item).map((tid) => byTagId.get(tid)).filter((n): n is string => !!n);
-      queueXmp(() => api.syncXmpTags(item.paths, names));
-    }
+      return item ? [{ paths: item.paths, tags: tagsOf(tagged, item).map((tid) => byTagId.get(tid)).filter((n): n is string => !!n) }] : [];
+    }));
   };
 
   /** The folders the photos are in, when results are kept beside them; on phones the library is the app's own. */
@@ -1002,9 +1061,30 @@ export const useStore = create<State>((set, get) => {
     ...(changes.order && (s.order ?? []).join("\u0001") === (sent.order ?? []).join("\u0001") ? { order: changes.order } : {}),
   });
 
+  /** The same for the photos looked at and set aside, which a session keeps as lists. */
+  const listed = (names: string[] | undefined, was: string[] | undefined, change: Record<string, 1 | null> | undefined) =>
+    change ? Object.keys(patched(marks(names), change, marks(was))) : names ?? [];
+  const passPatch = (s: Partial<Session>, sent: Partial<Session>, changes: SessionChanges): Partial<Session> =>
+    changes.viewed || changes.later
+      ? {
+          workspace: {
+            ...s.workspace,
+            viewed: listed(s.workspace?.viewed, sent.workspace?.viewed, changes.viewed),
+            later: listed(s.workspace?.later, sent.workspace?.later, changes.later),
+          },
+        }
+      : {};
+
   const takeResults = (folder: string, sent: Partial<Session>, changes: SessionChanges) => {
     const s = get();
-    if (s.folder === folder && !s.loading) applyVisiblePatch(resultsPatch(s, sent, changes));
+    if (s.folder !== folder || s.loading) return;
+    const patch: Partial<State> = resultsPatch(s, sent, changes);
+    if (changes.viewed) patch.viewed = new Set(listed([...s.viewed], sent.workspace?.viewed, changes.viewed));
+    if (changes.later) {
+      const names = listed(Object.keys(s.later), sent.workspace?.later, changes.later);
+      patch.later = Object.fromEntries(names.map((name) => [name, s.later[name] ?? 1]));
+    }
+    applyVisiblePatch(patch);
   };
 
   /** Lists `folder` the way the settings say, with the folders inside it. */
@@ -1058,7 +1138,7 @@ export const useStore = create<State>((set, get) => {
   // One in-flight request and at most one more snapshot per folder. A slow
   // first sync can finish after the grid (and its first autosave) is ready.
   // Merge its answer into the queued snapshot before letting that one write.
-  type Snapshot = { session: Partial<Session>; dirs: string[] | null };
+  type Snapshot = { session: Partial<Session>; dirs: string[] | null; settle?: boolean };
   type Saves = { done: Promise<void>; next?: Snapshot };
   const saving = new Map<string, Saves>();
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -1066,7 +1146,7 @@ export const useStore = create<State>((set, get) => {
   const persist = (folder: string, first: Snapshot, onFirst?: (changes: SessionChanges) => void) => {
     const active = saving.get(folder);
     if (active) {
-      active.next = first;
+      active.next = { ...first, settle: first.settle || active.next?.settle };
       return active.done;
     }
     if (get().folder === folder) set({ syncState: "saving" });
@@ -1077,13 +1157,13 @@ export const useStore = create<State>((set, get) => {
         let request: Snapshot | undefined = first;
         while (request) {
           const sent: Partial<Session> = request.session;
-          const changes = await api.saveSession(folder, sent, shareResults() ? request.dirs : null).catch(() => undefined);
+          const changes = await api.saveSession(folder, sent, shareResults() ? request.dirs : null, request.settle).catch(() => undefined);
           request = queue.next;
           queue.next = undefined;
           if (changes && shareResults() && Object.keys(changes).some((key) => key !== "resultsPending" && key !== "sessionFailed")) {
             if (onFirst) onFirst(changes);
             else takeResults(folder, sent, changes);
-            if (request) request.session = { ...request.session, ...resultsPatch(request.session, sent, changes) };
+            if (request) request.session = { ...request.session, ...resultsPatch(request.session, sent, changes), ...passPatch(request.session, sent, changes) };
           }
           onFirst = undefined;
           if (get().folder !== folder) continue;
@@ -1112,7 +1192,7 @@ export const useStore = create<State>((set, get) => {
   let checkpoint: ReturnType<typeof setTimeout> | undefined;
   let lastSummary = 0;
   const queueKeys = new WeakMap<string[], string[]>();
-  const saveNow = () => {
+  const saveNow = (settle = false) => {
     clearTimeout(checkpoint);
     checkpoint = undefined;
     clearTimeout(saveTimer);
@@ -1140,17 +1220,17 @@ export const useStore = create<State>((set, get) => {
       for (const item of s.items) if (passOf(s, item) !== "unseen") reviewed++;
       rememberSummary(folder, s.items.length, reviewed, s.items[0]);
     }
-    const session: Session = { workspace, flags, localRatings: get().localRatings, looks, exposures, curves, crops, turns, cursor: position(), viewer: pendingViewer?.folder === folder || (!!viewer && !(viewer.compare && viewer.compare.length > 4)), filter, starFilter, hdrOnly, subfolder, tags, tagged, tagFilter, order };
-    void persist(folder, { session, dirs: resultDirs(get().items) });
+    const session: Session = { workspace, flags, localRatings: get().localRatings, looks, exposures, curves, crops, turns, cursor: position(), viewer: pendingViewer?.folder === folder || (!!viewer && !(viewer.compare && viewer.compare.length > 4)), filter, starFilter, hdrOnly, subfolder, tags, tagged, tagFilter, order, clocks: s.clocks };
+    void persist(folder, { session, dirs: resultDirs(get().items), settle });
   };
 
   /** Debounce individual edits, but keep checkpointing during continuous navigation. */
   const save = () => {
     pendingViewer = undefined;
-    checkpoint ??= setTimeout(saveNow, 2500);
+    checkpoint ??= setTimeout(() => saveNow(), 2500);
     if (get().folder && get().syncState === "saved") set({ syncState: "saving" });
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveNow, SAVE_DELAY_MS);
+    saveTimer = setTimeout(() => saveNow(), SAVE_DELAY_MS);
   };
 
   // Resume follows navigation order, independently of slow saves to previous shares.
@@ -1164,12 +1244,13 @@ export const useStore = create<State>((set, get) => {
   };
 
   const flushEdits = async () => {
+    unsettledEdits.forEach((settle) => settle());
     // A metadata write may schedule another save when its result is known.
     // Also drain work queued while waiting for the share to respond.
     for (;;) {
       const writes = metadataWrites;
       await writes;
-      saveNow();
+      saveNow(true);
       const nav = navigation;
       await Promise.all([nav, ...[...saving.values()].map((queue) => queue.done)]);
       if (writes === metadataWrites && nav === navigation && !saving.size && saveTimer === undefined) break;
@@ -1502,7 +1583,7 @@ export const useStore = create<State>((set, get) => {
       if (get().folder !== folder) return;
     } catch (e) {
       // A share that dropped off for a moment says nothing about the photos.
-      if (manual) get().notify(String(e));
+      if (manual) get().notify(`error:${e}`);
       return;
     }
     const { added, removed, changed, lost } = adopt(items);
@@ -1774,7 +1855,6 @@ export const useStore = create<State>((set, get) => {
           return s.notify("recipeLookGone");
         }
         const patch: Partial<EditMaps> = {};
-        const raw: string[] = [];
         for (const field of new Set(fields)) {
           const next = { ...s[field] };
           const value = recipe[field];
@@ -1790,9 +1870,11 @@ export const useStore = create<State>((set, get) => {
         }
         edit(targets, patch);
         if (!s.settings.localOnly && s.settings.xmpSync) {
-          for (const id of targets) raw.push(...s.itemById.get(id)!.paths.filter(isRawPath));
-          if (raw.length && patch.exposures) queueXmp(() => api.syncXmpExposure(raw, recipe.exposures));
-          if (raw.length && patch.curves) queueXmp(() => api.syncXmpCurve(raw, recipe.curves));
+          queueXmp(patch.exposures || patch.curves ? targets.map((id) => ({
+            paths: s.itemById.get(id)!.paths.filter(isRawPath),
+            ...(patch.exposures && { ev: recipe.exposures }),
+            ...(patch.curves && { curve: recipe.curves ?? "" }),
+          })) : []);
         }
         save();
         set({ sheet: null, recipeTargets: [] });
@@ -1859,22 +1941,23 @@ export const useStore = create<State>((set, get) => {
       const failed = new Map<string, number>();
       const changesById = new Map(deltas.map((d) => [d.id, d]));
       let sidecar = false;
-      for (const { item, value } of jobs) {
+      const stored = await api.setRatings(jobs.map(({ item, value }) => ({ paths: item.paths, rating: value }))).catch(() => []);
+      const missed = jobs.flatMap((job, i) => (stored[i] ? [] : [job.item.id]));
+      const actual = missed.length ? await api.readBriefs(missed, true).catch(() => []) : [];
+      const found = new Map(missed.map((id, i) => [id, actual[i]?.rating]));
+      jobs.forEach(({ item, value }, i) => {
         const prior = committed.get(item.id);
-        if (prior !== undefined) {
-          const delta = changesById.get(item.id);
-          if (delta) delta.before = prior;
-        }
-        try {
-          if (await api.setRating(item.paths, value) === "sidecar" && value) sidecar = true;
+        const delta = changesById.get(item.id);
+        if (prior !== undefined && delta) delta.before = prior;
+        if (stored[i]) {
+          if (stored[i] === "sidecar" && value) sidecar = true;
           committed.set(item.id, value);
-        } catch {
-          const actual = await api.readBriefs([item.id], true).catch(() => []);
-          const current = actual[0]?.rating ?? prior ?? 0;
+        } else {
+          const current = found.get(item.id) ?? prior ?? 0;
           failed.set(item.id, current);
           committed.set(item.id, current);
         }
-      }
+      });
       const cur = get();
       set({ pendingRatings: cur.pendingRatings - jobs.length });
       if (replaying) {
@@ -1944,21 +2027,21 @@ export const useStore = create<State>((set, get) => {
     const now = get();
     if (!now.settings.localOnly && now.settings.xmpSync) {
       const names = new Map(now.tags.map((t) => [t.id, t.name]));
-      for (const id of entry.ids) {
+      const edits = entry.ids.flatMap((id) => {
         const item = now.itemById.get(id);
-        if (!item) continue;
-        for (const path of item.paths) {
-          const key = shotKey(item.dir, path);
-          if (patch.flags) queueXmp(() => api.syncXmpFlag([path], now.flags[key] ?? 0));
-          if (patch.tagged) {
-            const list = (now.tagged[key] ?? []).flatMap((tag) => names.get(tag) ?? []);
-            queueXmp(() => api.syncXmpTags([path], list));
-          }
-          if (!isRawPath(path)) continue;
-          if (patch.exposures) queueXmp(() => api.syncXmpExposure([path], now.exposures[key] ?? 0));
-          if (patch.curves) queueXmp(() => api.syncXmpCurve([path], now.curves[key] ?? null));
-        }
-      }
+        return (item?.paths ?? []).map((path): XmpEdit => {
+          const key = shotKey(item!.dir, path);
+          const raw = isRawPath(path);
+          return {
+            paths: [path],
+            ...(patch.flags && { flag: now.flags[key] ?? 0 }),
+            ...(patch.tagged && { tags: (now.tagged[key] ?? []).flatMap((tag) => names.get(tag) ?? []) }),
+            ...(raw && patch.exposures && { ev: now.exposures[key] ?? 0 }),
+            ...(raw && patch.curves && { curve: now.curves[key] ?? "" }),
+          };
+        });
+      });
+      queueXmp(edits.filter((e) => Object.keys(e).length > 1));
     }
     save();
     s.notify(redo ? "redone" : "undone");
@@ -1979,7 +2062,7 @@ export const useStore = create<State>((set, get) => {
     syncState: "saved",
     recipe: null,
     recipeTargets: [],
-    retrySession: saveNow,
+    retrySession: () => saveNow(),
     applyLibraryFilters: (patch) => { filterGrid(patch, true); save(); },
     resumeReview: (ids, index) => {
       const s = get();
@@ -2016,15 +2099,9 @@ export const useStore = create<State>((set, get) => {
       set({ pendingRatings: jobs.length });
       const write = metadataWrites.then(async () => {
         const left = { ...localRatings };
-        let failed = 0;
-        for (const { path, key, stars } of jobs) {
-          try {
-            await api.setRating([path], stars);
-            delete left[key];
-          } catch {
-            failed++;
-          }
-        }
+        const stored = await api.setRatings(jobs.map(({ path, stars }) => ({ paths: [path], rating: stars }))).catch(() => []);
+        jobs.forEach(({ key }, i) => stored[i] && delete left[key]);
+        const failed = jobs.filter((_, i) => !stored[i]).length;
         set({ localRatings: left, pendingRatings: 0 });
         saveNow();
         if (failed) get().notify(`publishPartial:${jobs.length - failed},${failed}`);
@@ -2036,6 +2113,7 @@ export const useStore = create<State>((set, get) => {
     undoEdit: () => replay(false),
     redoEdit: () => replay(true),
     dates: {},
+    clocks: {},
     hdr: {},
     cameras: {},
     rawCameras: {},
@@ -2076,6 +2154,7 @@ export const useStore = create<State>((set, get) => {
     doomed: null,
     unlocking: null,
     toast: null,
+    alert: null,
     hud: null,
     paletteOpen: false,
     update: NO_UPDATE,
@@ -2093,8 +2172,8 @@ export const useStore = create<State>((set, get) => {
       document.documentElement.dataset.platform = info.platform;
       document.documentElement.dataset.mobile = String(info.mobile);
       api.listLooks().then((library) => set({ library })).catch(() => {});
-      window.addEventListener("pagehide", saveNow);
-      document.addEventListener("visibilitychange", () => document.hidden && saveNow());
+      window.addEventListener("pagehide", () => saveNow(true));
+      document.addEventListener("visibilitychange", () => document.hidden && saveNow(true));
       // Coming back to the window is when photos have most likely been copied in or deleted.
       const look = () => ((nextWatch = 0), void watch());
       window.addEventListener("focus", look);
@@ -2159,7 +2238,7 @@ export const useStore = create<State>((set, get) => {
         return;
       }
       lastSummary = 0;
-      saveNow();
+      saveNow(true);
       pendingViewer = undefined;
       clearTimeout(retry);
       retry = undefined;
@@ -2184,6 +2263,7 @@ export const useStore = create<State>((set, get) => {
         ratings: {},
         localRatings: {},
         dates: {},
+        clocks: {},
         hdr: {},
         cameras: {},
         rawCameras: {},
@@ -2233,7 +2313,7 @@ export const useStore = create<State>((set, get) => {
           const syncReq = persist(path, { session: sent, dirs }, (changes) => {
             // Layout may still be working after the 350 ms deadline. Update
             // the snapshot it will show, not the temporary empty grid.
-            if (!shown) saved = { ...sent, ...resultsPatch(sent, sent, changes) };
+            if (!shown) saved = { ...sent, ...resultsPatch(sent, sent, changes), ...passPatch(sent, sent, changes) };
             else takeResults(path, sent, changes);
           });
           await Promise.race([syncReq, new Promise<void>((resolve) => setTimeout(resolve, 350))]);
@@ -2266,6 +2346,7 @@ export const useStore = create<State>((set, get) => {
             tags,
             tagged: baseTagged,
             order: saved?.order ?? [],
+            clocks: saved?.clocks ?? {},
             tagFilter: (saved?.tagFilter ?? []).filter((id) => mergedTags.some((tag) => tag.id === id)),
             loading: false,
             reading: null,
@@ -2322,7 +2403,7 @@ export const useStore = create<State>((set, get) => {
       } catch (e) {
         if (get().folder !== path) return;
         if (get().loading) set({ loading: false, reading: null, folder: null });
-        get().notify(String(e));
+        get().notify(`error:${e}`);
       }
     },
 
@@ -2340,7 +2421,7 @@ export const useStore = create<State>((set, get) => {
           get().notify("photosLibrary");
           return;
         }
-        get().notify(msg);
+        get().notify(/^(notFound|notImage|photosLibrary)/.test(msg) ? msg : `error:${msg}`);
       }
     },
 
@@ -2348,7 +2429,7 @@ export const useStore = create<State>((set, get) => {
     closeFolder: () => {
       if (get().pendingRatings) return get().notify("ratingBusy");
       lastSummary = 0;
-      saveNow();
+      saveNow(true);
       pendingViewer = undefined;
       clearTimeout(retry);
       retry = undefined;
@@ -2544,6 +2625,24 @@ export const useStore = create<State>((set, get) => {
       const at = next ? rest.indexOf(next) : prev ? rest.indexOf(prev) + 1 : 0;
       rest.splice(at, 0, ...shown.filter((it) => moving.has(it.id)));
       set({ order: rest.map((it) => shotKey(it.dir, it.id)) });
+      save();
+    },
+    alignClocks: (ids) => {
+      const { dates, cameras, clocks, itemById, notify } = get();
+      // The camera corrected before stays the one that is moved.
+      const [a, b] = [...ids].sort((x, y) => Number(cameras[x] in clocks) - Number(cameras[y] in clocks));
+      if (ids.length !== 2 || !cameras[a] || !cameras[b] || cameras[a] === cameras[b]) return notify("clocksPick");
+      const by = dates[a] && dates[b] ? between(takenAt({ dates, clocks, cameras }, itemById.get(a)!), dates[b]) : null;
+      if (by == null) return notify("clocksUndated");
+      const next = { ...clocks, [cameras[b]]: by };
+      if (!by) delete next[cameras[b]];
+      set({ clocks: next });
+      if (get().settings.sortBy !== "time") get().setSort("time");
+      notify(`clocksAligned:${clockText(by)},${cameras[b]}`);
+      save();
+    },
+    clearClocks: () => {
+      set({ clocks: {} });
       save();
     },
     clearOrder: () => {
@@ -2836,7 +2935,7 @@ export const useStore = create<State>((set, get) => {
       edit(ids, { exposures: next });
       save();
       if (!settings.localOnly && settings.xmpSync && rawPaths.length) {
-        queueXmp(() => api.syncXmpExposure(rawPaths, clamped));
+        queueXmp(rawPaths.map((path) => ({ paths: [path], ev: clamped })));
       }
     },
     setCurve: (ids, curve) => {
@@ -2856,7 +2955,7 @@ export const useStore = create<State>((set, get) => {
       edit(ids, { curves: next });
       save();
       if (!settings.localOnly && settings.xmpSync && rawPaths.length) {
-        queueXmp(() => api.syncXmpCurve(rawPaths, value));
+        queueXmp(rawPaths.map((path) => ({ paths: [path], curve: value ?? "" })));
       }
     },
     setLibrary: (library) => set({ library }),
@@ -2974,8 +3073,21 @@ export const useStore = create<State>((set, get) => {
     setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
     notify: (text) => {
       const id = ++toastSeq;
+      if (isFailure(text)) {
+        set({ alert: { id, text } });
+        return get().holdAlert(false);
+      }
       set({ toast: { id, text } });
       setTimeout(() => get().toast?.id === id && set({ toast: null }), 2600);
+    },
+    dismissAlert: () => {
+      clearTimeout(alertTimer);
+      alertTimer = undefined;
+      set({ alert: null });
+    },
+    holdAlert: (held) => {
+      clearTimeout(alertTimer);
+      alertTimer = held ? undefined : setTimeout(() => set({ alert: null }), ALERT_MS);
     },
     flashHud: (event) => {
       const id = ++hudSeq;

@@ -24,7 +24,7 @@ try {
     if (!localStorage.getItem("sift.settings")) localStorage.setItem("sift.settings", JSON.stringify({ onboarded: true, localOnly: true, stacks: false }));
   });
   p.on("request", r => {
-    if (/\/invoke\/(set_rating|sync_xmp_\w+|delete_photos|rename_photos|unlock_photos)$/.test(r.url())) writes.push(r.url());
+    if (/\/invoke\/(set_ratings|sync_xmp|delete_photos|rename_photos|unlock_photos)$/.test(r.url())) writes.push(r.url());
   });
   const open = async () => {
     await p.goto(dev + "/?bridge=" + bridge + "&pick=" + encodeURIComponent(folder) + "&platform=macos");
@@ -95,14 +95,15 @@ try {
   await press("Escape");
   let failOnce=true;
   const calls=[];
-  await p.route("**/invoke/set_rating", (r) => {
-    const name=r.request().postDataJSON().paths[0].split("/").pop();
-    calls.push(name);
-    if (name === "b.jpg" && failOnce) {
-      failOnce=false;
-      return r.fulfill({ status:400,body:"injected write failure",headers:{"Access-Control-Allow-Origin":"*"} });
-    }
-    return r.continue();
+  await p.route("**/invoke/set_ratings", async (r) => {
+    const { shots } = r.request().postDataJSON();
+    const names=shots.map((s) => s.paths[0].split("/").pop());
+    calls.push(...names);
+    const refused = failOnce ? names.indexOf("b.jpg") : -1;
+    if (refused < 0) return r.continue();
+    failOnce=false;
+    const response = await r.fetch({ postData: JSON.stringify({ shots: shots.filter((_, i) => i !== refused) }) });
+    return r.fulfill({ response, json: (await response.json()).toSpliced(refused, 0, null) });
   });
   await p.evaluate(() => s().rate(ids.slice(0,3),5));
   assert.deepEqual(await grades(),[5,4,5,0]);

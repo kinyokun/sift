@@ -678,7 +678,7 @@ export function FindRawSheet({ onClose }: { onClose: () => void }) {
     try {
       setReport(await api.findRaws(picked, raws, target, loose));
     } catch (e) {
-      useStore.getState().notify(String(e));
+      useStore.getState().notify(`error:${e}`);
     } finally {
       setBusy(false);
     }

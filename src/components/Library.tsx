@@ -8,7 +8,7 @@ import { importLooks, lookName, lookPicker, saveCameraLooks } from "../lib/looks
 import { resolveLang, useT } from "../lib/i18n";
 import { configure, libraryFilters, presetFilters, useLibraryTools, type Tool } from "../lib/libraryTools";
 import { availableTools, captionText, LibraryOptions, LibraryTips, toolLabels, type LibraryPanel } from "./LibraryOptions";
-import { actionFor, isTyping, keyCaps, keyOf, ratingOf, tagOf } from "../lib/shortcuts";
+import { actionFor, heldTooLong, isTyping, keyCaps, keyOf, ratingOf, tagOf } from "../lib/shortcuts";
 import { useShallow } from "zustand/react/shallow";
 import { cropOf, curveOf, exposureOf, flagOf, matching, passOf, focalBandOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries, type Entry, type FlagFilter, type FocalBand, type SortBy, type TypeFilter } from "../lib/store";
 import { turnRect } from "../lib/turn";
@@ -340,6 +340,7 @@ export function Library() {
       items: st.items,
       ratings: st.ratings,
       dates: st.dates,
+      clocks: st.clocks,
       flags: st.flags,
       looks: st.looks,
       exposures: st.exposures,
@@ -401,40 +402,7 @@ export function Library() {
   );
   const act = useStore.getState();
   // The cells of the grid; a folded stack is one of them.
-  const items: Entry[] = useMemo(
-    () => visibleEntries({ ...s, settings: { sortBy: s.sortBy, sortDesc: s.sortDesc, stacks: s.stacking, stackSeries: s.stackSeries } }),
-    // Capture times only matter when sorting by them, tags and EXIF maps when narrowing to them.
-    [
-      s.items,
-      s.viewed,
-      s.later,
-      s.subfolder,
-      s.query,
-      s.filter,
-      s.starFilter,
-      s.hdrOnly,
-      s.hdrOnly ? s.hdr : null,
-      s.typeFilter,
-      s.cameraFilter,
-      s.cameraFilter ? s.cameras : null,
-      s.lensFilter,
-      s.lensFilter ? s.lenses : null,
-      s.focalFilter,
-      s.focalFilter ? s.focals : null,
-      s.flags,
-      s.ratings,
-      s.sortBy,
-      s.sortDesc,
-      s.sortBy === "time" ? s.dates : null,
-      s.sortBy === "custom" ? s.order : null,
-      s.stacks,
-      s.expanded,
-      s.stacking,
-      s.stackSeries,
-      s.tagFilter,
-      s.tagFilter.length ? s.tagged : null,
-    ],
-  );
+  const items: Entry[] = visibleEntries({ ...s, settings: { sortBy: s.sortBy, sortDesc: s.sortDesc, stacks: s.stacking, stackSeries: s.stackSeries } });
   const passCounts = useMemo(() => {
     const counts = { unseen: 0, later: 0, decided: 0 };
     if (s.viewing) return counts;
@@ -989,6 +957,7 @@ export function Library() {
         return st.deselectAll();
       }
       const action = actionFor(st.settings.keys, e);
+      if (heldTooLong(action, e)) return e.preventDefault();
       if (action === "delete") {
         e.preventDefault();
         return st.deletePhotos(frames(st.selection.length ? st.selection : st.cursor ? [st.cursor] : []).map((m) => m.id));
@@ -1008,8 +977,7 @@ export function Library() {
         if (!photo) return;
         e.preventDefault();
         if (action === "reveal") return void revealItemInDir(photo.id).catch((why) => st.notify(String(why)));
-        if (!e.repeat) void copyPicture(photo);
-        return;
+        return void copyPicture(photo);
       }
       if (mod || !items.length) return;
       const at = indexOf(st.cursor);
@@ -1221,6 +1189,13 @@ export function Library() {
           "divider" as const,
           { label: t.sortAsc, checked: !s.sortDesc, onSelect: () => act.setSettings({ sortDesc: false }) },
           { label: t.sortDesc, checked: s.sortDesc, onSelect: () => act.setSettings({ sortDesc: true }) },
+          ...(s.sortBy === "time" && exifFacets.cameras.length > 1
+            ? [
+                "divider" as const,
+                { label: t.clocksAlign, onSelect: () => act.alignClocks(s.selection) },
+                ...(Object.keys(s.clocks).length ? [{ label: t.clocksReset, onSelect: act.clearClocks }] : []),
+              ]
+            : []),
         ]
       : s.order.length
         ? ["divider" as const, { label: t.orderReset, onSelect: act.clearOrder }]
@@ -1268,7 +1243,7 @@ export function Library() {
       const dir = mobile ? await importPhotos() : await chooseFolder();
       if (dir) await act.openFolder(dir);
     } catch (e) {
-      act.notify(String(e));
+      act.notify(`error:${e}`);
     }
   };
 

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { imageUrl, type Item, type StackKind } from "../lib/api";
+import { api, imageUrl, type Item, type Sharpness, type StackKind } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { APPLE } from "../lib/shortcuts";
 import { flagOf, turnOf, useStore } from "../lib/store";
@@ -31,6 +31,43 @@ type Props = {
   onLivePhoto?: () => void;
 };
 
+/** Comparisons made, by the frames compared: leaving a burst and coming back does not repeat one. */
+const compared = new Map<string, Sharpness>();
+const COMPARED_KEPT = 50;
+
+/** Finds the sharpest frame when asked to; `result` stays with the frames it is about. */
+function useSharpest(frames: Item[], onChoose: (id: string) => void) {
+  const key = frames.map((f) => `${f.id}:${f.mtime}`).join("\n");
+  const [busy, setBusy] = useState<string | null>(null);
+  const live = useRef(key);
+  live.current = key;
+  useEffect(() => () => {
+    live.current = "";
+  }, []);
+  useEffect(() => {
+    if (busy !== null && busy !== key) setBusy(null);
+    return () => {
+      if (busy === key) void api.cancelSharpness();
+    };
+  }, [key, busy]);
+  const result = compared.get(key);
+  const find = async () => {
+    const known = compared.get(key);
+    if (known) return onChoose(frames[known.best].id);
+    if (busy === key) return;
+    setBusy(key);
+    const found = await api.compareSharpness(frames.map((f) => f.id)).catch(() => null);
+    if (live.current !== key) return;
+    if (found) {
+      if (compared.size >= COMPARED_KEPT) compared.delete(compared.keys().next().value!);
+      compared.set(key, found);
+      onChoose(frames[found.best].id);
+    } else useStore.getState().notify("sharpestNone");
+    setBusy(null);
+  };
+  return { result, busy: busy === key, find };
+}
+
 type ViewState = { bucket: number; width: number; fadeLeft: boolean; fadeRight: boolean };
 
 function calcView(left: number, width: number, totalW: number): ViewState {
@@ -57,6 +94,7 @@ export function StackStrip({ kind, frames, current, marks, onChoose, picked = []
   const scrollRaf = useRef(0);
   const settleTimer = useRef(0);
   const lastScroll = useRef({ left: 0, at: 0 });
+  const sharpest = useSharpest(frames, onChoose);
   const at = frames.findIndex((f) => f.id === current);
   const totalW = Math.max(0, frames.length * PITCH - GAP);
 
@@ -179,13 +217,15 @@ export function StackStrip({ kind, frames, current, marks, onChoose, picked = []
             const idx = first + k;
             const flag = flagOf(flags, f);
             const turn = turnOf(turns, f);
+            const score = sharpest.result?.scores[idx];
+            const name = score != null ? `${f.name} · ${t.sharpnessOf(Math.round(score * 100))}` : f.name;
             return (
               <button
                 key={f.id}
                 className={`${f.id === current ? "on" : ""} ${chosen.has(f.id) ? "picked" : ""} ${flag === -1 ? "rejected" : ""} ${turn ? "turned" : ""} ${turn % 2 ? "quarter" : ""}`}
                 style={{ left: idx * PITCH, ...(turn ? ({ "--turn": `${turn * 90}deg` } as React.CSSProperties) : undefined) }}
-                {...tipProps(f.name)}
-                aria-label={f.name}
+                {...tipProps(name)}
+                aria-label={name}
                 aria-current={f.id === current}
                 aria-pressed={onPick ? chosen.has(f.id) : undefined}
                 onClick={(e) => click(e, f.id, idx)}
@@ -195,12 +235,28 @@ export function StackStrip({ kind, frames, current, marks, onChoose, picked = []
                 {flag === 1 && <i className="pick" />}
                 {flag === -1 && <i className="reject" />}
                 {(ratings[f.id] || 0) > 0 && <i className="stars">{ratings[f.id]}</i>}
+                {sharpest.result?.best === idx && (
+                  <i className="best">
+                    <Icon name="focus" size={11} />
+                  </i>
+                )}
                 {marks?.[f.id] && <i className="slot-mark">{marks[f.id].join(" ")}</i>}
               </button>
             );
           })}
         </div>
       </div>
+      {kind === "burst" && (
+        <button
+          className="button stack-strip-action"
+          aria-busy={sharpest.busy}
+          {...tipProps(sharpest.result ? t.sharpestBy[sharpest.result.by] : t.sharpestHint)}
+          onClick={sharpest.find}
+        >
+          <Icon name="focus" size={15} />
+          <span>{sharpest.busy ? t.sharpestBusy : t.sharpest}</span>
+        </button>
+      )}
       {onPick &&
         (picked.length > 1 ? (
           <span className="stack-strip-picked">

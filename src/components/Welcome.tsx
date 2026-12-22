@@ -28,7 +28,7 @@ export async function openFile(name: string) {
     const file = await chooseFile(name);
     if (file) await st.openPath(file);
   } catch (e) {
-    st.notify(String(e));
+    st.notify(`error:${e}`);
   }
 }
 
@@ -159,7 +159,7 @@ export function Welcome() {
       const album = await importPhotos();
       if (album) await openFolder(album);
     } catch (e) {
-      notify(String(e));
+      notify(`error:${e}`);
     } finally {
       setBusy(false);
     }

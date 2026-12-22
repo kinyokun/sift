@@ -87,7 +87,7 @@ export function ApplePhotosSheet({ onClose }: { onClose: () => void }) {
   };
 
   const openPrivacy = () => {
-    api.applePhotosOpenSettings().catch((e) => useStore.getState().notify(String(e)));
+    api.applePhotosOpenSettings().catch((e) => useStore.getState().notify(`error:${e}`));
   };
 
   const limitOptions = LIMITS.map((n) => ({

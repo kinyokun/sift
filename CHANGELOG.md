@@ -4,6 +4,50 @@
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-22
+
+### 连拍挑出最清晰的一张
+
+- 打开一组连拍，点底部的「最清晰」，Sift 会逐张比较清晰度，跳到最好的一张，并标出其他张的接近程度。有眼睛时比较眼睛，否则比较对焦点，再不行就比较整张照片。
+- 它只看合焦和抖动，不判断闭眼和表情，也不会替你打星或标记。
+
+### 换台电脑接着选
+
+- 看过的照片和放进「待定」的照片会一起存进照片旁的 `.sift.json`。在另一台电脑上打开同一个共享文件夹，初选能从停下的地方继续。
+- 只看不标记时，不会凭空生成 `.sift.json`。两台电脑都升级到 0.20.0 才能同步这两项。旧版本改动过的文件不会清掉已有进度。
+- [隐私声明](https://github.com/kinyokun/sift/blob/main/PRIVACY.md)已更新。在「设置 → 存储与同步」关闭「把筛选结果存进照片文件夹」后，这些记录只留在本机。
+
+### 两台相机按同一时间排序
+
+- 按拍摄时间排序时，从两台相机各选一张同一时刻的照片，点「排序与分组 → 对齐两台相机的时间」，整个文件夹就按同一个时钟排列。只影响本机的排序，不修改照片，可随时取消。
+
+### 局域网传输
+
+- 打包下载改为边读边发，不再先在磁盘上生成整个 ZIP，开始得更快，也不占额外空间，并能显示下载进度。
+- 不同文件夹里的同名照片打包时会自动编号，RAW 与 JPEG、实况照片的图片与视频保持同名。
+- 上传中断不再留下残缺文件。多台设备同时发来同名照片时也不会互相覆盖。
+
+### 更稳妥的保存
+
+- macOS 上按 `⌘Q`、从程序坞退出或注销时，Sift 会等星级和进度写完再退出。共享盘长时间没有响应时会提示，再次退出即可强制关闭。
+- 给许多照片一起打星、同步 XMP 时批量写入，减少在网络硬盘上的等待。
+- 保存、打星、删除等操作失败时，提示会停留更久并说明原因，例如磁盘已满、没有权限或连接中断。
+
+### 按键与速度
+
+- 按住 `X`、`F`、数字或删除键不放，只处理当前这一张。此前在大图里按住 `X` 会连续排除后面的照片。翻页和缩放仍可按住连续操作。
+- 照片很多的文件夹里，筛选、排序和标记更快。
+
+### English
+
+- **Find the sharpest frame.** Open a burst and choose **Sharpest**. Sift compares the eyes, the focus area or the whole picture, goes to the best frame and shows how close the others come. It does not judge closed eyes or expressions, and rates nothing by itself.
+- **Continue on another computer.** Photos you viewed or set aside now travel in `.sift.json` beside the photos. Both computers need 0.20.0. Viewing alone never creates the file. See the updated [privacy notice](https://github.com/kinyokun/sift/blob/main/PRIVACY.en.md).
+- **One clock for two cameras.** Sorted by capture time, select one photo from each camera taken at the same moment and choose **Sort & group → Align two cameras’ clocks**. Only the order on this computer changes.
+- Local Transfer sends ZIPs while reading the photos, without a temporary copy on disk. Photos named alike get a number, and interrupted uploads leave nothing behind.
+- On macOS, quitting with `Cmd+Q` waits for ratings and progress to be written. Quit again to leave anyway when a share does not respond.
+- Ratings and XMP for many photos are written in batches. Failures stay on screen longer and say why.
+- Holding `X`, `F`, a number or Delete now acts on one photo only. Filtering, sorting and marking are faster in large folders.
+
 ## [0.19.2] - 2026-12-21
 
 ### 按文件后缀打开外部编辑软件

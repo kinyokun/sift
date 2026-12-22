@@ -1010,20 +1010,48 @@ kbd {
   }
 }
 
-.toast {
+.toasts {
   position: fixed;
   z-index: 80;
-  left: 50%;
+  left: 16px;
+  right: 16px;
   top: calc(var(--bar) + 20px + var(--safe-top));
-  transform: translateX(-50%);
-  max-width: calc(100% - 32px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.toast {
+  max-width: 100%;
   padding: 7px 15px;
   border-radius: var(--r-full);
   font-size: 12.5px;
   font-weight: 550;
   box-shadow: var(--shadow), var(--specular);
   animation: toast-in 0.16s cubic-bezier(0.2, 0.9, 0.3, 1);
-  pointer-events: none;
+}
+
+.toast.alert {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(560px, 100%);
+  padding: 7px 7px 7px 13px;
+  border-radius: var(--r-xl);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+}
+
+.toast.alert svg {
+  flex: none;
+}
+
+.toast.alert .icon-button {
+  width: var(--ctl-sm);
+  height: var(--ctl-sm);
 }
 
 /* The same on the light grid and the dark viewer, like the system's own tooltips. */
@@ -5989,6 +6017,18 @@ button.crumb:hover {
   background: var(--scrim);
 }
 
+/* The sharpest frame of the burst. */
+.stack-strip-frames i.best {
+  right: 3px;
+  bottom: 3px;
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border-radius: var(--r-full);
+  background: var(--tint);
+}
+
 /* The frames of the stack on screen, above the dock. */
 .stack-strip-holder {
   position: absolute;
@@ -9620,6 +9660,10 @@ textarea.text {
   .wall-size,
   .stack-strip-label,
   .live-length {
+    display: none;
+  }
+
+  .stack-strip-action span {
     display: none;
   }
 

@@ -217,6 +217,15 @@ export function actionFor(keys: Record<Action, string>, e: KeyboardEvent): Actio
   return (combo && ACTIONS.find((a) => keys[a] === combo)) || null;
 }
 
+/** Actions that go on for as long as their key is held down. */
+const HOLDABLE = new Set<Action>(["prev", "next", "stackPrev", "stackNext", "lookPrev", "lookNext", "zoomIn", "zoomOut"]);
+
+/** Whether an event is the system repeating a held key for an action that is meant once a press. A mark that
+ * goes on to the next photo, or a deletion, would otherwise take photo after photo nobody has looked at. */
+export function heldTooLong(action: Action | null, e: KeyboardEvent): boolean {
+  return e.repeat && action !== null && !HOLDABLE.has(action);
+}
+
 /** The star rating an action sets, or null when it is not a rating action. */
 export function ratingOf(action: Action | null): number | null {
   const i = action ? RATE_ACTIONS.indexOf(action) : -1;

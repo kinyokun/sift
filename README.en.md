@@ -15,18 +15,18 @@
 
 <img src="docs/readme/v019/grid-en.webp" alt="Sift 0.19.0 with two-pass culling, sync status, EXIF and tags" width="100%">
 
-**Sift 0.19.2** · Assign editors by file extension. Press <kbd>⌘E</kbd> or <kbd>Ctrl+E</kbd> to open a mixed selection in the right apps.
+**Sift 0.20.0** · Jump to the sharpest frame of a burst. Pick up the first pass on another computer. Sort photos from two cameras by one clock.
 
 </div>
 
 ## Download
 
-| Platform | [Sift 0.19.2](https://github.com/kinyokun/sift/releases/tag/v0.19.2) |
+| Platform | [Sift 0.20.0](https://github.com/kinyokun/sift/releases/tag/v0.20.0) |
 | --- | --- |
-| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/kinyokun/sift/releases/download/v0.19.2/Sift_0.19.2_universal.dmg) |
-| Windows 10 / 11 · x64 | [Windows installer](https://github.com/kinyokun/sift/releases/download/v0.19.2/Sift_0.19.2_x64-setup.exe) |
+| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/kinyokun/sift/releases/download/v0.20.0/Sift_0.20.0_universal.dmg) |
+| Windows 10 / 11 · x64 | [Windows installer](https://github.com/kinyokun/sift/releases/download/v0.20.0/Sift_0.20.0_x64-setup.exe) |
 
-The macOS app is signed and notarized. The Windows installer is unsigned. Check downloads against [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.19.2/SHA256SUMS.txt). For iOS and Android, [build from source](AGENTS.md).
+The macOS app is signed and notarized. The Windows installer is unsigned. Check downloads against [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.20.0/SHA256SUMS.txt). For iOS and Android, [build from source](AGENTS.md).
 
 <details>
 <summary>Homebrew, checksums and automatic updates</summary>
@@ -48,10 +48,11 @@ Official desktop builds check for updates after launch and every six hours. They
 
 Start the first pass with the play button beside Unseen. Press `F` to pick, `X` to reject, or `1`–`5` to rate and move on. Press `H` to set a photo aside. Viewed photos without ratings or flags also go into the second pass.
 
-Reopen the folder to restore your local progress, filters and selections. Recent folders show a cover and viewing progress. Folder sync status appears in the sidebar. Ratings and XMP writes are tracked separately.
+Reopen the folder to restore your local progress, filters and selections. Open the same shared folder on another computer and the photos you viewed or set aside come along. Recent folders show a cover and viewing progress. Folder sync status appears in the sidebar. Ratings and XMP writes are tracked separately.
 
 ### Pick one from a sequence
 
+- Open a burst and choose **Sharpest** below it. Sift goes to the frame in best focus and shows how close the others come. It compares the eyes when it finds them, otherwise the focus area or the whole picture. It does not judge closed eyes or expressions, and it does not rate anything.
 - Select 2–4 photos and press `C`. In a two-photo comparison, pin one as a reference and browse the other side.
 - Select five or more and press `C`. Use `←` or `→` to keep one photo per round. Use `⌘Z` to undo a round, `Esc` to pause, and `Enter` to confirm the winner. Export or edit that photo alone, or revisit the original candidates.
 - Press `E` on a group shot and use `[` or `]` to switch faces. You can also pick from the face grid. Linked views match by approximate position, so check the selection if the composition changes.
@@ -143,6 +144,7 @@ The [privacy notice](PRIVACY.en.md) describes storage, updates, maps and LAN sha
 **Organize a library**
 
 - On desktop, browse a folder tree by default. Uncheck **Browse as a folder tree** in **Sort & group** to see all subfolders together. Sort by filename, capture time, rating or file size, or drag photos into a custom order.
+- When two cameras’ clocks disagree, put both sets in one folder (or under one parent folder), sort by capture time, select one photo from each taken at the same moment, and choose **Sort & group → Align two cameras’ clocks**. This only changes the order on this computer. The files stay as they are.
 - Click the count at the bottom right of a burst thumbnail to see each frame and its rating. To show every burst frame by default, uncheck **Stack bursts** in **Sort & group**. Brackets and pixel-shift series have a separate switch.
 - Pair a RAW and JPEG with the same name. The grid refreshes when files arrive or disappear.
 - Search by filename and combine filters for flags, stars, tags, HDR, file type, camera, lens and focal length. Choose Unrated to find photos left to review, or select 4★ and 5★ to see just those ratings.
@@ -159,7 +161,7 @@ The [privacy notice](PRIVACY.en.md) describes storage, updates, maps and LAN sha
 
 **Keep progress and ratings**
 
-- Sift remembers progress locally for each folder. By default the desktop app also saves flags, tags, looks, crops, rotations, exposure, curves and custom order in a `.sift.json` file beside the photos. Open the same shared folder on a second computer to continue.
+- Sift remembers progress locally for each folder. By default the desktop app also saves flags, tags, looks, crops, rotations, exposure, curves, custom order, and the photos you viewed or set aside in a `.sift.json` file beside the photos. Open the same shared folder on a second computer to continue.
 - Star ratings are stored separately. Sift can update a rating field in the photo itself, including some unlocked RAW files. If the rating cannot be stored there, or the photo is locked, Sift uses a matching `.xmp` sidecar. Ratings may also sync to existing Nikon, Capture One and DxO sidecars.
 - In Settings → Storage & Sync, you can turn off folder results and XMP flag and tag sync independently. Neither setting controls rating writes. Use “Cull on this device only” to keep originals unchanged when rating. After resuming sync, writing local ratings requires separate confirmation. See the [privacy notice](PRIVACY.en.md).
 
