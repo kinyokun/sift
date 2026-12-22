@@ -41,7 +41,7 @@ jobs:
       - run: cargo about generate --locked about.hbs -o THIRD-PARTY-LICENSES.html
       - uses: actions/upload-artifact@v7
         with:
-          name: licenses
+          name: release-licenses
           path: THIRD-PARTY-LICENSES.html
           if-no-files-found: error
 
@@ -68,8 +68,10 @@ jobs:
       HAS_UPDATER: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
     steps:
       - uses: actions/checkout@v7
+      # The tests leave artifacts of their own, which are not for the release.
       - uses: actions/download-artifact@v8
         with:
+          pattern: release-*
           path: out
           merge-multiple: true
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1

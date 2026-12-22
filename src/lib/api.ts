@@ -507,8 +507,7 @@ export const api = {
     invoke<CopyReport>("find_raws", { picked, raws, dest, loose }),
   loadSession: (folder: string) => invoke<Partial<Session> | null>("load_session", { folder }),
   /** With `dirs` (the folders the photos are in, as `Item.dir`), also syncs the results files beside them;
-   * gives what they had that `session` has not. */
-  /** `settle`: the folder is being left, so what may wait is written beside the photos too. */
+   * gives what they had that `session` has not. `settle`: the folder is being left, so what may wait is written beside the photos too. */
   saveSession: (folder: string, session: Partial<Session>, dirs: string[] | null = null, settle = false) =>
     invoke<SessionChanges | null>("save_session", { folder, session, dirs, settle }),
   lastSession: () => invoke<string | null>("last_session"),
