@@ -186,6 +186,8 @@ export type Progress = { done: number; total: number; name: string };
 /** `kind` is "face" for a person, otherwise the animal ("cat", "bird", ...). */
 export type FaceTarget = { x: number; y: number; face: [number, number, number, number] };
 export type EyeTarget = FaceTarget & { kind: string; faces: FaceTarget[] };
+/** How sharp the frames of a burst are, each as a share of the sharpest (null: not compared), and what they were judged by. */
+export type Sharpness = { scores: (number | null)[]; best: number; by: "eyes" | "focus" | "picture" };
 export type Album = { path: string; name: string; count: number; cover: string | null };
 export type AppleAlbum = { id: string; title: string; count: number; kind: "all" | "smart" | "album" };
 export type TransferInfo = { url: string; pin: string; qr: string; count: number; inbox: string };
@@ -426,6 +428,8 @@ export const api = {
   deletePhotos: (shots: string[][], forGood: boolean) => invoke<{ failed: number[]; reason: string | null; locked?: number[] }>("delete_photos", { shots, forGood }),
   unlockPhotos: (shots: string[][]) => invoke<{ failed: number[]; reason: string | null }>("unlock_photos", { shots }),
   locateEyes: (path: string, af: AfBox[]) => invoke<EyeTarget | null>("locate_eyes", { path, af }),
+  compareSharpness: (paths: string[]) => invoke<Sharpness | null>("compare_sharpness", { paths }),
+  cancelSharpness: () => invoke<void>("cancel_sharpness"),
   developRaw: (path: string) => invoke<void>("develop_raw", { path }),
   cancelTask: () => invoke<void>("cancel_task"),
   exportPreflight: (dest: string, drafts: ExportDraft[]) => invoke<ExportCounts[]>("export_preflight", { dest, drafts }),

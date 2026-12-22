@@ -38,6 +38,7 @@ pub mod rating;
 pub mod remove;
 pub mod rename;
 pub mod render;
+pub mod sharp;
 pub mod sidecar;
 pub mod stack;
 pub mod tiff;

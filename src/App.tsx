@@ -69,6 +69,7 @@ function useNotice(notice: { text: string } | null): string | null {
     sidecarLocked: t.sidecarLockedNote,
     ratingFailed: `${t.ratingFailed}${why(detail)}`,
     noFace: t.noFace,
+    sharpestNone: t.sharpestNone,
     noFaceNoAf: t.noFaceNoAf,
     noFocusData: t.noFocusData,
     noLevelData: t.noLevelData,

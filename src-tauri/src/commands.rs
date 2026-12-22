@@ -796,6 +796,17 @@ pub async fn locate_eyes(app: AppHandle, path: String, af: Vec<AfBox>) -> CmdRes
     blocking(move || eyes_of(&app.state::<AppState>(), path, &af)).await
 }
 
+/// How sharp the frames of a burst are, to find the one to keep.
+#[tauri::command]
+pub async fn compare_sharpness(app: AppHandle, paths: Vec<String>) -> CmdResult<Option<crate::sharpest::Sharpness>> {
+    blocking(move || crate::sharpest::compare(&app.state::<AppState>(), &paths)).await
+}
+
+#[tauri::command]
+pub fn cancel_sharpness() {
+    crate::sharpest::cancel();
+}
+
 /// Develops a RAW at full resolution so `sift://localhost/dev` can serve it.
 #[tauri::command]
 pub async fn develop_raw(app: AppHandle, path: String) -> CmdResult<()> {

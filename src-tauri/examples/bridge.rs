@@ -71,6 +71,11 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
         "sync_xmp" => json(&commands::write_edits(state, &arg::<Vec<commands::XmpEdit>>(args, "edits")?)),
         "unlock_photos" => json(&commands::unlock_shots(state, &arg::<Vec<Vec<String>>>(args, "shots")?)?),
         "delete_photos" => json(&commands::delete_shots(state, &arg::<Vec<Vec<String>>>(args, "shots")?, arg(args, "forGood")?)?),
+        "compare_sharpness" => json(&sift_lib::sharpest::compare(state, &arg::<Vec<String>>(args, "paths")?)?),
+        "cancel_sharpness" => {
+            sift_lib::sharpest::cancel();
+            ok(Value::Null)
+        }
         "locate_eyes" => json(&commands::eyes_of(state, arg(args, "path")?, &arg::<Vec<sift_core::af::AfBox>>(args, "af")?)?),
         "load_session" => ok(commands::session_of(state, &arg::<String>(args, "folder")?)),
         "save_session" => json(&commands::store_session(state, &arg::<String>(args, "folder")?, arg(args, "session")?, arg::<Option<Vec<String>>>(args, "dirs")?.as_deref(), arg::<Option<bool>>(args, "settle")?.unwrap_or(false))?),

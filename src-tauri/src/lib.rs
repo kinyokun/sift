@@ -9,6 +9,7 @@ pub mod photos;
 pub mod protocol;
 pub mod quit;
 pub mod results;
+pub mod sharpest;
 pub mod state;
 pub mod transfer;
 pub mod update;
@@ -145,6 +146,8 @@ pub fn run() {
             commands::delete_photos,
             commands::unlock_photos,
             commands::locate_eyes,
+            commands::compare_sharpness,
+            commands::cancel_sharpness,
             commands::develop_raw,
             commands::cancel_task,
             commands::export_files,

@@ -6017,6 +6017,18 @@ button.crumb:hover {
   background: var(--scrim);
 }
 
+/* The sharpest frame of the burst. */
+.stack-strip-frames i.best {
+  right: 3px;
+  bottom: 3px;
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border-radius: var(--r-full);
+  background: var(--tint);
+}
+
 /* The frames of the stack on screen, above the dock. */
 .stack-strip-holder {
   position: absolute;
@@ -9648,6 +9660,10 @@ textarea.text {
   .wall-size,
   .stack-strip-label,
   .live-length {
+    display: none;
+  }
+
+  .stack-strip-action span {
     display: none;
   }
 
