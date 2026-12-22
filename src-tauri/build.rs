@@ -8,5 +8,10 @@ fn main() {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }
+    println!("cargo:rerun-if-changed=src/quit.m");
+    if target_os == "macos" {
+        cc::Build::new().file("src/quit.m").flag("-fobjc-arc").compile("siftquit");
+        println!("cargo:rustc-link-lib=framework=AppKit");
+    }
     tauri_build::build()
 }

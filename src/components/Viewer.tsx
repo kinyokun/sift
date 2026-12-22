@@ -8,9 +8,9 @@ import { editIn, editorMenu } from "../lib/editor";
 import { cycleLooks, importLooks, lookName as nameOfLook, lookPicker, saveCameraLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { tiltOf } from "../lib/level";
-import { APPLE, NO_KEYS, RATE_ACTIONS, actionFor, isTyping, keyCaps, keyOf, ratingOf, tagOf, type Action } from "../lib/shortcuts";
+import { APPLE, NO_KEYS, RATE_ACTIONS, actionFor, heldTooLong, isTyping, keyCaps, keyOf, ratingOf, tagOf, type Action } from "../lib/shortcuts";
 import { CURVE_PRESETS, LINEAR, encodeCurve, isLinear, parseCurve, type Point } from "../lib/curve";
-import { cropOf, curveOf, exposureOf, flagOf, lookOf, stackEnabled, turnOf, useStore, wheelModeOf } from "../lib/store";
+import { cropOf, curveOf, exposureOf, flagOf, lookOf, stackEnabled, turnOf, unsettledEdits, useStore, wheelModeOf } from "../lib/store";
 import { fitCrop, turnRect, turnedSize } from "../lib/turn";
 import { IconButton, Menu, NumberSlider, Stars, tipProps, type MenuItem } from "../ui/controls";
 import { Icon } from "../ui/Icon";
@@ -905,7 +905,13 @@ export function Viewer() {
     setDraftEv(null);
     setDraftCurve(null);
   }, [current?.id, flushPendingEv]);
-  useEffect(() => flushPendingEv, [flushPendingEv]);
+  useEffect(() => {
+    unsettledEdits.add(flushPendingEv);
+    return () => {
+      unsettledEdits.delete(flushPendingEv);
+      flushPendingEv();
+    };
+  }, [flushPendingEv]);
 
   const copyImage = () => {
     if (!current || mobile) return;
@@ -921,7 +927,7 @@ export function Viewer() {
   };
 
   const reveal = () => {
-    if (current && !mobile) revealItemInDir(current.id).catch((e) => useStore.getState().notify(String(e)));
+    if (current && !mobile) revealItemInDir(current.id).catch((e) => useStore.getState().notify(`error:${e}`));
   };
 
   // The slideshow takes the whole screen, and gives the window and the controls back as they were.
@@ -1073,6 +1079,7 @@ export function Viewer() {
       // Text chosen in the info panel is what the key copies.
       if (action === "copy" && getSelection()?.toString()) return;
       e.preventDefault();
+      if (heldTooLong(action, e)) return;
       // The slideshow goes on while photos are marked and turned past; anything else is looked at by hand.
       if (slideshow && !SLIDESHOW_KEEPS.includes(action) && ratingOf(action) === null && tagOf(action) === null) {
         stopSlideshow();
@@ -1084,16 +1091,12 @@ export function Viewer() {
       if (tagAt !== null) return toggleTag(tagAt);
       switch (action) {
         case "defer":
-          if (!e.repeat) st.defer([current.id]);
-          return;
+          return st.defer([current.id]);
         case "copyEdits":
-          if (!e.repeat) {
-            flushPendingEv();
-            st.copyEdits(current.id);
-          }
-          return;
+          flushPendingEv();
+          return st.copyEdits(current.id);
         case "pasteEdits":
-          if (!e.repeat && !crop && !live) st.pasteEdits([current.id]);
+          if (!crop && !live) st.pasteEdits([current.id]);
           return;
         case "tags":
           return openTags();
@@ -1167,8 +1170,7 @@ export function Viewer() {
         case "slideshow":
           return startSlideshow();
         case "copy":
-          if (!e.repeat) copyImage();
-          return;
+          return copyImage();
         case "reveal":
           return reveal();
       }

@@ -282,11 +282,11 @@ export type TagFolder = { tag: string; shots: number[] };
 
 /** Culling progress of one folder, saved continuously. */
 export type Session = {
-  // Never shared with other computers. File names are relative to this session root.
+  // Never shared with other computers, but for `viewed` and `later`. File names are relative to this session root.
   workspace?: {
-    query: string; camera: string | null; lens: string | null; focal: string | null; type: string;
-    selected: string[]; hidden: string[]; expanded: string[];
-    viewed: string[]; later: string[];
+    query?: string; camera?: string | null; lens?: string | null; focal?: string | null; type?: string;
+    selected?: string[]; hidden?: string[]; expanded?: string[];
+    viewed?: string[]; later?: string[];
     pass?: { stage: "unseen" | "later"; queue: string[]; current: string };
   };
   localRatings?: Record<string, number>;
@@ -339,6 +339,9 @@ export type SessionChanges = {
   tags?: Tag[];
   /** The whole custom order when another computer changed it, in [shotKey]s. */
   order?: string[];
+  /** Photos looked at, and those set aside for later. */
+  viewed?: Record<string, 1 | null>;
+  later?: Record<string, 1 | null>;
 };
 
 const RAW_EXTENSIONS = ["cr3", "cr2", "crm", "nef", "nefx", "nrw", "arw", "arq", "sr2", "srf", "dng", "raf", "orf", "rw2", "rwl", "pef", "3fr", "fff", "iiq", "erf", "srw", "x3f", "gpr"];
@@ -354,6 +357,14 @@ export const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
  * path from the opened folder, since two folders may each have a DSC_0001. */
 export const shotKey = (dir: string | undefined, path: string) => (dir ? `${dir}/${fileName(path)}` : fileName(path));
 
+const keysKept = new WeakMap<Item, string[]>();
+/** The [shotKey] of each file of a shot. Kept with the item: a large folder is filtered by them at every mark. */
+export function keysOf(item: Item): string[] {
+  let keys = keysKept.get(item);
+  if (!keys) keysKept.set(item, (keys = item.paths.map((p) => shotKey(item.dir, p))));
+  return keys;
+}
+
 /** A folder can reopen before the library loads. Isolate those first requests from older sessions. */
 const openingLibrary = Date.now().toString(36);
 
@@ -365,6 +376,19 @@ export function imageUrl(kind: ImageKind, path: string, version: number, edge = 
   const extra = (look ? `&l=${encodeURIComponent(look)}${versioned}` : "") + (sdr ? "&sdr=1" : "") + (evNorm ? `&ev=${evNorm}` : "") + (curve ? `&c=${curve}` : "");
   return `${convertFileSrc(kind, "sift")}?p=${encodeURIComponent(path)}&v=${version}&e=${edge}${extra}`;
 }
+
+/** What of a shot goes into its XMP; what is left out stays as it is. */
+export type XmpEdit = {
+  paths: string[];
+  /** Pick (1), reject (-1) or neither (0), as `xmp:Label`. */
+  flag?: number;
+  /** Names of tags, as `dc:subject`. */
+  tags?: string[];
+  /** Exposure compensation, RAW files only. */
+  ev?: number;
+  /** A tone curve, RAW files only; empty takes it off. */
+  curve?: string;
+};
 
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
@@ -393,15 +417,10 @@ export const api = {
   /** `edits` are each frame's look, exposure and crop; with `raw` the frames that have a RAW file are developed from it. */
   saveLivePhoto: (frames: string[], key: number, turn: number, heif: boolean, edits: LiveFrame[] = [], raw = false) =>
     invoke<string>("save_live_photo", { frames, key, turn, heif, edits, raw }),
-  setRating: (paths: string[], rating: number) => invoke<"embedded" | "sidecar">("set_rating", { paths, rating }),
-  /** Writes pick (1) / reject (-1) / clear (0) to standard `xmp:Label` (RAW always uses `.xmp` sidecar). */
-  syncXmpFlag: (paths: string[], flag: number) => invoke<"embedded" | "sidecar" | "none">("sync_xmp_flag", { paths, flag }),
-  /** Writes tag names to standard XMP `dc:subject` (RAW always uses `.xmp` sidecar). */
-  syncXmpTags: (paths: string[], tags: string[]) => invoke<"embedded" | "sidecar" | "none">("sync_xmp_tags", { paths, tags }),
-  /** Writes RAW exposure compensation (`crs:Exposure2012`) to `.xmp` sidecars (never modifies RAW files). */
-  syncXmpExposure: (paths: string[], ev: number) => invoke<"embedded" | "sidecar" | "none">("sync_xmp_exposure", { paths, ev }),
-  /** Writes a tone curve (`crs:ToneCurvePV2012`; null clears it) to `.xmp` sidecars (never modifies RAW files). */
-  syncXmpCurve: (paths: string[], curve: string | null) => invoke<"embedded" | "sidecar" | "none">("sync_xmp_curve", { paths, curve }),
+  /** Rates shots, each given as its files; for each where the stars went, or null when it failed. */
+  setRatings: (shots: { paths: string[]; rating: number }[]) => invoke<("embedded" | "sidecar" | null)[]>("set_ratings", { shots }),
+  /** Writes edits as standard XMP (a RAW file always gets a `.xmp` sidecar); resolves to how many shots failed. */
+  syncXmp: (edits: XmpEdit[]) => invoke<number>("sync_xmp", { edits }),
   /** Deletes shots, each given as its files: into the trash, or with `forGood` at once. `failed` are the shots,
    * by their place in the list, that are still there, and `reason` is why the first of them is. */
   deletePhotos: (shots: string[][], forGood: boolean) => invoke<{ failed: number[]; reason: string | null; locked?: number[] }>("delete_photos", { shots, forGood }),
@@ -483,8 +502,9 @@ export const api = {
   loadSession: (folder: string) => invoke<Partial<Session> | null>("load_session", { folder }),
   /** With `dirs` (the folders the photos are in, as `Item.dir`), also syncs the results files beside them;
    * gives what they had that `session` has not. */
-  saveSession: (folder: string, session: Partial<Session>, dirs: string[] | null = null) =>
-    invoke<SessionChanges | null>("save_session", { folder, session, dirs }),
+  /** `settle`: the folder is being left, so what may wait is written beside the photos too. */
+  saveSession: (folder: string, session: Partial<Session>, dirs: string[] | null = null, settle = false) =>
+    invoke<SessionChanges | null>("save_session", { folder, session, dirs, settle }),
   lastSession: () => invoke<string | null>("last_session"),
   setLastSession: (folder: string) => invoke<void>("set_last_session", { folder }),
   clearLastSession: () => invoke<void>("clear_last_session"),
@@ -510,5 +530,7 @@ export const api = {
   /** Throws away a downloaded release, so it is not put in place on quitting. */
   updateDiscard: () => invoke<void>("update_discard"),
   /** Tells the macOS menu bar which language the app is shown in. */
+  /** Answers `quit-requested`: at once with false, with true when everything is written. */
+  quitProgress: (done: boolean) => invoke<void>("quit_progress", { done }),
   setMenuLanguage: (lang: "zh" | "en") => invoke<void>("set_menu_language", { lang }),
 };

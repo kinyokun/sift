@@ -9,7 +9,7 @@ import { Row, Sheet, Toggle } from "../ui/controls";
 const RELEASES = "https://github.com/kinyokun/sift/releases/latest";
 
 function openReleases() {
-  openUrl(RELEASES).catch((e) => useStore.getState().notify(String(e)));
+  openUrl(RELEASES).catch((e) => useStore.getState().notify(`error:${e}`));
 }
 
 /** `code`, **bold** and [links](…) of a line of Markdown; a link keeps only its text. */

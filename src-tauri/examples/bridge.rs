@@ -67,16 +67,13 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
         "group_shots" => json(&commands::stacks_of(state, &arg::<Vec<String>>(args, "paths")?)),
         "live_photo_pace" => json(&commands::live_pace(state, &arg::<Vec<String>>(args, "frames")?)),
         "save_live_photo" => json(&commands::live_photo(state, &arg::<Vec<String>>(args, "frames")?, arg(args, "key")?, arg::<Option<u8>>(args, "turn")?.unwrap_or(0), arg::<Option<bool>>(args, "heif")?.unwrap_or(false), &arg::<Option<Vec<commands::LiveFrame>>>(args, "edits")?.unwrap_or_default(), arg::<Option<bool>>(args, "raw")?.unwrap_or(false), |_| {})?),
-        "set_rating" => json(&commands::rate(state, &arg::<Vec<String>>(args, "paths")?, arg(args, "rating")?)?),
-        "sync_xmp_flag" => json(&commands::write_xmp_flag(state, &arg::<Vec<String>>(args, "paths")?, arg(args, "flag")?)?),
-        "sync_xmp_tags" => json(&commands::write_xmp_tags(state, &arg::<Vec<String>>(args, "paths")?, &arg::<Vec<String>>(args, "tags")?)?),
-        "sync_xmp_exposure" => json(&commands::write_xmp_exposure(state, &arg::<Vec<String>>(args, "paths")?, arg(args, "ev")?)?),
-        "sync_xmp_curve" => json(&commands::write_xmp_curve(state, &arg::<Vec<String>>(args, "paths")?, arg::<Option<String>>(args, "curve")?.as_deref())?),
+        "set_ratings" => json(&commands::rate_all(state, &arg::<Vec<commands::Rated>>(args, "shots")?)),
+        "sync_xmp" => json(&commands::write_edits(state, &arg::<Vec<commands::XmpEdit>>(args, "edits")?)),
         "unlock_photos" => json(&commands::unlock_shots(state, &arg::<Vec<Vec<String>>>(args, "shots")?)?),
         "delete_photos" => json(&commands::delete_shots(state, &arg::<Vec<Vec<String>>>(args, "shots")?, arg(args, "forGood")?)?),
         "locate_eyes" => json(&commands::eyes_of(state, arg(args, "path")?, &arg::<Vec<sift_core::af::AfBox>>(args, "af")?)?),
         "load_session" => ok(commands::session_of(state, &arg::<String>(args, "folder")?)),
-        "save_session" => json(&commands::store_session(state, &arg::<String>(args, "folder")?, arg(args, "session")?, arg::<Option<Vec<String>>>(args, "dirs")?.as_deref())?),
+        "save_session" => json(&commands::store_session(state, &arg::<String>(args, "folder")?, arg(args, "session")?, arg::<Option<Vec<String>>>(args, "dirs")?.as_deref(), arg::<Option<bool>>(args, "settle")?.unwrap_or(false))?),
         "last_session" => json(&commands::last_folder(state)),
         "set_last_session" => {
             commands::remember_folder(state, &arg::<String>(args, "folder")?)?;
@@ -173,7 +170,7 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
             println!("{cmd} {}", serde_json::to_string(args).unwrap_or_default());
             ok(Value::Null)
         }
-        "clear_cache" | "cancel_task" | "transfer_stop" | "develop_raw" | "set_menu_language" => ok(Value::Null),
+        "clear_cache" | "cancel_task" | "transfer_stop" | "develop_raw" | "set_menu_language" | "quit_progress" => ok(Value::Null),
         "list_albums" => ok(json!([])),
         "export_framed" => json(&commands::frame_files(state, &arg(args, "request")?, |_| {})?),
         "transfer_start" => {

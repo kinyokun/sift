@@ -21,6 +21,8 @@ const photo = (i) => {
   return { name, id, paths: [id], size: 100, raw: false, dir: "", mtime: 0 };
 };
 function setup(t) {
+  // Its timer belongs to the clock of the test before, which this one must not touch.
+  state().dismissAlert();
   t.mock.timers.enable({ apis: ["setTimeout"] });
   useStore.setState({ folder: null, settings: { ...state().settings, localOnly: false, folderResults: true, xmpSync: false } });
   const saves = [];
@@ -33,8 +35,8 @@ function setup(t) {
     groupShots: async () => [],
     keptBriefs: async () => [],
     readBriefs: async (paths) => paths.map(() => ({ rating: 0 })),
-    saveSession: async (path, session, dirs) => {
-      saves.push({ session, dirs });
+    saveSession: async (path, session, dirs, settle) => {
+      saves.push({ session, dirs, settle });
       return null;
     },
   });
@@ -95,6 +97,37 @@ test("a slow share cannot be overwritten by a queued stale autosave and newer ed
   assert.deepEqual(saves[1].session.flags, expected);
 });
 
+test("photos looked at and set aside elsewhere come in without undoing what happened here meanwhile", async (t) => {
+  const { advance, saves } = setup(t);
+  api.scanFolder = async () => [0, 1, 2, 3].map(photo);
+  const save = api.saveSession;
+  // Another computer looked at 0 and 1 and set 1 aside.
+  api.saveSession = async (...args) => (await save(...args), saves.length === 1 ? { viewed: { "0.jpg": 1, "1.jpg": 1 }, later: { "1.jpg": 1 } } : null);
+  await state().openFolder(folder);
+  assert.deepEqual([[...state().viewed], Object.keys(state().later)], [["0.jpg", "1.jpg"], ["1.jpg"]]);
+
+  await advance(300);
+  assert.deepEqual(saves.at(-1).session.workspace.viewed, ["0.jpg", "1.jpg"]);
+
+  // A slow answer about 1 and 3, while 1 is decided and 2 is set aside here.
+  const answer = Promise.withResolvers();
+  api.saveSession = async (...args) => (await save(...args), saves.at(-1).slow = true, saves.filter((s) => s.slow).length === 1 ? answer.promise : null);
+  state().openViewer(folder + "/2.jpg");
+  await advance(300);
+  state().defer([folder + "/2.jpg"]);
+  state().flag([folder + "/1.jpg"], 1);
+  answer.resolve({ viewed: { "3.jpg": 1 }, later: { "3.jpg": 1 } });
+  await advance(300);
+  assert.deepEqual(Object.keys(state().later).sort(), ["2.jpg", "3.jpg"]);
+  assert.deepEqual([...state().viewed].sort(), ["0.jpg", "1.jpg", "2.jpg", "3.jpg"]);
+  await advance(300);
+  assert.deepEqual(saves.at(-1).session.workspace.later.sort(), ["2.jpg", "3.jpg"]);
+  assert.equal(saves.at(-1).settle, false);
+  state().closeFolder();
+  await advance(0);
+  assert.equal(saves.at(-1).settle, true, "leaving the folder writes what waited");
+});
+
 test("failed shared writes get another attempt without editing", async (t) => {
   const { advance, saves } = setup(t);
   const save = api.saveSession;
@@ -103,7 +136,7 @@ test("failed shared writes get another attempt without editing", async (t) => {
     return saves.length <= 2 ? { resultsPending: true } : null;
   };
   await state().openFolder(folder);
-  assert.equal(state().toast.text, "resultsPending");
+  assert.equal(state().alert.text, "resultsPending");
   await advance(250);
   await advance(10000);
   assert.equal(saves.length, 3);
@@ -144,7 +177,7 @@ test("installing an update waits for both metadata and the resulting save", asyn
   await state().openFolder(folder);
   const rating = Promise.withResolvers(), saved = Promise.withResolvers();
   const events = [];
-  api.setRating = async () => { events.push("rating"); return rating.promise; };
+  api.setRatings = async () => { events.push("rating"); return rating.promise; };
   api.saveSession = async () => { events.push("save"); return saved.promise; };
   api.updateInstall = async () => { events.push("install"); };
   const edit = state().rate([photo(0).id], 5);
@@ -152,7 +185,7 @@ test("installing an update waits for both metadata and the resulting save", asyn
   const install = state().installUpdate();
   await advance(0);
   assert.deepEqual(events, ["rating"]);
-  rating.resolve("embedded");
+  rating.resolve(["embedded"]);
   await edit;
   await advance(0);
   assert.deepEqual(events, ["rating", "save"]);
@@ -169,7 +202,7 @@ test("a failed local save retains incoming changes for its retry", async (t) => 
     return saves.length === 1 ? { sessionFailed: true, flags: { "0.jpg": 1 } } : null;
   };
   await state().openFolder(folder);
-  assert.equal(state().toast.text, "sessionFailed");
+  assert.equal(state().alert.text, "sessionFailed");
   await advance(250);
   assert.deepEqual(saves[1].session.flags, { "0.jpg": 1 });
 });
@@ -225,8 +258,7 @@ test("a queued XMP job cannot publish tags entered after switching to local mode
   await state().openFolder(folder);
   const gate = Promise.withResolvers();
   const writes = [];
-  api.syncXmpFlag = async (paths) => { writes.push(paths); await gate.promise; };
-  api.syncXmpTags = async (_, tags) => { writes.push(tags); };
+  api.syncXmp = async (edits) => { writes.push(edits); await gate.promise; return 0; };
   state().setSettings({ xmpSync: true });
   state().flag([photo(0).id, photo(1).id], 1);
   await setImmediate();
@@ -235,7 +267,7 @@ test("a queued XMP job cannot publish tags entered after switching to local mode
   state().tag([photo(0).id], state().addTag("Private"));
   gate.resolve();
   await state().flushEdits();
-  assert.deepEqual(writes, [[photo(0).id]]);
+  assert.deepEqual(writes, [[0, 1].map((i) => ({ paths: [photo(i).id], flag: 1 }))]);
 });
 
 test("local grades undo to no override and paired files keep distinct write-back values", async (t) => {
@@ -243,7 +275,7 @@ test("local grades undo to no override and paired files keep distinct write-back
   const a = photo(0);
   const raw = "/test/0.NEF";
   const calls = [];
-  api.setRating = async (paths, stars) => { calls.push([paths, stars]); return "embedded"; };
+  api.setRatings = async (shots) => shots.map(({ paths, rating }) => { calls.push([paths, rating]); return "embedded"; });
   api.scanFolder = async () => [a, { ...photo(1), id: raw, name: "0.NEF", paths: [raw] }];
   state().setSettings({ localOnly: true });
   await state().openFolder(folder);
@@ -268,10 +300,10 @@ test("rapid ratings use the last committed value for undo, and a failed undo is 
   let disk = 1;
   let refused = true;
   api.readBriefs = async () => [{ rating: disk }];
-  api.setRating = async (_, value) => {
-    if (value === 4 || (refused && value === 1)) throw Error("offline");
-    disk = value;
-    return "embedded";
+  api.setRatings = async ([{ rating }]) => {
+    if (rating === 4 || (refused && rating === 1)) return [null];
+    disk = rating;
+    return ["embedded"];
   };
   await state().openFolder(folder);
   await Promise.all([state().rate([id], 4), state().rate([id], 5)]);
@@ -344,7 +376,7 @@ test("an unsuccessful file rating keeps a previously rated photo set aside", asy
   const { saves } = setup(t);
   const { passOf } = await import("../src/lib/store.ts");
   api.readBriefs = async (paths) => paths.map(() => ({ rating: 3 }));
-  api.setRating = async () => { throw Error("offline"); };
+  api.setRatings = async () => { throw Error("offline"); };
   await state().openFolder(folder);
   state().defer([photo(0).id]);
   await state().rate([photo(0).id], 4);
@@ -355,12 +387,43 @@ test("an unsuccessful file rating keeps a previously rated photo set aside", asy
   assert.deepEqual(saves.at(-1).session.workspace.later, ["0.jpg"]);
 });
 
+test("a batch that partly fails keeps the stars that were written and reports the rest", async (t) => {
+  setup(t);
+  const calls = [];
+  api.scanFolder = async () => Array.from({ length: 500 }, (_, i) => photo(i));
+  api.readBriefs = async (paths) => paths.map(() => ({ rating: 2 }));
+  api.setRatings = async (shots) => { calls.push(shots.length); return shots.map((_, i) => (i % 100 ? "embedded" : null)); };
+  await state().openFolder(folder);
+  await state().rate(state().items.map((it) => it.id), 4);
+  assert.deepEqual(calls, [500]);
+  assert.equal(Object.values(state().ratings).filter((r) => r === 4).length, 495);
+  assert.deepEqual(Object.keys(state().failedRatings), [0, 100, 200, 300, 400].map((i) => photo(i).id));
+  assert.equal(state().ratings[photo(100).id], 2);
+  assert.equal(state().alert.text, "ratingPartial:495,5");
+  assert.equal(state().pendingRatings, 0);
+});
+
+test("a failure stays on screen while other notices come and go", async (t) => {
+  setup(t);
+  state().notify("error:Permission denied (os error 13)");
+  state().notify("undone");
+  t.mock.timers.tick(3000);
+  assert.equal(state().toast, null);
+  assert.ok(state().alert);
+  state().holdAlert(true);
+  t.mock.timers.tick(60000);
+  assert.ok(state().alert);
+  state().holdAlert(false);
+  t.mock.timers.tick(12000);
+  assert.equal(state().alert, null);
+});
+
 test("undo and redo of a committed rating also restore and clear the explicit second-pass mark", async (t) => {
   setup(t);
   const { passOf } = await import("../src/lib/store.ts");
   let disk = 3;
   api.readBriefs = async (paths) => paths.map(() => ({ rating: disk }));
-  api.setRating = async (_, value) => { disk = value; return "embedded"; };
+  api.setRatings = async ([{ rating }]) => { disk = rating; return ["embedded"]; };
   await state().openFolder(folder);
   state().defer([photo(0).id]);
   await state().rate([photo(0).id], 4);

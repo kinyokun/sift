@@ -4734,6 +4734,7 @@ dependencies = [
  "axum",
  "cc",
  "clipboard-win",
+ "crc32fast",
  "dispatch2",
  "drag",
  "flate2",

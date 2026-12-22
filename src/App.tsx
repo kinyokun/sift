@@ -10,8 +10,10 @@ import { Viewer } from "./components/Viewer";
 import { Welcome, openFile } from "./components/Welcome";
 import { WindowTitlebar } from "./components/WindowTitlebar";
 import { api } from "./lib/api";
+import { listen } from "@tauri-apps/api/event";
+import { reasonOf } from "./lib/errors";
 import { resolveLang, stringsFor, useT } from "./lib/i18n";
-import { actionFor, isTyping } from "./lib/shortcuts";
+import { actionFor, heldTooLong, isTyping } from "./lib/shortcuts";
 import { folderName, framesOf, visibleEntries, useStore } from "./lib/store";
 import { PasteEdits } from "./sheets/PasteEdits";
 import { DeleteSheet } from "./sheets/Delete";
@@ -29,14 +31,16 @@ const FindRawSheet = lazy(() => import("./sheets/Export").then((m) => ({ default
 const RenameSheet = lazy(() => import("./sheets/Export").then((m) => ({ default: m.RenameSheet })));
 const TransferSheet = lazy(() => import("./sheets/Export").then((m) => ({ default: m.TransferSheet })));
 
-/** Toasts are raised with short codes so the store stays free of UI text. */
-function Toast() {
+/** Notices are raised with short codes so the store stays free of UI text. */
+function useNotice(notice: { text: string } | null): string | null {
   const t = useT();
-  const toast = useStore((s) => s.toast);
   const bin = t.trashName(useStore((s) => s.info?.platform === "macos"));
-  if (!toast) return null;
-  const [code, detail] = toast.text.split(/:(.*)/s);
+  if (!notice) return null;
+  const [code, detail] = notice.text.split(/:(.*)/s);
+  const why = (reason?: string) => (reason ? ` · ${reasonOf(reason, t)}` : "");
   const known: Record<string, string> = {
+    error: `${t.notDone}${why(detail)}`,
+    quitHeld: t.quitHeld,
     recipeMissing: t.recipeMissing,
     recipeNone: t.recipeNone,
     recipeTargetChanged: t.recipeTargetChanged,
@@ -63,7 +67,7 @@ function Toast() {
     noRedo: t.noRedo,
     sidecar: t.sidecarNote,
     sidecarLocked: t.sidecarLockedNote,
-    ratingFailed: `${t.ratingFailed}${detail ? ` · ${detail}` : ""}`,
+    ratingFailed: `${t.ratingFailed}${why(detail)}`,
     noFace: t.noFace,
     noFaceNoAf: t.noFaceNoAf,
     noFocusData: t.noFocusData,
@@ -82,11 +86,11 @@ function Toast() {
     tagTaken: t.tagTaken,
     livePhotoSaved: t.livePhotoSaved(detail ?? ""),
     livePhotoSavedElsewhere: t.livePhotoSavedElsewhere(detail ?? ""),
-    livePhotoFailed: `${t.livePhotoFailed}${detail ? ` · ${detail}` : ""}`,
+    livePhotoFailed: `${t.livePhotoFailed}${why(detail)}`,
     savingToPhotos: t.savingToPhotos,
     savedToPhotos: (([n, live]) => t.savedToPhotos(Number(n) || 0, Number(live) || 0))((detail ?? "").split(",")),
     photosDenied: t.photosDenied,
-    photosFailed: `${t.photosFailed}${detail ? ` · ${detail}` : ""}`,
+    photosFailed: `${t.photosFailed}${why(detail)}`,
     shortcutClash: t.shortcutClash(t.actions[detail as keyof typeof t.actions] ?? detail ?? ""),
     refreshed: (([added, removed]) => t.refreshed(Number(added) || 0, Number(removed) || 0))((detail ?? "").split(",")),
     refreshedSame: t.refreshedSame,
@@ -95,27 +99,50 @@ function Toast() {
       `${forGood === "1" ? t.deletedForGood(Number(n) || 0) : t.deleted(Number(n) || 0, bin)}${Number(kept) ? ` · ${t.lockedKept(Number(kept))}` : ""}`)((detail ?? "").split(",")),
     lockedKept: t.lockedKept(Number(detail) || 0),
     unlocked: t.unlocked(Number(detail) || 0),
-    unlockFailed: (([n, why]) => `${t.unlockFailed(Number(n) || 0)}${why ? ` · ${why}` : ""}`)((detail ?? "").split(/,(.*)/s)),
-    deleteFailed: (([n, why]) => `${t.deleteFailed(Number(n) || 0)}${why ? ` · ${why}` : ""}`)((detail ?? "").split(/,(.*)/s)),
+    unlockFailed: (([n, reason]) => `${t.unlockFailed(Number(n) || 0)}${why(reason)}`)((detail ?? "").split(/,(.*)/s)),
+    deleteFailed: (([n, reason]) => `${t.deleteFailed(Number(n) || 0)}${why(reason)}`)((detail ?? "").split(/,(.*)/s)),
     notImage: t.notImage(detail ?? ""),
     notFound: t.notFound(detail ?? ""),
     photosLibrary: t.photosLibraryNotice,
     copyingImage: t.copyingImage,
     copied: t.imageCopied,
     filesCopied: t.filesCopied(Number(detail)),
-    copyFilesFailed: `${t.copyFilesFailed}${detail ? ` · ${detail}` : ""}`,
+    copyFilesFailed: `${t.copyFilesFailed}${why(detail)}`,
     copyTextFailed: t.copyTextFailed,
     copiedValue: t.valueCopied,
-    copyFailed: `${t.copyFailed}${detail ? ` · ${detail}` : ""}`,
+    copyFailed: `${t.copyFailed}${why(detail)}`,
     slideshow: t.slideshowStarted,
     orderHint: t.orderHint,
     renamed: t.renamed(Number(detail) || 0),
     renameUndone: t.renameUndone(Number(detail) || 0),
-    renameFailed: `${t.renameFailed}${detail ? ` · ${detail}` : ""}`,
+    renameFailed: `${t.renameFailed}${why(detail)}`,
   };
+  return known[code] ?? notice.text;
+}
+
+function Notices() {
+  const t = useT();
+  const toast = useStore((s) => s.toast);
+  const alert = useStore((s) => s.alert);
+  const said = useNotice(toast);
+  const warned = useNotice(alert);
+  const { holdAlert, dismissAlert } = useStore.getState();
   return (
-    <div className="toast solid" role="status" key={toast.id}>
-      {known[code] ?? toast.text}
+    <div className="toasts">
+      {alert && (
+        <div className="toast alert solid" role="alert" key={`a${alert.id}`} onPointerEnter={() => holdAlert(true)} onPointerLeave={() => holdAlert(false)}>
+          <Icon name="clip" size={15} />
+          <span>{warned}</span>
+          <button className="icon-button" aria-label={t.close} onClick={dismissAlert}>
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+      )}
+      {toast && (
+        <div className="toast solid" role="status" key={toast.id}>
+          {said}
+        </div>
+      )}
     </div>
   );
 }
@@ -156,15 +183,27 @@ export function App() {
 
   // Tauri awaits this callback before destroying the window. Keep the normal
   // close path for mobile and for a second close if a network volume hangs.
+  // Quitting on macOS does not close the window; it asks in its own way (`quit.rs`).
   useEffect(() => {
     let closing = false;
-    const off = getCurrentWindow().onCloseRequested(async () => {
-      const st = useStore.getState();
-      if (closing || st.info?.mobile) return;
-      closing = true;
-      await st.flushEdits();
-    }).catch(() => null);
-    return () => { void off.then((f) => f?.()); };
+    const held = () => useStore.getState().notify("quitHeld");
+    const off = [
+      getCurrentWindow().onCloseRequested(async () => {
+        const st = useStore.getState();
+        if (closing || st.info?.mobile) return;
+        closing = true;
+        const slow = window.setTimeout(held, 3000);
+        await st.flushEdits();
+        window.clearTimeout(slow);
+      }),
+      listen("quit-requested", async () => {
+        await api.quitProgress(false);
+        await useStore.getState().flushEdits().catch(() => {});
+        await api.quitProgress(true);
+      }),
+      listen("quit-held", held),
+    ].map((listening) => listening.catch(() => null));
+    return () => off.forEach((o) => void o.then((f) => f?.()));
   }, []);
 
   // The menu bar on macOS is made outside the window.
@@ -228,6 +267,8 @@ export function App() {
         return;
       }
       const action = actionFor(st.settings.keys, e);
+      // Only for what is handled here: a held Tab, say, still has to move through a sheet.
+      if (action && ["copyEdits", "pasteEdits", "defer", "refresh", "openFile", "fullscreen", "help"].includes(action) && heldTooLong(action, e)) return e.preventDefault();
       if (!st.sheet && !st.viewer && st.folder && (action === "copyEdits" || action === "pasteEdits" || action === "defer")) {
         e.preventDefault();
         const items = framesOf(visibleEntries(st), st.selection.length ? st.selection : st.cursor ? [st.cursor] : []);
@@ -298,7 +339,7 @@ export function App() {
       )}
       <CommandPalette />
       <ActionHud />
-      <Toast />
+      <Notices />
       <WindowTitlebar />
       <Tips />
     </>

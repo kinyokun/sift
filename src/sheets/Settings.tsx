@@ -44,7 +44,7 @@ const DOUBLE_CLICKS: Settings["doubleClick"][] = ["zoom", "back"];
 const SLIDESHOW_SECONDS = [2, 3, 5, 10];
 
 function openLink(url: string) {
-  openUrl(url).catch((e) => useStore.getState().notify(String(e)));
+  openUrl(url).catch((e) => useStore.getState().notify(`error:${e}`));
 }
 
 /** Local text only. Open the feedback link only on request. */

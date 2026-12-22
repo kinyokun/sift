@@ -1,3 +1,4 @@
+use crate::briefs;
 use crate::protocol;
 use crate::results;
 use crate::state::{path_hash, AppState};
@@ -517,9 +518,71 @@ pub fn rate(state: &AppState, paths: &[String], rating: u8) -> CmdResult<rating:
     Ok(stored)
 }
 
+/// Files written at once. A share answers a small write in one round trip or
+/// more, during which nothing is computed.
+const WRITERS: usize = 8;
+
+/// Runs `write` on many shots, given by their files, a few at a time. Shots
+/// named alike in a folder may share a sidecar, so they are written in turn.
+fn write_shots<S: Sync, T: Send>(shots: &[S], paths: impl Fn(&S) -> &[String] + Sync, write: impl Fn(&S) -> T + Sync) -> Vec<T> {
+    let mut runs: Vec<Vec<usize>> = Vec::new();
+    let mut run_of: HashMap<PathBuf, usize> = HashMap::new();
+    for (i, shot) in shots.iter().enumerate() {
+        let name = paths(shot).first().map(|p| PathBuf::from(p.to_lowercase()).with_extension("")).unwrap_or_default();
+        let run = *run_of.entry(name).or_insert_with(|| {
+            runs.push(Vec::new());
+            runs.len() - 1
+        });
+        runs[run].push(i);
+    }
+    let mut out: Vec<(usize, T)> = briefs::each(&runs, WRITERS, |run| run.iter().map(|&i| (i, write(&shots[i]))).collect::<Vec<_>>()).into_iter().flatten().collect();
+    out.sort_by_key(|(i, _)| *i);
+    out.into_iter().map(|(_, v)| v).collect()
+}
+
+#[derive(serde::Deserialize)]
+pub struct Rated {
+    paths: Vec<String>,
+    rating: u8,
+}
+
+/// Rates many shots. Where each was stored, or nothing for one that failed.
+pub fn rate_all(state: &AppState, shots: &[Rated]) -> Vec<Option<rating::Stored>> {
+    write_shots(shots, |s| &s.paths, |s| rate(state, &s.paths, s.rating).ok())
+}
+
 #[tauri::command]
-pub async fn set_rating(app: AppHandle, paths: Vec<String>, rating: u8) -> CmdResult<rating::Stored> {
-    blocking(move || rate(&app.state::<AppState>(), &paths, rating)).await
+pub async fn set_ratings(app: AppHandle, shots: Vec<Rated>) -> CmdResult<Vec<Option<rating::Stored>>> {
+    blocking(move || Ok(rate_all(&app.state::<AppState>(), &shots))).await
+}
+
+/// What of a shot is written as standard XMP; what is left out stays as it is.
+#[derive(serde::Deserialize)]
+pub struct XmpEdit {
+    paths: Vec<String>,
+    flag: Option<i8>,
+    tags: Option<Vec<String>>,
+    ev: Option<f32>,
+    /// Empty takes the curve off.
+    curve: Option<String>,
+}
+
+fn write_edit(state: &AppState, e: &XmpEdit) -> CmdResult<()> {
+    let flag = e.flag.map(|v| write_xmp_flag(state, &e.paths, v).map(drop));
+    let tags = e.tags.as_ref().map(|v| write_xmp_tags(state, &e.paths, v).map(drop));
+    let ev = e.ev.map(|v| write_xmp_exposure(state, &e.paths, v).map(drop));
+    let curve = e.curve.as_ref().map(|v| write_xmp_curve(state, &e.paths, Some(v.as_str()).filter(|v| !v.is_empty())).map(drop));
+    [flag, tags, ev, curve].into_iter().flatten().collect()
+}
+
+/// Writes the edits of many shots; how many of them failed.
+pub fn write_edits(state: &AppState, edits: &[XmpEdit]) -> usize {
+    write_shots(edits, |e| &e.paths, |e| write_edit(state, e)).into_iter().filter(Result::is_err).count()
+}
+
+#[tauri::command]
+pub async fn sync_xmp(app: AppHandle, edits: Vec<XmpEdit>) -> CmdResult<usize> {
+    blocking(move || Ok(write_edits(&app.state::<AppState>(), &edits))).await
 }
 
 /// Syncs pick (1) / reject (-1) / clear (0) to standard XMP `xmp:Label`
@@ -537,11 +600,6 @@ pub fn write_xmp_flag(state: &AppState, paths: &[String], flag: i8) -> CmdResult
     Ok(stored)
 }
 
-#[tauri::command]
-pub async fn sync_xmp_flag(app: AppHandle, paths: Vec<String>, flag: i8) -> CmdResult<rating::Stored> {
-    blocking(move || write_xmp_flag(&app.state::<AppState>(), &paths, flag)).await
-}
-
 /// Syncs tag names to standard XMP `dc:subject` keywords for every file of a
 /// shot. RAW files are never rewritten; they write to a `.xmp` sidecar.
 pub fn write_xmp_tags(state: &AppState, paths: &[String], tags: &[String]) -> CmdResult<rating::Stored> {
@@ -554,11 +612,6 @@ pub fn write_xmp_tags(state: &AppState, paths: &[String], tags: &[String]) -> Cm
         state.invalidate_stat(&checked);
     }
     Ok(stored)
-}
-
-#[tauri::command]
-pub async fn sync_xmp_tags(app: AppHandle, paths: Vec<String>, tags: Vec<String>) -> CmdResult<rating::Stored> {
-    blocking(move || write_xmp_tags(&app.state::<AppState>(), &paths, &tags)).await
 }
 
 /// Syncs RAW exposure compensation (`crs:Exposure2012`) to `.xmp` sidecars for
@@ -579,11 +632,6 @@ pub fn write_xmp_exposure(state: &AppState, paths: &[String], ev: f32) -> CmdRes
     Ok(stored)
 }
 
-#[tauri::command]
-pub async fn sync_xmp_exposure(app: AppHandle, paths: Vec<String>, ev: f32) -> CmdResult<rating::Stored> {
-    blocking(move || write_xmp_exposure(&app.state::<AppState>(), &paths, ev)).await
-}
-
 /// Syncs a tone curve (`crs:ToneCurvePV2012`; none clears it) to the `.xmp`
 /// sidecars of the RAW files in a shot. Never modifies RAW image files themselves.
 pub fn write_xmp_curve(state: &AppState, paths: &[String], curve: Option<&str>) -> CmdResult<rating::Stored> {
@@ -600,11 +648,6 @@ pub fn write_xmp_curve(state: &AppState, paths: &[String], curve: Option<&str>) 
         state.invalidate_stat(&checked);
     }
     Ok(stored)
-}
-
-#[tauri::command]
-pub async fn sync_xmp_curve(app: AppHandle, paths: Vec<String>, curve: Option<String>) -> CmdResult<rating::Stored> {
-    blocking(move || write_xmp_curve(&app.state::<AppState>(), &paths, curve.as_deref())).await
 }
 
 /// Deletes shots, each given as its files (a Live Photo's movie among them):
@@ -1763,7 +1806,7 @@ pub fn session_of(state: &AppState, folder: &str) -> serde_json::Value {
 /// Stores a folder's progress. With `dirs`
 /// (the folders its photos are in), the results files beside them are synced too
 /// ([`results::sync`]); what they had that the session had not comes back, and is stored with it.
-pub fn store_session(state: &AppState, folder: &str, mut session: serde_json::Value, dirs: Option<&[String]>) -> CmdResult<Option<serde_json::Value>> {
+pub fn store_session(state: &AppState, folder: &str, mut session: serde_json::Value, dirs: Option<&[String]>, settle: bool) -> CmdResult<Option<serde_json::Value>> {
     let root = Path::new(folder);
     let dirs = dirs.filter(|dirs| !dirs.is_empty());
     let previous = std::cell::OnceCell::new();
@@ -1776,7 +1819,7 @@ pub fn store_session(state: &AppState, folder: &str, mut session: serde_json::Va
             session["pendingResults"] = pending.clone();
         }
     }
-    let mut changes = dirs.and_then(|dirs| results::sync(state, root, &session, dirs, last_shared));
+    let mut changes = dirs.and_then(|dirs| results::sync(state, root, &session, dirs, settle, last_shared));
     // Keep retry bases in the local session only, not in the UI response
     // or in the shared files themselves.
     let pending = if dirs.is_some() {
@@ -1833,8 +1876,8 @@ pub fn load_session(state: State<AppState>, folder: String) -> serde_json::Value
 }
 
 #[tauri::command]
-pub async fn save_session(app: AppHandle, folder: String, session: serde_json::Value, dirs: Option<Vec<String>>) -> CmdResult<Option<serde_json::Value>> {
-    blocking(move || store_session(&app.state::<AppState>(), &folder, session, dirs.as_deref())).await
+pub async fn save_session(app: AppHandle, folder: String, session: serde_json::Value, dirs: Option<Vec<String>>, settle: Option<bool>) -> CmdResult<Option<serde_json::Value>> {
+    blocking(move || store_session(&app.state::<AppState>(), &folder, session, dirs.as_deref(), settle.unwrap_or(false))).await
 }
 
 #[tauri::command]
@@ -2143,6 +2186,55 @@ pub async fn import_files(app: AppHandle, sources: Vec<String>, album: String) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_shots_are_written_at_once_but_never_two_of_one_sidecar() {
+        let shots: Vec<Vec<String>> = (0..200).map(|i| vec![format!("/a/{}.{}", i / 4, ["NEF", "JPG", "nef", "HEIC"][i % 4])]).collect();
+        let busy = std::sync::Mutex::new(std::collections::HashSet::new());
+        let most = std::sync::atomic::AtomicUsize::new(0);
+        let out = write_shots(&shots, |s| s, |s| {
+            let name = Path::new(&s[0]).with_extension("");
+            {
+                let mut busy = busy.lock().unwrap();
+                assert!(busy.insert(name.clone()), "{name:?} written twice at once");
+                most.fetch_max(busy.len(), AtomicOrdering::Relaxed);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            busy.lock().unwrap().remove(&name);
+            s[0].clone()
+        });
+        assert_eq!(out, shots.concat());
+        let most = most.into_inner();
+        assert!((2..=WRITERS).contains(&most), "{most}");
+    }
+
+    #[test]
+    fn rating_many_reports_each_and_reads_back() {
+        let root = std::env::temp_dir().join(format!("sift-rate-{}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let state = AppState::new(root.join("cache"), root.join("data"));
+        state.allow(&root);
+        let jpeg = preview::encode_jpeg(&image::RgbImage::new(64, 48), 90).unwrap();
+        let shot = |i: usize| root.join(format!("{i}.jpg"));
+        for i in 0..40 {
+            fs::write(shot(i), &jpeg).unwrap();
+        }
+        fs::remove_file(shot(7)).unwrap();
+        let shots: Vec<Rated> = (0..40).map(|i| Rated { paths: vec![shot(i).to_string_lossy().into_owned()], rating: (i % 5 + 1) as u8 }).collect();
+        let stored = rate_all(&state, &shots);
+        let edits: Vec<XmpEdit> = (0..40)
+            .map(|i| XmpEdit { paths: vec![shot(i).to_string_lossy().into_owned()], flag: Some(1), tags: Some(vec!["客户".into()]), ev: Some(1.0), curve: None })
+            .collect();
+        assert_eq!(write_edits(&state, &edits), 1);
+        for (i, stored) in stored.iter().enumerate() {
+            assert_eq!(stored.is_none(), i == 7, "{i}");
+            if i != 7 {
+                let brief = meta::brief(&shot(i)).unwrap();
+                assert_eq!((brief.rating, brief.flag, brief.subjects.as_slice()), ((i % 5 + 1) as u8, Some(1), &["客户".to_string()][..]), "{i}");
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn export_portrait_crop_follows_edits_before_resizing() {
