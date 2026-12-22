@@ -323,6 +323,8 @@ export type Session = {
   tagFilter?: string[];
   /** The order the photos were arranged in by hand, by file name ([shotKey]). */
   order?: string[];
+  /** Camera -> seconds its clock is moved by when the grid is sorted by time. Kept on this computer. */
+  clocks?: Record<string, number>;
 };
 
 /** What the results files beside the photos had that a session had not: keys to set, or to take out (`null`),

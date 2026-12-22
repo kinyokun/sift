@@ -340,6 +340,7 @@ export function Library() {
       items: st.items,
       ratings: st.ratings,
       dates: st.dates,
+      clocks: st.clocks,
       flags: st.flags,
       looks: st.looks,
       exposures: st.exposures,
@@ -1188,6 +1189,13 @@ export function Library() {
           "divider" as const,
           { label: t.sortAsc, checked: !s.sortDesc, onSelect: () => act.setSettings({ sortDesc: false }) },
           { label: t.sortDesc, checked: s.sortDesc, onSelect: () => act.setSettings({ sortDesc: true }) },
+          ...(s.sortBy === "time" && exifFacets.cameras.length > 1
+            ? [
+                "divider" as const,
+                { label: t.clocksAlign, onSelect: () => act.alignClocks(s.selection) },
+                ...(Object.keys(s.clocks).length ? [{ label: t.clocksReset, onSelect: act.clearClocks }] : []),
+              ]
+            : []),
         ]
       : s.order.length
         ? ["divider" as const, { label: t.orderReset, onSelect: act.clearOrder }]

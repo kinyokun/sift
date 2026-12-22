@@ -13,7 +13,7 @@ registerHooks({
 });
 globalThis.localStorage = { getItem: () => null, setItem() {} };
 const { api } = await import("../src/lib/api.ts");
-const { useStore } = await import("../src/lib/store.ts");
+const { useStore, visibleItems } = await import("../src/lib/store.ts");
 const state = useStore.getState;
 const folder = "/test";
 const photo = (i) => {
@@ -126,6 +126,41 @@ test("photos looked at and set aside elsewhere come in without undoing what happ
   state().closeFolder();
   await advance(0);
   assert.equal(saves.at(-1).settle, true, "leaving the folder writes what waited");
+});
+
+test("two cameras' clocks are aligned by a pair of photos, for sorting only, and stay so after a reload", async (t) => {
+  const { advance, saves } = setup(t);
+  // Camera B runs 2 minutes ahead: its photo 1 was taken with 0, its photo 3 before 2.
+  const taken = { 0: ["A", "2026-05-01 23:59:00"], 1: ["B", "2026-05-02 00:01:00"], 2: ["A", "2026-05-02 00:00:30"], 3: ["B", "2026-05-02 00:02:10"] };
+  api.scanFolder = async () => [0, 1, 2, 3].map(photo);
+  api.readBriefs = async (paths) => paths.map((p) => ({ rating: 0, camera: taken[p.at(-5)][0], date: taken[p.at(-5)][1] }));
+  await state().openFolder(folder);
+  await advance(300);
+  const id = (i) => folder + `/${i}.jpg`;
+  state().setSort("time");
+  const order = () => visibleItems(state()).map((it) => it.name[0]).join("");
+  assert.equal(order(), "0213");
+  state().alignClocks([id(0), id(2)]);
+  assert.equal(state().toast.text, "clocksPick", "one camera");
+  state().alignClocks([id(0), id(1)]);
+  assert.deepEqual(state().clocks, { B: -120 });
+  assert.equal(state().toast.text, "clocksAligned:−2:00,B");
+  assert.equal(order(), "0132");
+  assert.equal(state().dates[id(1)], taken[1][1], "the time shown stays the recorded one");
+  // Aligned again by another pair, the same camera is corrected anew.
+  state().alignClocks([id(3), id(2)]);
+  assert.deepEqual(state().clocks, { B: -100 });
+  await advance(300);
+  const session = structuredClone(saves.at(-1).session);
+  assert.deepEqual(session.clocks, { B: -100 });
+  state().closeFolder();
+  api.loadSession = async () => session;
+  await state().openFolder(folder);
+  await advance(300);
+  assert.equal(order(), "0123", "3 and 2 are the same moment: by name");
+  state().clearClocks();
+  assert.equal(order(), "0213");
+  state().setSort("name");
 });
 
 test("failed shared writes get another attempt without editing", async (t) => {

@@ -29,6 +29,7 @@ import { isFailure } from "./errors";
 import { encodeCurve, isLinear, parseCurve } from "./curve";
 import { changesFor, restoreEdit, withLocalRatings, type Edit, type EditMaps, type RatingEdit } from "./history";
 import { rememberSummary, retainSummaries } from "./recent";
+import { between, clockText, shifted } from "./clocks";
 import { nearestFolder } from "./folders";
 import { normalizeEditors } from "./editorRules";
 import { DEFAULT_KEYS, OLD_DEFAULT_KEYS, resolveKeys, type Action } from "./shortcuts";
@@ -430,6 +431,8 @@ type State = {
   redoEdit: () => void;
   /** Capture time of each photo ("YYYY-MM-DD HH:MM:SS"), where the file records one. */
   dates: Record<string, string>;
+  /** Camera (as in `cameras`) -> seconds its clock was behind the others in this folder; for sorting only. */
+  clocks: Record<string, number>;
   /** The HDR photos, and what kind of HDR each is. */
   hdr: Record<string, Hdr>;
   /** Camera body name per photo id, for EXIF sidebar filtering (disambiguated by serial when multiple identical bodies exist). */
@@ -549,6 +552,9 @@ type State = {
   moveCells: (cells: string[], to: number) => void;
   /** Forgets the order of their own the photos were given. */
   clearOrder: () => void;
+  /** Two photos of one moment, taken by two cameras: sorts the second camera's photos as if its clock agreed with the first's. */
+  alignClocks: (ids: string[]) => void;
+  clearClocks: () => void;
   /** Renames photos where they are, by id in the order they are numbered in; says whether it was done. */
   renamePhotos: (ids: string[], rule: Rename) => Promise<boolean>;
   /** Gives the photos renamed last their names back. */
@@ -696,10 +702,11 @@ const tagName = (name: string) => name.replace(/\s+/g, " ").trim().slice(0, MAX_
 
 const two = (n: number) => String(n).padStart(2, "0");
 
-/** When a photo was taken, as sortable text; the file's own date stands in when it records none. */
-export function takenAt(dates: Record<string, string>, item: Item): string {
+/** When a photo was taken, as sortable text, by the clock the folder's cameras were brought to; the file's own
+ * date stands in when it records none. */
+function takenAt({ dates, clocks, cameras }: Pick<Shown, "dates" | "clocks" | "cameras">, item: Item): string {
   const known = dates[item.id];
-  if (known) return known;
+  if (known) return shifted(known, clocks?.[cameras?.[item.id] ?? ""] ?? 0);
   const d = new Date(item.mtime);
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
 }
@@ -720,6 +727,7 @@ export type Entry = {
 type Shown = Pick<State, "items" | "filter" | "starFilter" | "hdr" | "hdrOnly" | "flags" | "ratings" | "dates" | "stacks" | "stackOf" | "expanded" | "tagged" | "tagFilter" | "order"> & {
   viewed?: Set<string>;
   later?: Record<string, number>;
+  clocks?: Record<string, number>;
   subfolder?: string | null;
   query?: string;
   cameras?: Record<string, string>;
@@ -821,10 +829,11 @@ function layoutOf(s: Shown): unknown[] {
     byPass ? s.viewed : null, byPass ? s.viewed?.size : 0,
     s.hdrOnly ? s.hdr : null,
     s.tagFilter.length ? s.tagged : null,
-    s.cameraFilter ? s.cameras : null,
+    s.cameraFilter || (sortBy === "time" && Object.keys(s.clocks ?? {}).length) ? s.cameras : null,
     s.lensFilter ? s.lenses : null,
     s.focalFilter ? s.focals : null,
     sortBy === "time" ? s.dates : null,
+    sortBy === "time" ? s.clocks : null,
     sortBy === "custom" ? s.order : null,
   ];
 }
@@ -887,7 +896,7 @@ function layOut(s: Shown): Entry[] {
       .map((x) => x.e);
   }
   const key: (it: Item) => string | number =
-    sortBy === "time" ? (it) => takenAt(s.dates, it) : sortBy === "rating" ? (it) => s.ratings[it.id] || 0 : (it) => it.size;
+    sortBy === "time" ? (it) => takenAt(s, it) : sortBy === "rating" ? (it) => s.ratings[it.id] || 0 : (it) => it.size;
   const sign = sortDesc ? -1 : 1;
   // Array.sort is stable, so equal photos stay in name order either way.
   return entries
@@ -1211,7 +1220,7 @@ export const useStore = create<State>((set, get) => {
       for (const item of s.items) if (passOf(s, item) !== "unseen") reviewed++;
       rememberSummary(folder, s.items.length, reviewed, s.items[0]);
     }
-    const session: Session = { workspace, flags, localRatings: get().localRatings, looks, exposures, curves, crops, turns, cursor: position(), viewer: pendingViewer?.folder === folder || (!!viewer && !(viewer.compare && viewer.compare.length > 4)), filter, starFilter, hdrOnly, subfolder, tags, tagged, tagFilter, order };
+    const session: Session = { workspace, flags, localRatings: get().localRatings, looks, exposures, curves, crops, turns, cursor: position(), viewer: pendingViewer?.folder === folder || (!!viewer && !(viewer.compare && viewer.compare.length > 4)), filter, starFilter, hdrOnly, subfolder, tags, tagged, tagFilter, order, clocks: s.clocks };
     void persist(folder, { session, dirs: resultDirs(get().items), settle });
   };
 
@@ -2104,6 +2113,7 @@ export const useStore = create<State>((set, get) => {
     undoEdit: () => replay(false),
     redoEdit: () => replay(true),
     dates: {},
+    clocks: {},
     hdr: {},
     cameras: {},
     rawCameras: {},
@@ -2253,6 +2263,7 @@ export const useStore = create<State>((set, get) => {
         ratings: {},
         localRatings: {},
         dates: {},
+        clocks: {},
         hdr: {},
         cameras: {},
         rawCameras: {},
@@ -2335,6 +2346,7 @@ export const useStore = create<State>((set, get) => {
             tags,
             tagged: baseTagged,
             order: saved?.order ?? [],
+            clocks: saved?.clocks ?? {},
             tagFilter: (saved?.tagFilter ?? []).filter((id) => mergedTags.some((tag) => tag.id === id)),
             loading: false,
             reading: null,
@@ -2613,6 +2625,24 @@ export const useStore = create<State>((set, get) => {
       const at = next ? rest.indexOf(next) : prev ? rest.indexOf(prev) + 1 : 0;
       rest.splice(at, 0, ...shown.filter((it) => moving.has(it.id)));
       set({ order: rest.map((it) => shotKey(it.dir, it.id)) });
+      save();
+    },
+    alignClocks: (ids) => {
+      const { dates, cameras, clocks, itemById, notify } = get();
+      // The camera corrected before stays the one that is moved.
+      const [a, b] = [...ids].sort((x, y) => Number(cameras[x] in clocks) - Number(cameras[y] in clocks));
+      if (ids.length !== 2 || !cameras[a] || !cameras[b] || cameras[a] === cameras[b]) return notify("clocksPick");
+      const by = dates[a] && dates[b] ? between(takenAt({ dates, clocks, cameras }, itemById.get(a)!), dates[b]) : null;
+      if (by == null) return notify("clocksUndated");
+      const next = { ...clocks, [cameras[b]]: by };
+      if (!by) delete next[cameras[b]];
+      set({ clocks: next });
+      if (get().settings.sortBy !== "time") get().setSort("time");
+      notify(`clocksAligned:${clockText(by)},${cameras[b]}`);
+      save();
+    },
+    clearClocks: () => {
+      set({ clocks: {} });
       save();
     },
     clearOrder: () => {
