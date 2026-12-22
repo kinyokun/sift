@@ -23,13 +23,18 @@ jobs:
           node-version: 22
       - run: node scripts/version.mjs --check "$GITHUB_REF_NAME"
 
+  # Alongside the builds; nothing is published unless they pass.
+  tests:
+    needs: check
+    uses: ./.github/workflows/tests.yml
+
   licenses:
     name: third-party licences
     needs: check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-about
       - run: cargo fetch --locked
@@ -55,7 +60,7 @@ jobs:
 
   publish:
     name: draft release
-    needs: [build, licenses]
+    needs: [build, licenses, tests]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -67,14 +72,16 @@ jobs:
         with:
           path: out
           merge-multiple: true
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 11
       - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
       # Artifacts keep their folders (release/bundle/nsis/…); release files go flat.
       # The macOS update package is built as Sift.app.tar.gz and gets the same
       # kind of name as the installers.

@@ -1,0 +1,100 @@
+# Everything that has to pass before a change is merged and before a release is
+# published. Called by ci.yml and release.yml.
+name: tests
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  core:
+    name: core tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test -p sift-core -p sift-delta --locked
+      - run: cargo clippy -p sift-core -p sift-delta --all-targets --locked
+
+  # The parts only Windows has: its H.264 encoder writing a Live Photo, the
+  # bundled HEIF decoder on the platform that has no other, and updates
+  # replacing a program that is running.
+  core-windows:
+    name: core tests (windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test -p sift-core --locked
+        env:
+          SIFT_LIVE_OUT: ${{ runner.temp }}\live-photos
+      - run: cargo test -p sift-delta --locked
+      # The Live Photos the test made, to be checked with Photos on a Mac.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: live-photos-windows-${{ github.sha }}
+          path: ${{ runner.temp }}\live-photos
+          if-no-files-found: warn
+          retention-days: 7
+
+  # The app itself, and its interface in the Chrome the runner comes with. On a
+  # Mac because the scripts press ⌘ where the interface says ⌘.
+  app:
+    name: app tests and interface (macos)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: pnpm install --frozen-lockfile
+      # Tauri reads the built interface when it compiles.
+      - run: pnpm build
+      - run: cargo test -p sift --lib --locked
+      - run: cargo clippy -p sift --all-targets --locked
+      - run: pnpm check:ui
+
+  web:
+    name: type check and web build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm build

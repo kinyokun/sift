@@ -37,7 +37,7 @@ jobs:
       # Windows builds spend much of their time on file I/O (and Defender scanning
       # it); a ReFS Dev Drive is markedly faster than C:.
       - if: inputs.platform == 'windows'
-        uses: samypr100/setup-dev-drive@v4
+        uses: samypr100/setup-dev-drive@562171fe8df7401fdf582d766cd3b6ab80d5b1a0 # v4.1.0
         with:
           drive-size: 12GB
           workspace-copy: true
@@ -52,7 +52,7 @@ jobs:
           echo "CARGO_PROFILE_RELEASE_LTO=false" >> "$GITHUB_ENV"
           echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 11
       - uses: actions/setup-node@v7
@@ -62,10 +62,11 @@ jobs:
           # not look: saving the cache would fail the job, so there is none.
           cache: ${{ inputs.platform != 'windows' && 'pnpm' || '' }}
           package-manager-cache: ${{ inputs.platform != 'windows' }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           targets: ${{ inputs.platform == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ${{ env.WS }} -> target
           key: ${{ inputs.quick && 'quick' || 'full' }}
