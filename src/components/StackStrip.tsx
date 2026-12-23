@@ -36,11 +36,19 @@ const compared = new Map<string, Sharpness>();
 const COMPARED_KEPT = 50;
 
 /** Finds the sharpest frame when asked to; `result` stays with the frames it is about. */
-function useSharpest(frames: Item[], onChoose: (id: string) => void) {
+function useSharpest(frames: Item[], onChoose: (id: string) => void, selection: string) {
   const key = frames.map((f) => `${f.id}:${f.mtime}`).join("\n");
   const [busy, setBusy] = useState<string | null>(null);
   const live = useRef(key);
-  live.current = key;
+  const latest = useRef(onChoose);
+  const edits = useRef(0);
+  useLayoutEffect(() => {
+    live.current = key;
+    latest.current = onChoose;
+  });
+  // Keep the score, but do not undo a manual choice made while it was
+  // calculated, even if the user moved away and back to the same frame.
+  useLayoutEffect(() => { edits.current++; }, [key, selection]);
   useEffect(() => () => {
     live.current = "";
   }, []);
@@ -55,13 +63,14 @@ function useSharpest(frames: Item[], onChoose: (id: string) => void) {
     const known = compared.get(key);
     if (known) return onChoose(frames[known.best].id);
     if (busy === key) return;
+    const atStart = edits.current;
     setBusy(key);
     const found = await api.compareSharpness(frames.map((f) => f.id)).catch(() => null);
     if (live.current !== key) return;
     if (found) {
       if (compared.size >= COMPARED_KEPT) compared.delete(compared.keys().next().value!);
       compared.set(key, found);
-      onChoose(frames[found.best].id);
+      if (edits.current === atStart) latest.current(frames[found.best].id);
     } else useStore.getState().notify("sharpestNone");
     setBusy(null);
   };
@@ -94,7 +103,7 @@ export function StackStrip({ kind, frames, current, marks, onChoose, picked = []
   const scrollRaf = useRef(0);
   const settleTimer = useRef(0);
   const lastScroll = useRef({ left: 0, at: 0 });
-  const sharpest = useSharpest(frames, onChoose);
+  const sharpest = useSharpest(frames, onChoose, JSON.stringify([current, picked, !!onPick]));
   const at = frames.findIndex((f) => f.id === current);
   const totalW = Math.max(0, frames.length * PITCH - GAP);
 

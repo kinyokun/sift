@@ -175,6 +175,10 @@ try {
   await entry(p, "竖幅比例").click();
   await entry(p, "3:4").click();
   await p.locator(".crop-bar").waitFor();
+  await p.keyboard.press("Enter");
+  await p.locator(".crop-bar").waitFor({ state: "detached" });
+  assert.equal(await p.locator('.dock [aria-label="裁剪预览"]').getAttribute("aria-expanded"), "false");
+  assert.ok(await p.evaluate(() => Object.keys(st().crops).length > 0));
   await p.close();
   console.log("Library, context selection, keyboard, settings links, hidden tools, looks, tags, guides and crop passed.");
 

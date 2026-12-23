@@ -75,6 +75,10 @@ mod hold {
             return unsafe { sift_quit_reply(1) };
         }
         let (mut phase, _) = MOVED.wait_timeout_while(phase, PATIENCE, |p| *p == Phase::Writing).unwrap();
+        if *phase == Phase::Idle {
+            // The user stayed after a failed save. No delayed quit.
+            return unsafe { sift_quit_reply(0) };
+        }
         if *phase == Phase::Written {
             return unsafe { sift_quit_reply(1) };
         }
@@ -90,9 +94,10 @@ mod hold {
         }
     }
 
-    pub fn progress(done: bool) {
+    pub fn progress(done: bool, cancelled: bool) {
         let mut phase = PHASE.lock().unwrap();
         match (*phase, done) {
+            (_, _) if cancelled => *phase = Phase::Idle,
             (Phase::Asked, false) => *phase = Phase::Writing,
             (Phase::Asked | Phase::Writing, true) => *phase = Phase::Written,
             (Phase::Held, true) => {
@@ -128,9 +133,9 @@ pub fn attach(app: &AppHandle) {
 /// The page's answer to `quit-requested`: at once with `false`, and with
 /// `true` when everything is written.
 #[tauri::command]
-pub fn quit_progress(done: bool) {
+pub fn quit_progress(done: bool, cancelled: bool) {
     #[cfg(target_os = "macos")]
-    hold::progress(done);
+    hold::progress(done, cancelled);
     #[cfg(not(target_os = "macos"))]
-    let _ = done;
+    let _ = (done, cancelled);
 }

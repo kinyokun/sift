@@ -35,6 +35,12 @@ try {
   }
   await p.route("**/invoke/last_session", (r) => r.fulfill({ contentType: "application/json", body: "null", headers: { "Access-Control-Allow-Origin": "*" } }));
   let compared = 0;
+  const delayed = Promise.withResolvers();
+  await p.route("**/invoke/compare_sharpness", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    await delayed.promise;
+    await route.continue();
+  });
   p.on("request", (r) => r.url().endsWith("/invoke/compare_sharpness") && r.method() === "POST" && compared++);
   await p.addInitScript(() => localStorage.setItem("sift.settings", JSON.stringify({ onboarded: true, xmpSync: false })));
   await p.route("**/invoke/group_shots", (r) =>
@@ -45,9 +51,16 @@ try {
   await p.locator(".cell").first().click();
   await p.keyboard.press("Enter");
   const button = p.locator(".stack-strip").getByRole("button", { name: "最清晰" });
-  await button.click();
-  await p.locator(".stack-strip i.best").waitFor();
   const frames = p.locator(".stack-strip-track button");
+  await button.click();
+  await p.locator('.stack-strip [aria-busy="true"]').waitFor();
+  await frames.nth(2).click({ modifiers: ["Shift"] });
+  delayed.resolve();
+  await p.locator(".stack-strip i.best").waitFor();
+  assert.equal(await frames.first().getAttribute("aria-current"), "true", "a manual selection prevents a late jump");
+  assert.equal(await p.locator(".stack-strip-track button.picked").count(), 3);
+  await button.click();
+  assert.equal(await p.locator(".stack-strip-track button.picked").count(), 3, "choosing a selected frame preserves the group");
   assert.equal(await frames.nth(2).locator("i.best").count(), 1, "the frame in focus carries the mark");
   assert.equal(await frames.nth(2).getAttribute("aria-current"), "true", "and is the one on screen");
   const names = await frames.evaluateAll((all) => all.map((b) => b.getAttribute("aria-label")));

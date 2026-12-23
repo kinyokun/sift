@@ -1,3 +1,4 @@
+import { confirm } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { lazy, Suspense, useEffect, useState } from "react";
@@ -190,20 +191,49 @@ export function App() {
   // Quitting on macOS does not close the window; it asks in its own way (`quit.rs`).
   useEffect(() => {
     let closing = false;
-    const held = () => useStore.getState().notify("quitHeld");
-    const off = [
-      getCurrentWindow().onCloseRequested(async () => {
-        const st = useStore.getState();
-        if (closing || st.info?.mobile) return;
-        closing = true;
-        const slow = window.setTimeout(held, 3000);
+    let slow = false;
+    let deciding = false;
+    const held = () => {
+      if (!deciding) useStore.getState().notify("quitHeld");
+    };
+    const mayQuit = async () => {
+      const st = useStore.getState();
+      try {
         await st.flushEdits();
-        window.clearTimeout(slow);
+        return true;
+      } catch {
+        deciding = true;
+        st.notify("sessionFailed");
+        const words = stringsFor(st.settings.lang);
+        try {
+          return await confirm(words.quitUnsaved, {
+            title: "Sift", kind: "warning", okLabel: words.quitDiscard, cancelLabel: words.quitStay,
+          });
+        } catch {
+          return false;
+        } finally {
+          deciding = false;
+        }
+      }
+    };
+    const off = [
+      getCurrentWindow().onCloseRequested(async (event) => {
+        if (useStore.getState().info?.mobile) return;
+        if (deciding || (closing && !slow)) return event.preventDefault();
+        if (closing) return;
+        closing = true;
+        const timer = window.setTimeout(() => { slow = true; held(); }, 3000);
+        if (!(await mayQuit())) {
+          event.preventDefault();
+          closing = false;
+        }
+        window.clearTimeout(timer);
+        slow = false;
       }),
       listen("quit-requested", async () => {
         await api.quitProgress(false);
-        await useStore.getState().flushEdits().catch(() => {});
-        await api.quitProgress(true);
+        const allowed = !deciding && await mayQuit();
+        await api.quitProgress(true, !allowed);
       }),
       listen("quit-held", held),
     ].map((listening) => listening.catch(() => null));
