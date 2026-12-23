@@ -666,3 +666,52 @@ test("a failed editor does not cancel another app or send its files to a fallbac
   assert.equal(failures.length, 1);
   assert.match(failures[0], /Missing/);
 });
+
+test("failed local save blocks quit and update until retry, pending share alone does not", async (t) => {
+  setup(t);
+  await state().openFolder(folder);
+  state().setSettings({ localOnly: true });
+  let installed = false;
+  api.updateInstall = async () => { installed = true; };
+  api.saveSession = async () => ({ sessionFailed: true });
+  await assert.rejects(state().flushEdits());
+  useStore.setState({ update: { phase: "ready", offer: { version: "1.2.3", ready: true } } });
+  await state().installUpdate();
+  assert.equal(installed, false);
+  api.saveSession = async () => { throw new Error("disk full"); };
+  await assert.rejects(state().flushEdits());
+  api.saveSession = async () => null;
+  await state().flushEdits();
+  assert.equal(state().syncState, "saved");
+  state().setSettings({ localOnly: false });
+  api.saveSession = async () => ({ resultsPending: true });
+  await state().flushEdits();
+  assert.equal(state().syncState, "resultsPending");
+});
+
+test("align clocks uses the displayed burst cover, not the cell ID", async (t) => {
+  const { advance } = setup(t);
+  const ids = [0,1,2].map(i => photo(i).id);
+  api.scanFolder = async () => [0,1,2].map(photo);
+  api.groupShots = async () => [{ kind: "burst", ids: ids.slice(0, 2) }];
+  state().setSettings({ stacks: true });
+  await state().openFolder(folder);
+  await advance(500);
+  const [a,b,c] = ids;
+  useStore.setState({stacks:[{kind:"burst",ids:[a,b]}],stackOf:{[a]:[0,0],[b]:[0,1]},expanded:[],ratings:{[b]:5},
+    dates:{[a]:"2026-01-01 10:00:00",[b]:"2026-01-01 10:00:03",[c]:"2026-01-01 10:00:05"},
+    cameras:{[a]:"A",[b]:"A",[c]:"B"},clocks:{},filter:"all",starFilter:[]});
+  state().alignClocks([a,c]);
+  assert.deepEqual(state().clocks,{B:-2});
+});
+
+test("returning from a later photo keeps the selected folded burst", async (t) => {
+  const { select, check } = await stackGrid(t);
+  useStore.setState({ later: { "0.jpg": 1, "1.jpg": 1 } });
+  state().setFilter("later");
+  select(0);
+  check([2], [0,1]);
+  state().openViewer(photo(0).id);
+  state().closeViewer();
+  check([2], [0,1]);
+});

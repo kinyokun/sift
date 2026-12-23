@@ -1139,7 +1139,7 @@ export const useStore = create<State>((set, get) => {
   // first sync can finish after the grid (and its first autosave) is ready.
   // Merge its answer into the queued snapshot before letting that one write.
   type Snapshot = { session: Partial<Session>; dirs: string[] | null; settle?: boolean };
-  type Saves = { done: Promise<void>; next?: Snapshot };
+  type Saves = { done: Promise<void>; next?: Snapshot; failed?: boolean };
   const saving = new Map<string, Saves>();
   let retry: ReturnType<typeof setTimeout> | undefined;
   let warned = "";
@@ -1158,6 +1158,7 @@ export const useStore = create<State>((set, get) => {
         while (request) {
           const sent: Partial<Session> = request.session;
           const changes = await api.saveSession(folder, sent, shareResults() ? request.dirs : null, request.settle).catch(() => undefined);
+          queue.failed = changes === undefined || !!changes?.sessionFailed;
           request = queue.next;
           queue.next = undefined;
           if (changes && shareResults() && Object.keys(changes).some((key) => key !== "resultsPending" && key !== "sessionFailed")) {
@@ -1167,7 +1168,7 @@ export const useStore = create<State>((set, get) => {
           }
           onFirst = undefined;
           if (get().folder !== folder) continue;
-          const warning = changes === undefined || changes?.sessionFailed ? "sessionFailed" : changes?.resultsPending && shareResults() ? "resultsPending" : "";
+          const warning = queue.failed ? "sessionFailed" : changes?.resultsPending && shareResults() ? "resultsPending" : "";
           if (warning && warning !== warned) get().notify(warning);
           warned = warning;
           if (!request && saveTimer === undefined) set({ syncState: warning || "saved" });
@@ -1252,7 +1253,11 @@ export const useStore = create<State>((set, get) => {
       await writes;
       saveNow(true);
       const nav = navigation;
-      await Promise.all([nav, ...[...saving.values()].map((queue) => queue.done)]);
+      const queues = [...saving.values()];
+      await Promise.all([nav, ...queues.map((queue) => queue.done)]);
+      // A drained queue may have scheduled a retry instead of saving. A
+      // pending remote merge is safe when the local retry base was stored.
+      if (queues.some((queue) => queue.failed)) throw new Error("sessionFailed");
       if (writes === metadataWrites && nav === navigation && !saving.size && saveTimer === undefined) break;
     }
   };
@@ -2630,8 +2635,12 @@ export const useStore = create<State>((set, get) => {
     alignClocks: (ids) => {
       const { dates, cameras, clocks, itemById, notify } = get();
       // The camera corrected before stays the one that is moved.
-      const [a, b] = [...ids].sort((x, y) => Number(cameras[x] in clocks) - Number(cameras[y] in clocks));
-      if (ids.length !== 2 || !cameras[a] || !cameras[b] || cameras[a] === cameras[b]) return notify("clocksPick");
+      if (ids.length !== 2) return notify("clocksPick");
+      // A collapsed cell is keyed by the first member but shows its cover.
+      const grid = visibleEntries(get());
+      const shown = ids.map((id) => grid.find((cell) => cell.id === id)?.item.id ?? id);
+      const [a, b] = shown.sort((x, y) => Number(cameras[x] in clocks) - Number(cameras[y] in clocks));
+      if (!cameras[a] || !cameras[b] || cameras[a] === cameras[b]) return notify("clocksPick");
       const by = dates[a] && dates[b] ? between(takenAt({ dates, clocks, cameras }, itemById.get(a)!), dates[b]) : null;
       if (by == null) return notify("clocksUndated");
       const next = { ...clocks, [cameras[b]]: by };
@@ -2716,7 +2725,11 @@ export const useStore = create<State>((set, get) => {
       const keep = selection.includes(id) ? selection : [];
       const visited = new Set(s.viewed);
       if (s.filter === "unseen" || s.filter === "later") {
-        filterGrid({ viewer: null, viewed: visited }, true, [...keep, ...s.hiddenSelection]);
+        // A folded cell represents all its frames. A just-viewed photo
+        // may already have disappeared from the unseen grid.
+        const cells = new Map(visibleEntries(s).map((entry) => [entry.id, entry]));
+        const frames = keep.flatMap((key) => cells.get(key)?.members.map((m) => m.id) ?? [key]);
+        filterGrid({ viewer: null, viewed: visited }, true, [...frames, ...s.hiddenSelection]);
         if (!get().selection.length) set({ cursor: visibleEntries(get())[0]?.id ?? null });
       } else set({ viewer: null, viewed: visited, selection: keep, cursor: id });
       save();

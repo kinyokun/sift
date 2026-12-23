@@ -226,63 +226,127 @@ fn safe_name(raw: &str) -> Option<String> {
     ok.then_some(name)
 }
 
-/// Takes a free name for `name` in `dir`: an empty file is made there, so two
-/// devices sending photos named alike at once do not get the same one.
-fn claim(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
-    let p = Path::new(name);
-    let (stem, ext) = (p.file_stem().unwrap_or_default().to_string_lossy(), p.extension().unwrap_or_default().to_string_lossy());
-    let mut path = dir.join(name);
-    for n in 2.. {
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => path = dir.join(format!("{stem} {n}.{ext}")),
-            made => return made.map(|_| path),
+/// An upload is a still and optionally its matching movie, concatenated
+/// in one request. Both payloads must be complete before we claim either
+/// name. Old clients sending individual files still work.
+struct Pair {
+    movie: String,
+    split: u64,
+    total: u64,
+}
+
+impl Pair {
+    fn parse(name: &str, q: &HashMap<String, String>) -> Option<Self> {
+        let still = Path::new(name);
+        let movie = safe_name(q.get("movie")?)?;
+        let other = Path::new(&movie);
+        if !(formats::is_heif(still) || formats::is_jpeg(still)) || !is_movie(other)
+            || formats::stem_key(still) != formats::stem_key(other) {
+            return None;
         }
+        let split: u64 = q.get("split")?.parse().ok()?;
+        let total: u64 = q.get("total")?.parse().ok()?;
+        (split > 0 && split < total && total <= MAX_UPLOAD_BYTES).then_some(Self { movie, split, total })
+    }
+}
+
+/// Guard both temporary files and any final names reserved by this request.
+struct Partial(PathBuf);
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+}
+
+impl Partial {
+    async fn create(dir: &Path) -> std::io::Result<(Self, tokio::fs::File)> {
+        let path = dir.join(format!(".sift-{:016x}.part", rand::rng().random::<u64>()));
+        let file = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&path).await?;
+        Ok((Self(path), file))
+    }
+
+    fn claim(path: PathBuf) -> std::io::Result<Self> {
+        std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        Ok(Self(path))
+    }
+
+    fn keep(mut self) -> PathBuf {
+        std::mem::take(&mut self.0)
+    }
+}
+
+/// Reserve an entire pair with the same suffix. A collision on either
+/// extension releases just our own reservation and tries the next number.
+fn finish(dir: &Path, name: &str, photo: Partial, movie: Option<(Partial, String)>) -> std::io::Result<Vec<PathBuf>> {
+    let p = Path::new(name);
+    let stem = p.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = p.extension().unwrap_or_default().to_string_lossy();
+    for n in 1u64.. {
+        let file = if n == 1 { dir.join(name) } else { dir.join(format!("{stem} {n}.{ext}")) };
+        let still = match Partial::claim(file) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            result => result?,
+        };
+        if let Some((clip, original)) = &movie {
+            let path = still.0.with_extension(Path::new(original).extension().unwrap_or_default());
+            let target = match Partial::claim(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                result => result?,
+            };
+            // Publish the movie first, so the still can be paired on discovery.
+            std::fs::rename(&clip.0, &target.0)?;
+            std::fs::rename(&photo.0, &still.0)?;
+            return Ok(vec![still.keep(), target.keep()]);
+        }
+        std::fs::rename(&photo.0, &still.0)?;
+        return Ok(vec![still.keep()]);
     }
     unreachable!()
 }
 
-/// A file being received. Whatever ends the upload before it is complete,
-/// the device going out of reach included, takes the file away.
-struct Partial(PathBuf);
-
-impl Partial {
-    fn keep_as(self, dir: &Path, name: &str) -> std::io::Result<PathBuf> {
-        let target = claim(dir, name)?;
-        std::fs::rename(&self.0, &target).inspect_err(|_| {
-            let _ = std::fs::remove_file(&target);
-        })?;
-        Ok(target)
-    }
-}
-
-impl Drop for Partial {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-async fn receive(inbox: PathBuf, name: String, body: Body) -> std::io::Result<PathBuf> {
+async fn receive(inbox: PathBuf, name: String, pair: Option<Pair>, body: Body) -> std::io::Result<Vec<PathBuf>> {
     use futures_util::StreamExt;
     tokio::fs::create_dir_all(&inbox).await?;
-    let path = inbox.join(format!(".{name}.{:016x}.part", rand::rng().random::<u64>()));
-    let mut file = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&path).await?;
-    let partial = Partial(path);
+    let (photo, mut file) = Partial::create(&inbox).await?;
+    let mut movie = if pair.is_some() { Some(Partial::create(&inbox).await?) } else { None };
     let mut stream = body.into_data_stream();
     let mut written = 0u64;
+    let limit = pair.as_ref().map_or(MAX_UPLOAD_BYTES, |p| p.total);
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(std::io::Error::other)?;
-        written += chunk.len() as u64;
-        if written > MAX_UPLOAD_BYTES {
+        let end = written + chunk.len() as u64;
+        if end > limit {
             return Err(std::io::Error::other("upload too large"));
         }
-        file.write_all(&chunk).await?;
+        if let (Some(pair), Some((_, clip))) = (&pair, &mut movie) {
+            let split = pair.split.saturating_sub(written).min(chunk.len() as u64) as usize;
+            file.write_all(&chunk[..split]).await?;
+            clip.write_all(&chunk[split..]).await?;
+        } else {
+            file.write_all(&chunk).await?;
+        }
+        written = end;
+    }
+    if written == 0 || pair.is_some() && written != limit {
+        return Err(std::io::Error::other("incomplete upload"));
     }
     file.flush().await?;
     let file = file.into_std().await;
+    let other = if let (Some(pair), Some((path, mut clip))) = (pair, movie) {
+        clip.flush().await?;
+        Some((clip.into_std().await, path, pair.movie))
+    } else { None };
     tokio::task::spawn_blocking(move || {
         sift_core::io::sync(&file)?;
         drop(file);
-        partial.keep_as(&inbox, &name)
+        let movie = if let Some((clip, path, name)) = other {
+            sift_core::io::sync(&clip)?;
+            Some((path, name))
+        } else { None };
+        finish(&inbox, &name, photo, movie)
     })
     .await
     .map_err(std::io::Error::other)?
@@ -293,9 +357,15 @@ async fn upload(State(ctx): Ctx, headers: HeaderMap, Query(q): Query<HashMap<Str
         return deny();
     }
     let Some(name) = q.get("name").and_then(|n| safe_name(n)) else { return StatusCode::BAD_REQUEST.into_response() };
-    match receive(ctx.inbox.clone(), name, request.into_body()).await {
-        Ok(target) => {
-            (ctx.on_received)(target.to_string_lossy().into_owned());
+    let pair = if ["movie", "split", "total"].iter().any(|key| q.contains_key(*key)) {
+        let Some(pair) = Pair::parse(&name, &q) else { return StatusCode::BAD_REQUEST.into_response() };
+        Some(pair)
+    } else { None };
+    match receive(ctx.inbox.clone(), name, pair, request.into_body()).await {
+        Ok(targets) => {
+            for target in targets {
+                (ctx.on_received)(target.to_string_lossy().into_owned());
+            }
             StatusCode::OK.into_response()
         }
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -393,6 +463,60 @@ mod tests {
 
     fn sending(name: &str, len: usize, cookie: &str) -> String {
         format!("POST /up?name={name} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nCookie: {cookie}\r\nContent-Length: {len}\r\n\r\n")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn live_pairs_share_a_suffix_even_when_only_one_name_is_taken() {
+        let dir = folder("pairs");
+        let dest = dir.join(INBOX);
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("IMG_1.HEIC"), b"existing-photo").unwrap();
+        std::fs::write(dest.join("IMG_1 2.MOV"), b"existing-movie").unwrap();
+        let (handle, port, cookie) = serve(&dir, Vec::new()).await;
+        let mut tasks = Vec::new();
+        for i in 1..=3u8 {
+            let head = sending("IMG_1.HEIC&movie=img_1.MOV&split=4&total=9", 9, &cookie);
+            tasks.push(tokio::task::spawn_blocking(move || ask(port, &head, &[i; 9])));
+        }
+        for task in tasks {
+            assert!(task.await.unwrap().starts_with(b"HTTP/1.1 200"));
+        }
+        let mut ids = Vec::new();
+        for n in 3..=5 {
+            let still = std::fs::read(dest.join(format!("IMG_1 {n}.HEIC"))).unwrap();
+            let clip = std::fs::read(dest.join(format!("IMG_1 {n}.MOV"))).unwrap();
+            assert_eq!((still.len(), clip.len()), (4, 5));
+            assert_eq!(clip, vec![still[0]; 5]);
+            ids.push(still[0]);
+        }
+        ids.sort_unstable();
+        assert_eq!(ids, [1, 2, 3]);
+        assert_eq!(std::fs::read(dest.join("IMG_1.HEIC")).unwrap(), b"existing-photo");
+        assert_eq!(std::fs::read(dest.join("IMG_1 2.MOV")).unwrap(), b"existing-movie");
+        // A mismatched name is rejected before reading a body. Do not send
+        // unread bytes on this close-after-response test socket.
+        let invalid = sending("IMG_1.HEIC&movie=other.MOV&split=4&total=9", 0, &cookie);
+        let short = sending("IMG_1.HEIC&movie=IMG_1.MOV&split=4&total=12", 9, &cookie);
+        let bad = tokio::task::spawn_blocking(move || ask(port, &invalid, &[])).await.unwrap();
+        assert!(bad.starts_with(b"HTTP/1.1 400"));
+        let truncated = tokio::task::spawn_blocking(move || ask(port, &short, &[4; 9])).await.unwrap();
+        assert!(truncated.starts_with(b"HTTP/1.1 500"));
+        assert_eq!(inbox(&dir).len(), 8, "no orphaned reservation or truncated upload");
+        handle.stop();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn pair_boundary_can_split_an_incoming_chunk() {
+        use axum::body::Bytes;
+        let dir = folder("boundary");
+        let bytes = ["ab", "cdef", "gh"].map(|s| Ok::<_, std::io::Error>(Bytes::from_static(s.as_bytes())));
+        let body = Body::from_stream(futures_util::stream::iter(bytes));
+        let pair = Pair { movie: "a.mov".into(), split: 4, total: 8 };
+        let names = receive(dir.join(INBOX), "a.jpg".into(), Some(pair), body).await.unwrap();
+        assert_eq!(std::fs::read(&names[0]).unwrap(), b"abcd");
+        assert_eq!(std::fs::read(&names[1]).unwrap(), b"efgh");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]

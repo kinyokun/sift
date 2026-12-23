@@ -1826,8 +1826,8 @@ pub fn store_session(state: &AppState, folder: &str, mut session: serde_json::Va
     // A local-only save did not read the share. Preserve its previous merge
     // date (zero on a new device) and any retries, even across restarts.
     if dirs.is_some() && !state.shared.has_session(root) {
-        if let Some(pending) = stored().get("pendingResults") {
-            session["pendingResults"] = pending.clone();
+        if let Some(bases) = results::restart_bases(stored()) {
+            session["pendingResults"] = bases;
         }
     }
     let mut changes = dirs.and_then(|dirs| results::sync(state, root, &session, dirs, settle, last_shared));
@@ -1836,12 +1836,19 @@ pub fn store_session(state: &AppState, folder: &str, mut session: serde_json::Va
     let pending = if dirs.is_some() {
         changes.as_mut().and_then(|c| c.as_object_mut()?.remove("pendingResults"))
     } else {
-        stored().get("pendingResults").cloned()
+        results::restart_bases(stored())
     };
     if let Some(changes) = &changes {
         results::apply(&mut session, changes);
     }
     if let Some(fields) = session.as_object_mut() {
+        // A directory with a failed write uses its explicit retry base instead.
+        if let Some(dirs) = dirs {
+            let clean = dirs.iter().filter(|d| pending.as_ref().is_none_or(|p| p.get(d.as_str()).is_none()));
+            fields.insert("sharedDirs".into(), clean.cloned().map(serde_json::Value::String).collect());
+        } else {
+            fields.remove("sharedDirs");
+        }
         if let Some(pending) = pending {
             fields.insert("pendingResults".into(), pending);
         } else {

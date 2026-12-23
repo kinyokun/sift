@@ -56,8 +56,19 @@ try {
   assert.deepEqual([await count("rejected"), await place()], [1, 1], "X in the viewer");
   await hold("3");
   assert.deepEqual([await count("rated"), await place()], [1, 2], "a star in the viewer");
-  await hold("ArrowRight");
-  assert.ok((await place()) > 3, "the arrows still turn pages while held");
+  // The viewer coalesces repeat events while the next photo is decoding.
+  // Hold the same key across two real page turns, rather than assuming
+  // they both fit into a fixed time on the CI runner.
+  const from = await place();
+  await p.keyboard.down("ArrowRight");
+  try {
+    await p.waitForFunction((i) => s().viewer?.index === i, from + 1);
+    await p.keyboard.down("ArrowRight"); // repeat, without keyup
+    await p.waitForFunction((i) => s().viewer?.index === i, from + 2);
+  } finally {
+    await p.keyboard.up("ArrowRight");
+  }
+  assert.equal(await place(), from + 2, "the arrows still turn pages while held");
   await hold("Meta+Backspace");
   assert.equal(files.filter(existsSync).length, 11, "one photo deleted from the viewer");
   await p.waitForFunction(() => s().items.length === 11);

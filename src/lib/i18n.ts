@@ -949,6 +949,9 @@ const zh = {
   ratingBusy: "星级正在写入，请稍后再试",
   ratingsRetry: (n: number) => `${n} 张照片未写入星级`,
   notDone: "操作没有完成",
+  quitUnsaved: "本机选片记录未能保存。继续退出可能丢失最近的改动。留在 Sift 可检查磁盘空间或写入权限后重试。",
+  quitDiscard: "放弃未保存的改动并退出",
+  quitStay: "留在 Sift",
   quitHeld: "还有改动正在写入，写完后会自动退出。再按一次立即退出",
   reasons: {
     denied: "没有访问权限",
@@ -2027,6 +2030,9 @@ const en: Dict = {
   ratingBusy: "Writing ratings. Try again shortly.",
   ratingsRetry: (n) => `Ratings not saved for ${n} photos`,
   notDone: "That did not work",
+  quitUnsaved: "Sift could not save your progress on this computer. Quitting may lose recent changes. Stay in Sift to check disk space and write permissions, then try again.",
+  quitDiscard: "Quit Without Saving",
+  quitStay: "Stay in Sift",
   quitHeld: "Still writing your changes. Sift quits once they are saved; quit again to leave now",
   reasons: {
     denied: "no permission to access it",

@@ -9,8 +9,8 @@
 //! this app last read or wrote it simply gets what the session says; one that
 //! changed takes the session's changes since then over the other's
 //! (`merge`), and what came from the other goes back to the window
-//! (`Changes`). Without a copy read before (the app was started since), the
-//! newer of the file and the session wins, by the time each was saved.
+//! (`Changes`). On restart a clean session is its own merge base. Only
+//! older sessions without that information need a timestamp comparison.
 //!
 //! Tags are written by name, not by id: ids are numbered per session, so the
 //! same id means different tags in folders opened on different computers.
@@ -418,8 +418,8 @@ struct Seen {
 impl Seen {
     /// Whether photos merely looked at can wait: until the file has rested a
     /// while, or for good while there is no other reason to have one.
-    fn can_wait(&self, settle: bool) -> bool {
-        self.stamp.is_none() || !settle && self.settled.elapsed() < VIEWED_LAG
+    fn can_wait(&self) -> bool {
+        self.stamp.is_none() || self.settled.elapsed() < VIEWED_LAG
     }
 }
 
@@ -441,6 +441,25 @@ impl Shared {
     pub fn forget(&self) {
         self.seen.lock().unwrap().clear();
     }
+}
+
+/// A clean synchronized directory already has a copy of the last shared
+/// edits in the stored session. Use that snapshot on restart, not the time
+/// the window last saved its position. Only expand it at first read or
+/// before a local-only save replaces that snapshot.
+pub fn restart_bases(stored: &Value) -> Option<Value> {
+    let mut bases = stored["pendingResults"].as_object().cloned().unwrap_or_default();
+    let dirs: Vec<_> = stored["sharedDirs"].as_array().into_iter().flatten()
+        .filter_map(Value::as_str).map(String::from).collect();
+    if !dirs.is_empty() {
+        for (dir, mut base) in split(stored, &dirs) {
+            // Only seen-on-either-machine progress is additive. It may
+            // have been deferred locally when the application stopped.
+            base.kinds.remove(VIEWED);
+            bases.entry(dir).or_insert_with(|| json!({ "base": base.to_file(0) }));
+        }
+    }
+    (!bases.is_empty()).then_some(Value::Object(bases))
 }
 
 /// What a folder's file says.
@@ -472,9 +491,23 @@ fn read(file: &Path) -> std::io::Result<Read> {
 
 /// Writes a folder's file whole or not at all, hidden on Windows as the dot hides it elsewhere;
 /// takes it away when there is nothing to keep. The stamp it has then.
-fn write(file: &Path, part: &Part) -> std::io::Result<Option<Stamp>> {
+fn write(file: &Path, part: &Part, expected: Option<Stamp>) -> std::io::Result<Option<Stamp>> {
     use std::io::Write;
+    // The share can change while the merge or the temporary write is
+    // running. Defer to the existing retry path if we notice another writer.
+    let check = || {
+        let actual = match fs::metadata(file) {
+            Ok(m) => Some(stamp(&m)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        if actual != expected {
+            return Err(std::io::Error::other("shared results changed while saving"));
+        }
+        Ok(())
+    };
     if part.is_empty() {
+        check()?;
         return match fs::remove_file(file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(None),
@@ -497,6 +530,7 @@ fn write(file: &Path, part: &Part) -> std::io::Result<Option<Stamp>> {
         f.write_all(&data)?;
         sift_core::io::sync(&f)?;
         drop(f);
+        check()?;
         fs::rename(&tmp, file)
     })();
     if result.is_err() {
@@ -536,7 +570,7 @@ pub fn sync(state: &AppState, root: &Path, session: &Value, dirs: &[String], set
             let file = file_of(root, dir)?;
             state.check(&file.to_string_lossy()).ok()?;
             let seen = known.get(file.parent()?);
-            let due = |s: &Seen| s.dirty || !s.part.same_edits(&ours[dir]) || (s.part != ours[dir] && !s.can_wait(settle));
+            let due = |s: &Seen| settle || s.dirty || !s.part.same_edits(&ours[dir]) || (s.part != ours[dir] && !s.can_wait());
             seen.is_none_or(due).then_some((dir, file, seen))
         })
         .collect();
@@ -555,6 +589,10 @@ pub fn sync(state: &AppState, root: &Path, session: &Value, dirs: &[String], set
             Some(s) if !s.dirty && s.stamp == now => (now, s.part.clone(), 0, true),
             _ => read(file).ok().map(|r| (r.stamp, r.part, r.saved, r.lists))?,
         };
+        if stamp != now {
+            // The read raced with another computer replacing the file.
+            return None;
+        }
         // What a file cannot speak of is as it was, or as we have it: photos
         // looked at when there is no file, both lists in one of an older Sift.
         let on_disk = theirs.clone();
@@ -566,8 +604,9 @@ pub fn sync(state: &AppState, root: &Path, session: &Value, dirs: &[String], set
             theirs.take(LATER, before);
         }
         let initial = |local: &Part, date: u64| {
-            if stamp.is_some() && date == 0 {
-                // A session from before sessions said when they were saved.
+            if stamp.is_some() && (date == 0 || local.is_empty()) {
+                // Legacy sessions could be timestamped without reading
+                // the share. Browsing alone must never remove its edits.
                 merge(&Part::default(), &theirs, local)
             } else {
                 let mut newer = if stamp.is_some() && when >= date { theirs.clone() } else { local.clone() };
@@ -589,10 +628,10 @@ pub fn sync(state: &AppState, root: &Path, session: &Value, dirs: &[String], set
         let settled = seen.map_or_else(Instant::now, |s| s.settled);
         let actual = if merged == on_disk {
             kept(merged.clone(), false, settled)
-        } else if merged.same_edits(&on_disk) && (stamp.is_none() || seen.is_some_and(|s| s.can_wait(settle))) {
+        } else if merged.same_edits(&on_disk) && (stamp.is_none() || (!settle && seen.is_some_and(Seen::can_wait))) {
             kept(on_disk, false, settled)
         } else {
-            match write(file, &merged) {
+            match write(file, &merged, stamp) {
                 Ok(stamp) => Seen { stamp, ..kept(merged.clone(), false, Instant::now()) },
                 Err(_) => kept(theirs, true, settled),
             }
@@ -826,6 +865,74 @@ mod tests {
         let mut names: Vec<&str> = v.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn a_replaced_results_file_is_not_overwritten_or_removed() {
+        let (root, _state) = alone("newer-results");
+        let file = root.join(FILE);
+        let first = Part::of_file(&json!({"flags":{"a":1}}));
+        let old_stamp = write(&file, &first, None).unwrap();
+        let other = br#"{"sift":2,"flags":{"b":1,"c":-1},"saved":1}"#;
+        fs::write(&file, other).unwrap();
+        assert!(write(&file, &first, old_stamp).is_err());
+        assert!(write(&file, &Part::default(), old_stamp).is_err());
+        assert_eq!(fs::read(&file).unwrap(), other);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_viewer_cannot_erase_unseen_shared_edits_on_restart() {
+        use crate::commands::{session_of, store_session};
+        for settle in [false, true] {
+            let (root, a) = alone("view-and-leave");
+            let b = AppState::new(root.join("cache-b"), root.join("data-b"));
+            b.allow(&root);
+            fs::create_dir(root.join("day")).unwrap();
+            let dirs = ["".into(), "day".into()];
+            let folder = root.to_str().unwrap();
+            let save = |state, s, leaving| store_session(state, folder, s, Some(&dirs), leaving).unwrap();
+            save(&a, json!({}), false);
+            save(&b, json!({"flags":{"day/b.jpg":1},"crops":{"day/b.jpg":[0,0,0.5,0.5]}}), true);
+            let file = root.join("day").join(FILE);
+            // A's clock is ahead, and it has not polled the share yet.
+            let mut remote: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            remote["saved"] = json!(10);
+            fs::write(&file, serde_json::to_vec(&remote).unwrap()).unwrap();
+            save(&a, json!({"workspace":{"viewed":["day/a.jpg"]},"flags":{"a.jpg":1}}), settle);
+            if settle {
+                assert_eq!(session_of(&a, folder)["flags"]["day/b.jpg"], 1);
+            }
+            a.shared.forget();
+            save(&a, session_of(&a, folder), true);
+            let local = session_of(&a, folder);
+            assert_eq!(local["flags"]["day/b.jpg"], 1);
+            assert_eq!(local["flags"]["a.jpg"], 1);
+            let disk = read(&file).unwrap().part.to_file(0);
+            assert_eq!(disk["crops"], remote["crops"]);
+            assert_eq!(disk["flags"], remote["flags"]);
+            assert_eq!(disk["viewed"], json!(["a.jpg"]));
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_clean_restart_accepts_remote_changes_and_preserves_offline_edits() {
+        use crate::commands::{session_of, store_session};
+        let (root, state) = alone("baseline");
+        let folder = root.to_str().unwrap();
+        let dirs = ["".into()];
+        store_session(&state, folder, json!({"flags":{"a":1}}), Some(&dirs), false).unwrap();
+        state.shared.forget();
+        store_session(&state, folder, json!({"flags":{"a":1,"b":1}}), None, false).unwrap();
+        fs::write(root.join(FILE), br#"{"sift":2,"saved":1,"flags":{"a":-1,"c":1}}"#).unwrap();
+        store_session(&state, folder, session_of(&state, folder), Some(&dirs), true).unwrap();
+        assert_eq!(session_of(&state, folder)["flags"], json!({"a":-1,"b":1,"c":1}));
+        state.shared.forget();
+        fs::remove_file(root.join(FILE)).unwrap();
+        store_session(&state, folder, session_of(&state, folder), Some(&dirs), true).unwrap();
+        assert!(!root.join(FILE).exists(), "an intentional clear on the other computer stays cleared");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

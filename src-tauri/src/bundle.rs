@@ -45,10 +45,17 @@ fn names(files: &[PathBuf]) -> Vec<String> {
         let ext = p.extension().map_or(String::new(), |x| format!(".{}", x.to_string_lossy()));
         (stem, ext)
     };
-    let mut shots: HashMap<(Option<&Path>, String), Vec<usize>> = HashMap::new();
+    // The second case-only duplicate of an extension belongs to a
+    // separate shot even on a case-sensitive source volume.
+    let mut occurrences = HashMap::new();
+    let mut shots = HashMap::new();
     let mut order = Vec::new();
     for (i, f) in files.iter().enumerate() {
-        let key = (f.parent(), split(f).0.to_lowercase());
+        let (stem, ext) = split(f);
+        let stem = stem.to_lowercase();
+        let nth = occurrences.entry((f.parent(), stem.clone(), ext.to_lowercase())).or_insert(0usize);
+        *nth += 1;
+        let key = (f.parent(), stem, *nth);
         shots
             .entry(key.clone())
             .or_insert_with(|| {
@@ -368,6 +375,8 @@ mod tests {
     fn files_of_one_shot_are_numbered_alike() {
         let files: Vec<PathBuf> = ["a/1.NEF", "a/1.JPG", "b/1.JPG", "b/1.NEF", "b/1 2.jpg", "c/1.HEIC", "c/1.jpg"].iter().map(PathBuf::from).collect();
         assert_eq!(names(&files), ["1.NEF", "1.JPG", "1 2.JPG", "1 2.NEF", "1 2 2.jpg", "1 3.HEIC", "1 3.jpg"]);
+        let same: Vec<PathBuf> = ["a/1.jpg", "a/1.JPG", "a/1.nef", "a/1.NEF"].iter().map(PathBuf::from).collect();
+        assert_eq!(names(&same), ["1.jpg", "1 2.JPG", "1.nef", "1 2.NEF"]);
     }
 
     /// Entries and offsets past 4 GiB, without writing that much.

@@ -99,18 +99,44 @@ if (mode === "pin") {
   $("picker").onchange = async e => {
     const list = [...e.target.files]; if (!list.length) return;
     const bar = $("bar"), status = $("status"); bar.hidden = false; $("send").disabled = true;
+    // Keep unambiguous Live Photo companions in one streamed request.
+    // A duplicate or missing companion still uploads as an individual file.
+    const groups = new Map();
+    for (const f of list) {
+      const parts = /^(.+)\.(jpe?g|hei[cf]|hif|mov)$/i.exec(f.name);
+      if (!parts) continue;
+      const key = parts[1].toLowerCase();
+      if (!groups.has(key)) groups.set(key, { still: [], mov: [] });
+      groups.get(key)[parts[2].toLowerCase() === "mov" ? "mov" : "still"].push(f);
+    }
+    const companions = new Map(), attached = new Set();
+    for (const { still, mov } of groups.values()) {
+      if (still.length === 1 && mov.length === 1) {
+        companions.set(still[0], mov[0]);
+        attached.add(mov[0]);
+      }
+    }
     let ok = 0;
-    for (let i = 0; i < list.length; i++) {
-      const f = list[i]; status.textContent = T.sending(i + 1, list.length, f.name); status.className = "note";
+    for (const f of list) {
+      if (attached.has(f)) continue;
+      const movie = companions.get(f), count = movie ? 2 : 1;
+      const data = movie ? new Blob([f, movie]) : f;
+      const query = new URLSearchParams({ name: f.name });
+      if (movie) {
+        query.set("movie", movie.name);
+        query.set("split", String(f.size));
+        query.set("total", String(data.size));
+      }
+      status.textContent = T.sending(ok + 1, list.length, f.name); status.className = "note";
       const done = await new Promise(resolve => {
         const x = new XMLHttpRequest();
-        x.open("POST", `/up?name=${encodeURIComponent(f.name)}`);
-        x.upload.onprogress = p => { if (p.lengthComputable) bar.value = (i + p.loaded / p.total) / list.length; };
+        x.open("POST", "/up?" + query);
+        x.upload.onprogress = p => { if (p.lengthComputable) bar.value = (ok + count * p.loaded / p.total) / list.length; };
         x.onload = () => resolve(x.status === 200); x.onerror = () => resolve(false);
-        x.send(f);
+        x.send(data);
       });
       if (!done) { status.textContent = T.failed(f.name); status.className = "note err"; break; }
-      ok++;
+      ok += count;
     }
     if (ok === list.length) status.textContent = T.sent(ok);
     bar.value = ok / list.length; $("send").disabled = false; e.target.value = "";

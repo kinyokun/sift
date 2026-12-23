@@ -162,6 +162,10 @@ export function Viewer() {
   const [guides, setGuides] = useState(0);
   const [flip, setFlip] = useState(0);
   const [cropRatio, setCropRatio] = useState<string | null>(null);
+  const confirmButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (cropRatio) confirmButton.current?.focus({ preventScroll: true });
+  }, [cropRatio]);
   const [draftCrop, setDraftCrop] = useState<Crop | null>(null);
   const [focusRatio, setFocusRatio] = useState(false);
   const [eye, setEye] = useState(false);
@@ -1721,7 +1725,7 @@ export function Viewer() {
               <button className="button" onClick={() => chooseCrop(null)}>
                 {t.cancel}
               </button>
-              <button className="button primary" onClick={confirmCrop}>
+              <button ref={confirmButton} className="button primary" onClick={confirmCrop}>
                 {t.cropConfirm}
               </button>
             </div>
