@@ -52,7 +52,7 @@ still265 = "=0.6.1"
 # The system's trash (`remove.rs`). Phones have none, and on Linux, where
 # nothing is shipped, photos are only ever deleted for good.
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
-trash = { version = "=5.4.0", default-features = false, features = ["coinit_apartmentthreaded"] }
+trash = { version = "=5.4.2", default-features = false, features = ["coinit_apartmentthreaded"] }
 
 # Media Foundation, the system's H.264 encoder (`live/mf.rs`).
 [target.'cfg(windows)'.dependencies]
