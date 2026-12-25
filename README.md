@@ -15,18 +15,18 @@
 
 <img src="docs/readme/v019/grid-zh.webp" alt="Sift 0.19.0 图库，含两轮选片、同步状态、拍摄参数和自定义标签" width="100%">
 
-**Sift 0.20.1** · 修复共享选片与退出保存，保留连拍多选，重名实况照片成对接收。
+**Sift 0.21.0** · 用标签页在几个文件夹之间切换，把文件夹拖到程序坞图标直接打开，不用两轮选片时可以隐藏。
 
 </div>
 
 ## 下载
 
-| 平台 | [v0.20.1 正式版](https://github.com/kinyokun/sift/releases/tag/v0.20.1) |
+| 平台 | [v0.21.0 正式版](https://github.com/kinyokun/sift/releases/tag/v0.21.0) |
 | --- | --- |
-| macOS · Apple 芯片和 Intel 通用 | [下载 DMG](https://github.com/kinyokun/sift/releases/download/v0.20.1/Sift_0.20.1_universal.dmg) |
-| Windows 10 / 11 · x64 | [下载安装程序](https://github.com/kinyokun/sift/releases/download/v0.20.1/Sift_0.20.1_x64-setup.exe) |
+| macOS · Apple 芯片和 Intel 通用 | [下载 DMG](https://github.com/kinyokun/sift/releases/download/v0.21.0/Sift_0.21.0_universal.dmg) |
+| Windows 10 / 11 · x64 | [下载安装程序](https://github.com/kinyokun/sift/releases/download/v0.21.0/Sift_0.21.0_x64-setup.exe) |
 
-macOS 安装包已签名并通过 Apple 公证。Windows 安装程序没有代码签名。可对照 [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.20.1/SHA256SUMS.txt) 校验下载的文件。iOS 和 Android 目前需要[从源码构建](AGENTS.md)。
+macOS 安装包已签名并通过 Apple 公证。Windows 安装程序没有代码签名。可对照 [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.21.0/SHA256SUMS.txt) 校验下载的文件。iOS 和 Android 目前需要[从源码构建](AGENTS.md)。
 
 <details>
 <summary>Homebrew 安装、文件校验与自动更新</summary>

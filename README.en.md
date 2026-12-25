@@ -15,18 +15,18 @@
 
 <img src="docs/readme/v019/grid-en.webp" alt="Sift 0.19.0 with two-pass culling, sync status, EXIF and tags" width="100%">
 
-**Sift 0.20.1** · Protect shared edits and unsaved work, keep burst selections intact, and receive matching Live Photo pairs even when filenames collide.
+**Sift 0.21.0** · Switch between folders with tabs, open a folder by dropping it on the Dock icon, and hide two-pass culling when you do not use it.
 
 </div>
 
 ## Download
 
-| Platform | [Sift 0.20.1](https://github.com/kinyokun/sift/releases/tag/v0.20.1) |
+| Platform | [Sift 0.21.0](https://github.com/kinyokun/sift/releases/tag/v0.21.0) |
 | --- | --- |
-| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/kinyokun/sift/releases/download/v0.20.1/Sift_0.20.1_universal.dmg) |
-| Windows 10 / 11 · x64 | [Windows installer](https://github.com/kinyokun/sift/releases/download/v0.20.1/Sift_0.20.1_x64-setup.exe) |
+| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/kinyokun/sift/releases/download/v0.21.0/Sift_0.21.0_universal.dmg) |
+| Windows 10 / 11 · x64 | [Windows installer](https://github.com/kinyokun/sift/releases/download/v0.21.0/Sift_0.21.0_x64-setup.exe) |
 
-The macOS app is signed and notarized. The Windows installer is unsigned. Check downloads against [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.20.1/SHA256SUMS.txt). For iOS and Android, [build from source](AGENTS.md).
+The macOS app is signed and notarized. The Windows installer is unsigned. Check downloads against [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.21.0/SHA256SUMS.txt). For iOS and Android, [build from source](AGENTS.md).
 
 <details>
 <summary>Homebrew, checksums and automatic updates</summary>
