@@ -1601,6 +1601,23 @@ kbd {
     var(--bg);
 }
 
+.welcome > .folder-tabs {
+  position: absolute;
+  z-index: 5;
+  top: calc(8px + var(--safe-top));
+  left: 12px;
+  right: 12px;
+  border: 0;
+}
+
+.welcome .folder-tab {
+  background: var(--fill);
+}
+
+:root[data-platform="macos"] .welcome > .folder-tabs {
+  left: 80px;
+}
+
 .welcome-shell {
   width: min(440px, 100%);
   display: flex;
@@ -2574,6 +2591,105 @@ button.sb-twist:hover {
 .library-tools .menu-custom .size-slider {
   display: block;
   width: 100%;
+}
+
+.folder-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px 0 5px;
+  border-top: 0.5px solid var(--hairline);
+}
+
+.folder-tab-row {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.folder-tab {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 104px;
+  max-width: 240px;
+  height: var(--ctl-sm);
+  border-radius: var(--r-md);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.folder-tab:hover {
+  background: var(--fill);
+}
+
+.folder-tab.on {
+  background: var(--fill-2);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.folder-tab-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 2px 0 9px;
+  border-radius: inherit;
+  color: inherit;
+  font: inherit;
+}
+
+.folder-tab-name svg {
+  flex: none;
+}
+
+.folder-tab-name span,
+.folder-tab-name small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-tab-name small {
+  flex: 0 3 auto;
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.folder-tab-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-right: 5px;
+  border-radius: var(--r-xs);
+  color: var(--text-2);
+  opacity: 0;
+}
+
+.folder-tab:hover .folder-tab-close,
+.folder-tab.on .folder-tab-close,
+.folder-tab-close:focus-visible {
+  opacity: 1;
+}
+
+.folder-tab-close:hover {
+  background: var(--fill-2);
+  color: var(--text);
+}
+
+.folder-tabs > .menu-anchor > .icon-button {
+  width: var(--ctl-sm);
+  height: var(--ctl-sm);
 }
 
 .library-tips, .library-presets, .library-tips > div {

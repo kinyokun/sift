@@ -5,7 +5,7 @@ import type { SettingsTab } from "./store";
 export function settingsTabs(t: Dict, mobile: boolean): { value: SettingsTab; label: string; icon: string; keywords: string }[] {
   return [
     { value: "general", label: t.general, icon: "gear", keywords: "language appearance theme grid 语言 外观 主题 网格" },
-    { value: "library", label: t.settingsLibrary, icon: "gridSquare", keywords: "pair RAW JPG subfolders auto advance selection filter 配对 合并 子文件夹 自动跳转 保留选择 筛选" },
+    { value: "library", label: t.settingsLibrary, icon: "gridSquare", keywords: "two pass 两轮选片 待定 pair RAW JPG subfolders auto advance selection filter 配对 合并 子文件夹 自动跳转 保留选择 筛选" },
     { value: "viewer", label: t.settingsViewer, icon: "photo", keywords: "HDR upscale develop mouse wheel trackpad double click slideshow 显影 放大 鼠标 滚轮 触控板 双击 幻灯片" },
     { value: "inspector", label: t.inspectorTab, icon: "inspector", keywords: "inspector EXIF fields metadata 字段 信息栏 元数据" },
     ...(mobile ? [] : [{ value: "keys" as const, label: t.shortcuts, icon: "keyboard", keywords: "bindings keyboard hotkeys preset Lightroom Photo Mechanic 键位 快捷键方案" }]),

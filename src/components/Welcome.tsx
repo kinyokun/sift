@@ -7,6 +7,7 @@ import { APPLE, isTyping } from "../lib/shortcuts";
 import { folderName, useStore, type ThemeMode } from "../lib/store";
 import { tipProps } from "../ui/controls";
 import { Icon } from "../ui/Icon";
+import { FolderTabs } from "./FolderTabs";
 
 export async function chooseFolder(): Promise<string | null> {
   const picked = await open({ directory: true, multiple: false });
@@ -174,6 +175,7 @@ export function Welcome() {
 
   return (
     <main className={`welcome ${hasRecents ? "two-col" : ""}`} data-tauri-drag-region>
+      {!mobile && <FolderTabs />}
       <div className="welcome-shell" data-tauri-drag-region>
         <section className="welcome-card" data-tauri-drag-region>
           <Mark />

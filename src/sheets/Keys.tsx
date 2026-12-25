@@ -69,7 +69,9 @@ function linesByKey(keys: Record<Action, string>): Map<string, (Line & { rank: n
 /** The shortcuts drawn on a keyboard, to be taken in at a glance and without scrolling. */
 export function KeysOverlay({ onClose }: { onClose: () => void }) {
   const t = useT();
-  const keys = useStore((s) => s.settings.keys);
+  const bound = useStore((s) => s.settings.keys);
+  const twoPass = useStore((s) => s.settings.twoPass);
+  const keys = twoPass ? bound : { ...bound, defer: "" };
   const wheel = useStore((s) => wheelModeOf(s.settings, s.info?.platform));
   const doubleClick = useStore((s) => s.settings.doubleClick);
   const [focusGroup, setFocusGroup] = useState<Group | null>(null);
@@ -149,6 +151,8 @@ export function KeysOverlay({ onClose }: { onClose: () => void }) {
     [["Home", "End"], t.fixedKeys.ends],
     [[...keyCaps("Mod"), "0"], t.fixedKeys.fit],
     [[...keyCaps("Mod"), "↑"], t.fixedKeys.parentFolder],
+    [[...keyCaps("Ctrl"), "Tab"], t.fixedKeys.nextTab],
+    [[...keyCaps("Mod"), "W"], t.fixedKeys.closeTab],
   ];
   const mouse: [string, string][] = [
     [t.mouseRight, t.fixedKeys.rightHold],

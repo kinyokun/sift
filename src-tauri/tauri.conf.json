@@ -43,6 +43,7 @@
       "icons/icon.ico"
     ],
     "fileAssociations": [
+      {"ext": [], "name": "Folder", "contentTypes": ["public.folder"], "role": "Viewer", "rank": "Alternate"},
       {"ext": ["jpg", "jpeg"], "name": "JPEG image", "description": "JPEG image", "mimeType": "image/jpeg", "role": "Viewer", "rank": "Alternate"},
       {"ext": ["png"], "name": "PNG image", "description": "PNG image", "mimeType": "image/png", "role": "Viewer", "rank": "Alternate"},
       {"ext": ["webp"], "name": "WebP image", "description": "WebP image", "mimeType": "image/webp", "role": "Viewer", "rank": "Alternate"},

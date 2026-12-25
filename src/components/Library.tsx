@@ -17,6 +17,7 @@ import { Icon } from "../ui/Icon";
 import { ThumbImg } from "../ui/ThumbImg";
 import { useWheelSize } from "../lib/wheelSize";
 import { chooseFolder, importPhotos, openFile } from "./Welcome";
+import { FolderTabs } from "./FolderTabs";
 import { FolderCards, FolderCrumbs, FolderTree, findFolders, folderMenu } from "./Folders";
 import { folderTree, parentDir } from "../lib/folders";
 import { MAX_PANES } from "./Compare";
@@ -353,6 +354,7 @@ export function Library() {
       lookGroups: st.settings.lookGroups,
       lookSort: st.settings.lookSort,
       keys: st.settings.keys,
+      twoPass: st.settings.twoPass,
       editor: st.settings.editor,
       editors: st.settings.editors,
       editorByExtension: st.settings.editorByExtension,
@@ -1298,7 +1300,7 @@ export function Library() {
       { label: t.pick, icon: "check", toggle: true, checked: allPicked, hint: hint(s.keys.pick), onSelect: () => act.flag(ids, allPicked ? 0 : 1) },
       { label: t.reject, icon: "x", toggle: true, checked: allRejected, hint: hint(s.keys.reject), onSelect: () => act.flag(ids, allRejected ? 0 : -1) },
       ...(anyFlagged ? [{ label: t.actions.unflag, icon: "flagOff", hint: hint(s.keys.unflag), onSelect: () => act.flag(ids, 0) } as MenuItem] : []),
-      { label: t.actions.defer, icon: "pause", hint: hint(s.keys.defer), onSelect: () => act.defer(ids) },
+      ...(s.twoPass ? [{ label: t.actions.defer, icon: "pause", hint: hint(s.keys.defer), onSelect: () => act.defer(ids) } as MenuItem] : []),
       {
         custom: (
           <div className="ctx-rate">
@@ -1339,7 +1341,7 @@ export function Library() {
       "divider",
       { label: t.delete, icon: "trash", danger: true, hint: hint(s.keys.delete), onSelect: () => act.deletePhotos(ids) },
     ];
-  }, [ctxMenu, s.selection, s.flags, s.ratings, s.tags, s.tagged, s.keys, s.info?.platform, frames, s.editor, s.editors, s.editorByExtension, s.editorRaw, t]);
+  }, [ctxMenu, s.selection, s.flags, s.ratings, s.tags, s.tagged, s.keys, s.twoPass, s.info?.platform, frames, s.editor, s.editors, s.editorByExtension, s.editorRaw, t]);
 
   const pickedPct = counts.total ? (counts.picked / counts.total) * 100 : 0;
   const rejectedPct = counts.total ? (counts.rejected / counts.total) * 100 : 0;
@@ -1467,6 +1469,7 @@ export function Library() {
   if (hidden("inspector") && !narrowWin) displayItems.push({ label: toolLabel.inspector, checked: showInspector, onSelect: toggleInspector });
   displayItems.push(
     { label: t.fileNames, checked: s.fileNames, keepOpen: true, onSelect: toggleNames },
+    { label: t.passTitle, checked: s.twoPass, keepOpen: true, onSelect: () => act.setSettings({ twoPass: !s.twoPass }) },
     { label: t.libraryTools.captions, icon: "camera", onSelect: () => setPanel("captions") },
     "divider",
     { label: t.libraryTools.toolbar, icon: "sliders", onSelect: () => setPanel("toolbar") },
@@ -1501,14 +1504,15 @@ export function Library() {
   ] });
   if (hidden("refresh")) menu.push({ label: t.refresh, icon: "refresh", onSelect: () => void act.refresh(true) });
   if (hidden("export")) menu.push({ label: t.export, icon: "export", onSelect: showExport });
+  const saveItem: MenuItem = { label: saveStatus.text, icon: saveStatus.failed ? "refresh" : "save", hint: saveStatus.failed ? t.retry : undefined, onSelect: saveStatus.failed ? act.retrySession : () => act.openSettings("storage") };
   menu.push(
     "divider",
-    { label: t.passTitle, icon: "play", items: [
+    s.twoPass ? { label: t.passTitle, icon: "play", items: [
       { label: t.passFirst, icon: "play", hint: String(passCounts.unseen), onSelect: () => act.startPass("unseen") },
       { label: t.passSecond, icon: "pause", hint: String(passCounts.later), onSelect: () => act.startPass("later") },
       "divider",
-      { label: saveStatus.text, icon: saveStatus.failed ? "refresh" : "save", hint: saveStatus.failed ? t.retry : undefined, onSelect: saveStatus.failed ? act.retrySession : () => act.openSettings("storage") },
-    ] },
+      saveItem,
+    ] } : saveItem,
     { label: t.menuGroups.edit, icon: "sliders", items: editItems },
     { label: t.menuGroups.files, icon: "photo", items: fileItems },
     "divider",
@@ -1957,6 +1961,7 @@ export function Library() {
             </div>
           </div>
 
+          {!mobile && <FolderTabs />}
           {!mobile && !tools.tipsHidden && !s.loading && s.items.length > 0 && <LibraryTips />}
           {savedFilters.length > 0 && (
             <div className="library-presets" role="group" aria-label={t.libraryTools.presets}>
@@ -2140,7 +2145,7 @@ export function Library() {
             <Menu label={t.recipeSync} up items={[
               { label: t.actions.copyEdits, icon: "copy", disabled: chosen.length !== 1, onSelect: () => act.copyEdits(chosen[0]) },
               { label: t.actions.pasteEdits, icon: "sliders", onSelect: () => act.pasteEdits(chosen) },
-              { label: t.actions.defer, icon: "pause", onSelect: () => act.defer(chosen) },
+              ...(s.twoPass ? [{ label: t.actions.defer, icon: "pause", onSelect: () => act.defer(chosen) } as MenuItem] : []),
             ]} button={<Icon name="sliders" size={17} />} />
             <IconButton icon="rotate" label={t.actions.rotateRight} onClick={() => act.turn(chosen, 1)} />
             {chosen.length > 1 && (

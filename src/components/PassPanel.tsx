@@ -17,6 +17,7 @@ export function PassPanel({ counts }: { counts: Record<Pass, number> }) {
   const t = useT();
   const { text, hint, failed } = useSaveStatus(t);
   const filter = useStore((s) => s.filter);
+  const twoPass = useStore((s) => s.settings.twoPass);
   const st = useStore.getState();
   const row = (stage: Pass, label: string, title: string) => (
     <div className="pass-row">
@@ -33,9 +34,11 @@ export function PassPanel({ counts }: { counts: Record<Pass, number> }) {
       onClick={failed ? st.retrySession : () => st.openSettings("storage")}>
       <Icon name={failed ? "refresh" : "save"} size={13} /><span>{text}</span>{failed && <b>{t.retry}</b>}
     </button>
-    <header {...tipProps(t.passHint)}>{t.passTitle}</header>
-    {row("unseen", t.passUnseen, t.passFirst)}
-    {row("later", t.passLater, t.passSecond)}
+    {twoPass && <>
+      <header {...tipProps(t.passHint)}>{t.passTitle}</header>
+      {row("unseen", t.passUnseen, t.passFirst)}
+      {row("later", t.passLater, t.passSecond)}
+    </>}
   </section>;
 }
 

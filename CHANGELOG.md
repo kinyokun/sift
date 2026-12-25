@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+### 文件夹标签页
+
+- 桌面版可以同时开着几个文件夹，在图库上方点标签直接切换，不用先回欢迎页。每个文件夹保留自己的筛选、勾选和位置，下次启动标签还在。只开一个文件夹时不显示标签栏。
+- `Ctrl+Tab` 和 `Ctrl+Shift+Tab` 切换标签。开着多个标签时，`⌘W`（Windows 用 `Ctrl+W`）关闭当前标签，只剩一个时仍是关闭窗口。
+- 点返回按钮会关闭当前文件夹的标签并回到欢迎页，其他标签保留在欢迎页上。
+
+### 从程序坞打开文件夹
+
+- macOS 上不必先打开 Sift，把文件夹拖到程序坞的 Sift 图标就能直接浏览。一次拖入几个文件夹，会各开一个标签。双击文件夹仍由访达打开。
+
+### 两轮选片可以关掉
+
+- 不用两轮选片时，在「设置 → 图库」或「更多 → 图库显示」关闭「两轮选片」，侧栏的「未浏览」「待定」、相关菜单和 `H` 键都会隐藏。已有记录会保留，重新打开后接着用。
+
+### English
+
+- **Folder tabs.** Keep several folders open on desktop and switch between them above the grid. Each keeps its filters, selection and position, and the tabs are there again at the next launch. `Ctrl+Tab` goes to the next one. With more than one tab, `⌘W` (`Ctrl+W` on Windows) closes the tab instead of the window. The back button closes the folder’s own tab and leaves the others on the welcome screen.
+- **Drop a folder on the Dock icon.** On macOS, Sift opens it even when it is not running. Several folders each get a tab. Finder still opens folders you double-click.
+- **Two-pass culling can be switched off** in **Settings → Library** or **More → Library view**. Unseen, Set aside and `H` are hidden. What was recorded is kept for when you switch it on again.
+
 ## [0.20.1] - 2026-12-23
 
 ### 选片记录与退出
