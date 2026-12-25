@@ -1095,7 +1095,7 @@ export function Viewer() {
       if (tagAt !== null) return toggleTag(tagAt);
       switch (action) {
         case "defer":
-          return st.defer([current.id]);
+          return st.settings.twoPass ? st.defer([current.id]) : undefined;
         case "copyEdits":
           flushPendingEv();
           return st.copyEdits(current.id);
@@ -1371,7 +1371,7 @@ export function Viewer() {
     { label: t.revealIn(info?.platform), icon: "folder", hint: hintOf(keys.reveal), onSelect: reveal },
   ];
   const viewerMoreItems: MenuItem[] = [
-    { label: t.actions.defer, icon: "pause", hint: hintOf(keys.defer), onSelect: () => useStore.getState().defer([current.id]) },
+    ...(settings.twoPass ? [{ label: t.actions.defer, icon: "pause", hint: hintOf(keys.defer), onSelect: () => useStore.getState().defer([current.id]) } as MenuItem] : []),
     ...(mobile ? editItems : desktopItems),
     "divider",
     { label: t.delete, icon: "trash", danger: true, hint: hintOf(keys.delete), disabled: !!crop || !!live, onSelect: () => useStore.getState().deletePhotos([current.id]) },

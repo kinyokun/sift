@@ -431,6 +431,9 @@ function LibrarySettings() {
         <Row label={t.autoAdvance}>
           <Toggle label={t.autoAdvance} checked={settings.autoAdvance} onChange={(autoAdvance) => setSettings({ autoAdvance })} />
         </Row>
+        <Row label={t.passTitle} hint={t.twoPassHint}>
+          <Toggle label={t.passTitle} checked={settings.twoPass} onChange={(twoPass) => setSettings({ twoPass })} />
+        </Row>
         <Row label={t.keepSelectionOnFilter} hint={t.keepSelectionOnFilterHint}>
           <Toggle label={t.keepSelectionOnFilter} checked={settings.keepSelectionOnFilter} onChange={(keepSelectionOnFilter) => setSettings({ keepSelectionOnFilter })} />
         </Row>
@@ -772,7 +775,9 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
       if (!combo) return;
       const keys = { ...settings.keys };
       const clash = ACTIONS.find((a) => a !== capturing && keys[a] === combo);
-      if (clash) {
+      // An action that is switched off gives its key up without a word.
+      if (clash === "defer" && !settings.twoPass) keys.defer = "";
+      else if (clash) {
         keys[clash] = keys[capturing];
         useStore.getState().notify(`shortcutClash:${clash}`);
       }
@@ -782,7 +787,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [capturing, settings.keys]);
+  }, [capturing, settings.keys, settings.twoPass]);
 
   const tabs = settingsTabs(t, mobile);
 
@@ -791,6 +796,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
     .map((g) => ({
       g,
       actions: GROUPS[g].filter((a) => {
+        if (a === "defer" && !settings.twoPass) return false;
         if (!q) return true;
         const label = t.actions[a].toLowerCase();
         const binding = (settings.keys[a] || "").toLowerCase();

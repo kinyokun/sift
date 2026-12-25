@@ -14,7 +14,7 @@ import { api } from "./lib/api";
 import { listen } from "@tauri-apps/api/event";
 import { reasonOf } from "./lib/errors";
 import { resolveLang, stringsFor, useT } from "./lib/i18n";
-import { actionFor, heldTooLong, isTyping } from "./lib/shortcuts";
+import { APPLE, actionFor, heldTooLong, isTyping } from "./lib/shortcuts";
 import { folderName, framesOf, visibleEntries, useStore } from "./lib/store";
 import { PasteEdits } from "./sheets/PasteEdits";
 import { DeleteSheet } from "./sheets/Delete";
@@ -257,7 +257,7 @@ export function App() {
         }
         setDraggingOver(false);
         if (e.payload.type !== "drop" || !e.payload.paths.length) return;
-        useStore.getState().openPath(e.payload.paths[0]);
+        useStore.getState().openPaths(e.payload.paths);
       })
       .catch(() => null);
     return () => void off.then((f) => f?.());
@@ -293,6 +293,19 @@ export function App() {
         else st.undoEdit();
         return;
       }
+      const { tabs } = st.settings;
+      // Ctrl on every system, as in browsers. On macOS the page hears a key before the menu does, so ⌘W closes
+      // the window, as the menu says, whenever it is let through here.
+      if (e.code === "Tab" && e.ctrlKey && !e.metaKey && !e.altKey && !st.sheet && tabs.some((tab) => tab.path !== st.folder)) {
+        e.preventDefault();
+        st.stepTab(e.shiftKey ? -1 : 1);
+        return;
+      }
+      if (e.code === "KeyW" && (APPLE ? e.metaKey : e.ctrlKey) && !e.shiftKey && !e.altKey && !st.sheet && st.folder && tabs.length > 1) {
+        e.preventDefault();
+        if (!e.repeat) st.closeTab(st.folder);
+        return;
+      }
       // Standard macOS / desktop Settings shortcut: Cmd+, / Ctrl+,
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.code === "Comma" || e.key === ",") && !st.info?.mobile) {
         e.preventDefault();
@@ -303,7 +316,7 @@ export function App() {
       const action = actionFor(st.settings.keys, e);
       // Only for what is handled here: a held Tab, say, still has to move through a sheet.
       if (action && ["copyEdits", "pasteEdits", "defer", "refresh", "openFile", "fullscreen", "help"].includes(action) && heldTooLong(action, e)) return e.preventDefault();
-      if (!st.sheet && !st.viewer && st.folder && (action === "copyEdits" || action === "pasteEdits" || action === "defer")) {
+      if (!st.sheet && !st.viewer && st.folder && (action === "copyEdits" || action === "pasteEdits" || (action === "defer" && st.settings.twoPass))) {
         e.preventDefault();
         const items = framesOf(visibleEntries(st), st.selection.length ? st.selection : st.cursor ? [st.cursor] : []);
         if (!items.length) return st.notify("selectFirst");

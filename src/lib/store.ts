@@ -178,6 +178,10 @@ export function wheelModeOf(settings: Settings, platform: string | undefined): W
   return settings.wheel ?? (platform === "macos" ? "pan" : "zoom");
 }
 
+/** A folder kept open beside others. `peek`: it was only opened for a photo handed over by the system, and
+ * the next such folder takes its place. */
+export type FolderTab = { path: string; peek?: boolean };
+
 export type Settings = {
   lang: "auto" | "zh" | "en";
   theme: ThemeMode;
@@ -245,6 +249,10 @@ export type Settings = {
   keysVersion: number;
   onboarded: boolean;
   recents: string[];
+  /** The folders open as tabs, in the order shown, the one on screen among them (desktop). */
+  tabs: FolderTab[];
+  /** Offer culling in two passes: the photos nobody looked at yet, then the ones set aside. */
+  twoPass: boolean;
   /** Keep flags, tags, looks, crops and turns in a `.sift.json` beside the photos too, so another computer
    * opening the same folder finds them (`results.rs`). */
   folderResults: boolean;
@@ -341,6 +349,8 @@ const defaults: Settings = {
   keysVersion: KEYS_VERSION,
   onboarded: false,
   recents: [],
+  tabs: [],
+  twoPass: true,
   folderResults: true,
   localOnly: false,
   xmpSync: true,
@@ -520,6 +530,15 @@ type State = {
   openFolder: (path: string, file?: string) => Promise<void>;
   /** Opens what the system or the user handed over: a folder, or a photo in the viewer among the rest of its folder. */
   openPath: (path: string) => Promise<void>;
+  /** The same for several at once: every folder among them gets a tab, and the first is shown. */
+  openPaths: (paths: string[]) => Promise<void>;
+  /** Closes a folder's tab; when it is the one on screen, the tab beside it is shown, or the welcome screen after the last. */
+  closeTab: (path: string) => void;
+  /** Leaves only this folder's tab. */
+  closeOtherTabs: (path: string) => void;
+  /** Goes to the tab `by` places on, around the ends. */
+  stepTab: (by: number) => void;
+  /** Back to the welcome screen; the folder's tab goes with it, the others stay. */
   closeFolder: () => void;
   /** Finish queued metadata writes, the resulting session changes and pending navigation. */
   flushEdits: () => Promise<void>;
@@ -1243,6 +1262,20 @@ export const useStore = create<State>((set, get) => {
         if (get().folder === folder) get().notify("sessionFailed");
       });
   };
+
+  const setTabs = (tabs: FolderTab[]) => get().setSettings({ tabs });
+  /** Gives folders a tab at the end of the row; one that has a tab keeps its place. */
+  const addTabs = (paths: string[], peek = false) => {
+    const { info, settings: { tabs } } = get();
+    if (info?.mobile) return;
+    const added = paths.filter((path) => !tabs.some((tab) => tab.path === path)).map((path): FolderTab => (peek ? { path, peek } : { path }));
+    const kept = tabs.filter((tab) => !(peek && added.length && tab.peek));
+    // Opened as a folder, it is there to stay.
+    setTabs([...kept.map((tab) => (!peek && tab.peek && paths.includes(tab.path) ? { path: tab.path } : tab)), ...added]);
+  };
+
+  /** The filters of the two passes are not offered while those are switched off. */
+  const usableFilter = (filter: FlagFilter): FlagFilter => (!get().settings.twoPass && (filter === "unseen" || filter === "later") ? "all" : filter);
 
   const flushEdits = async () => {
     unsettledEdits.forEach((settle) => settle());
@@ -2186,8 +2219,8 @@ export const useStore = create<State>((set, get) => {
       setInterval(watch, 1000);
       // Photos opened from Finder or Explorer while Sift is running.
       listen("opened", async () => {
-        const [path] = await api.takeOpened().catch((): string[] => []);
-        if (path) await get().openPath(path);
+        const paths = await api.takeOpened().catch((): string[] => []);
+        if (paths.length) await get().openPaths(paths);
       }).catch(() => {});
       if (info.dev_open) {
         await get().openFolder(info.dev_open);
@@ -2196,8 +2229,8 @@ export const useStore = create<State>((set, get) => {
         return;
       }
       // The photo that Sift was opened with comes before the last folder.
-      const [opened] = await api.takeOpened().catch((): string[] => []);
-      if (opened) return get().openPath(opened);
+      const opened = await api.takeOpened().catch((): string[] => []);
+      if (opened.length) return get().openPaths(opened);
       // Pick up where the last run stopped (also after a crash or power cut).
       const last = await api.lastSession().catch(() => null);
       if (last) {
@@ -2230,6 +2263,11 @@ export const useStore = create<State>((set, get) => {
         restack({ settings, expanded }, true);
       } else set({ settings, ...(!settings.keepSelectionOnFilter && { hiddenSelection: [] }) });
       if ("recents" in patch && !get().info?.mobile) retainSummaries(settings.recents);
+      if (patch.twoPass === false) {
+        const { filter, viewer } = get();
+        if (viewer?.pass) set({ viewer: { ...viewer, pass: undefined } });
+        if (usableFilter(filter) !== filter) get().setFilter("all");
+      }
       if ("localOnly" in patch || "folderResults" in patch) save();
     },
 
@@ -2242,6 +2280,8 @@ export const useStore = create<State>((set, get) => {
         if (get().folder === path && !showFile(file)) get().notify(`notFound:${file}`);
         return;
       }
+      const tabsBefore = get().settings.tabs;
+      addTabs([path], !!file);
       lastSummary = 0;
       saveNow(true);
       pendingViewer = undefined;
@@ -2355,7 +2395,7 @@ export const useStore = create<State>((set, get) => {
             tagFilter: (saved?.tagFilter ?? []).filter((id) => mergedTags.some((tag) => tag.id === id)),
             loading: false,
             reading: null,
-            filter: (saved?.filter as FlagFilter) ?? "all",
+            filter: usableFilter((saved?.filter as FlagFilter) ?? "all"),
             starFilter: parseStarFilter(saved),
             hdrOnly: saved?.hdrOnly ?? false,
             selection: [],
@@ -2383,7 +2423,7 @@ export const useStore = create<State>((set, get) => {
             set({ expanded: restored(workspace.expanded ?? []) });
             if (layout && (chosen.length || hidden.length)) filterGrid({}, false, [...chosen, ...hidden]);
             else set({ selection: chosen, hiddenSelection: hidden });
-            if (workspace.pass && saved?.viewer) {
+            if (workspace.pass && saved?.viewer && get().settings.twoPass) {
               const ids = restored(workspace.pass.queue);
               const index = Math.max(0, ids.indexOf(paths.get(workspace.pass.current) ?? ""));
               if (ids.length) set({ viewer: { ids, index, pass: workspace.pass.stage } });
@@ -2406,6 +2446,8 @@ export const useStore = create<State>((set, get) => {
         const onBatch = (done: number, total: number) => get().folder === path && set({ reading: { done, total } });
         await present(path, items, show, onBatch, file ? 0 : LAYOUT_PATIENCE_MS);
       } catch (e) {
+        // A tab that was there before may be on a drive that comes back.
+        if (!tabsBefore.some((tab) => tab.path === path)) setTabs(get().settings.tabs.filter((tab) => tab.path !== path));
         if (get().folder !== path) return;
         if (get().loading) set({ loading: false, reading: null, folder: null });
         get().notify(`error:${e}`);
@@ -2430,9 +2472,48 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
+    openPaths: async (paths) => {
+      if (paths.length > 1 && !get().info?.mobile) {
+        const targets = await Promise.all(paths.map((path) => api.openTarget(path).catch(() => null)));
+        const folders = [...new Set(targets.flatMap((target) => (target && !target.file ? target.folder : [])))];
+        if (folders.length) {
+          if (get().pendingRatings) return get().notify("ratingBusy");
+          addTabs(folders);
+          return get().openPath(folders[0]);
+        }
+      }
+      await get().openPath(paths[0]);
+    },
+
+    closeTab: (path) => {
+      const { folder, settings: { tabs } } = get();
+      if (path !== folder) return setTabs(tabs.filter((tab) => tab.path !== path));
+      const at = tabs.findIndex((tab) => tab.path === path);
+      const next = tabs[at + 1] ?? tabs[at - 1];
+      if (!next) return get().closeFolder();
+      if (get().pendingRatings) return get().notify("ratingBusy");
+      setTabs(tabs.filter((tab) => tab.path !== path));
+      void get().openFolder(next.path);
+    },
+    closeOtherTabs: (path) => {
+      if (path !== get().folder) {
+        if (get().pendingRatings) return get().notify("ratingBusy");
+        void get().openFolder(path);
+      }
+      setTabs(get().settings.tabs.filter((tab) => tab.path === path));
+    },
+    stepTab: (by) => {
+      const { folder, settings: { tabs } } = get();
+      if (!tabs.length) return;
+      const at = tabs.findIndex((tab) => tab.path === folder);
+      const next = tabs[at < 0 ? (by > 0 ? 0 : tabs.length - 1) : (at + by + tabs.length) % tabs.length];
+      if (next.path !== folder) void get().openFolder(next.path);
+    },
+
     flushEdits,
     closeFolder: () => {
       if (get().pendingRatings) return get().notify("ratingBusy");
+      setTabs(get().settings.tabs.filter((tab) => tab.path !== get().folder));
       lastSummary = 0;
       saveNow(true);
       pendingViewer = undefined;
