@@ -1,3 +1,4 @@
+import type { Dict } from "./locales/registry";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 
 export type Item = {
@@ -537,5 +538,5 @@ export const api = {
   /** Tells the macOS menu bar which language the app is shown in. */
   /** Answers `quit-requested`: at once with false, with true when everything is written. */
   quitProgress: (done: boolean, cancelled = false) => invoke<void>("quit_progress", { done, cancelled }),
-  setMenuLanguage: (lang: "zh" | "en") => invoke<void>("set_menu_language", { lang }),
+  setMenuLanguage: (labels: Dict["nativeMenu"]) => invoke<void>("set_menu_language", { labels }),
 };

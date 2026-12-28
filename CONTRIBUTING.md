@@ -44,7 +44,7 @@ pnpm check:ui
 
 ## 约定
 
-- 界面文案都放在 `src/lib/i18n.ts`，中英文两份都要改
+- 界面文案放在 `src/lib/locales/`，新增功能时同步更新 `zh.ts` 和 `en.ts`。其他语言允许按条目回退到英文。参见 [Language packs and RAW ratings](docs/contributing-locales-and-ratings.md)。
 - 新增 npm 包至少发布 7 天后才会被解析（`pnpm-workspace.yaml`）；Rust crate 也请按同样标准固定版本
 - 新依赖的许可证需与 GPL-3.0 兼容并在 `about.toml` 的允许列表内（GPL-2.0-only、SSPL、带非商用条款的许可都不行）；随应用分发的模型、字体等资源要在 `NOTICE` 和 `THIRD_PARTY_NOTICES.md` 里写明来源和许可
 - 不要提交尼康 SDK 的任何内容（`/vendor/` 已忽略），也不要提交依据其头文件或文档写的代码：SDK 的接口受尼康许可的保密条款约束，驱动它的 `sift-nikon` 在另一个不公开的仓库里，本仓库只有 `crates/sift-core/src/nikon.rs` 里的通信协议

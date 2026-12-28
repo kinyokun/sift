@@ -1,7 +1,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useState, type ReactNode } from "react";
 import type { Release, UpdateProgress } from "../lib/api";
-import { resolveLang, useT } from "../lib/i18n";
+import { useLocale, useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import { Row, Sheet, Toggle } from "../ui/controls";
 
@@ -25,7 +25,7 @@ function inline(text: string): ReactNode[] {
 /** Release notes are a section of CHANGELOG.md: headings, bullet lists and paragraphs.
  * They may arrive over the network, so they are laid out here and never inserted as HTML. */
 function Notes({ text }: { text: string }) {
-  const lang = resolveLang(useStore((s) => s.settings.lang));
+  const lang = useLocale().documents;
   const [zh, en] = text.split(/^### English\s*$/m, 2);
   if (en?.trim()) text = lang === "en" ? en : zh;
   const blocks: ReactNode[] = [];

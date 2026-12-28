@@ -31,7 +31,13 @@ try {
   await p.getByRole("button",{name:"设为默认",exact:true}).click();
   assert.deepEqual(await p.evaluate(()=>[s().settings.editor,s().settings.editors.length]),["/Applications/Second.app",2]);
   await p.getByRole("tab",{name:"通用",exact:true}).click();
-  await p.getByRole("tab",{name:"English",exact:true}).click();
+  const menu = p.waitForResponse(r => r.url().endsWith("/invoke/set_menu_language") && r.request().method() === "POST");
+  const languages = p.getByRole("combobox", { name: "语言", exact: true });
+  if (await languages.count()) await languages.selectOption("en");
+  else await p.getByRole("tab",{name:"English",exact:true}).click();
+  const applied = await menu;
+  assert.ok(applied.ok(), "the native menu can deserialize the labels");
+  assert.equal(applied.request().postDataJSON().labels.file, "File");
   await p.waitForFunction(()=>document.documentElement.lang==="en");
   await p.getByRole("tab",{name:"Shortcuts",exact:true}).click();
   const preset=p.getByLabel("Shortcut preset");
