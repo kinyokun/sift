@@ -825,6 +825,7 @@ test("the language registry picks supported tags and ignores unknown preferences
   assert.equal(resolveLang("auto", ["zh-Hant-TW"]), "zh");
   assert.equal(resolveLang("auto", ["xx", "ZH_hans"]), "zh");
   assert.equal(resolveLang("auto", ["en-GB", "zh"]), "en");
+  assert.equal(resolveLang("auto", ["de-AT", "en"]), "de");
   assert.equal(resolveLang("auto", ["xx"]), "en");
   assert.equal(resolveLang("auto", []), "en");
   for (const bad of ["constructor", "toString", "uninstalled", null, 1]) assert.equal(languageSetting(bad), "auto");
