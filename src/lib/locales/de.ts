@@ -277,7 +277,7 @@ export const de = {
   libInspectorHide: "Infoleiste ausblenden",
   libInspectorEmpty: "Wähle ein Foto, um Belichtung und Histogramm zu sehen",
   openInViewer: "Groß anzeigen",
-  culledPct: (pct) => `${pct} % markiert`,
+  culledPct: (pct) => `${pct} %`,
   totalSize: "Gesamtgröße",
   multiSelectionTitle: (n) => `${photos(n)} ausgewählt`,
   quickActions: "Schnellaktionen",
