@@ -838,6 +838,24 @@ test("the language registry picks supported tags and ignores unknown preferences
   }
 });
 
+test("German regional preferences, RAW storage messages and camera values", async () => {
+  const { locales, resolveLang, stringsFor } = await import("../src/lib/locales/registry.ts");
+  const t = stringsFor("de");
+  assert.equal(resolveLang("auto", ["DE_ch", "en"]), "de");
+  assert.equal(resolveLang("de", ["zh"]), "de");
+  assert.equal(locales.de.documents, "en");
+  assert.equal(t.nativeMenu.file, "Ablage");
+  assert.equal(t.localizeCameraValue("Daylight"), "Tageslicht");
+  for (const key of ["rawSidecar", "rawSidecarHint", "writeStarsSidecarHint"]) {
+    assert.ok(t[key] && t[key] !== stringsFor("en")[key], key);
+  }
+  for (const { messages } of Object.values(locales)) {
+    for (const value of ["Maker 4", "__proto__", "constructor", "toString"]) {
+      assert.equal(messages.localizeCameraValue(value), value);
+    }
+  }
+});
+
 test("a partial pack falls back per nested label, formatter and indexed list", async () => {
   const { stringsFor, withEnglishFallback } = await import("../src/lib/locales/registry.ts");
   const en = stringsFor("en");

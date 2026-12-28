@@ -543,9 +543,9 @@ impl Beside {
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if Path::new(&name).extension().is_some_and(|x| x.eq_ignore_ascii_case("xmp")) {
-                xmp.insert(name, e.path());
+                if e.file_type().is_ok_and(|t| t.is_file()) { xmp.insert(name, e.path()); }
             } else if let Some(photo) = name.to_lowercase().strip_suffix(".dop") {
-                dop.insert(photo.to_string(), e.path());
+                if e.file_type().is_ok_and(|t| t.is_file()) { dop.insert(photo.to_string(), e.path()); }
             }
         }
         Beside { nksc: nksc::Sidecars::of(dir), sidecars: sidecar::Sidecars::of(dir, dop), xmp }

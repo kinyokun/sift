@@ -15,18 +15,18 @@
 
 <img src="docs/readme/v019/grid-en.webp" alt="Sift 0.19.0 with two-pass culling, sync status, EXIF and tags" width="100%">
 
-**Sift 0.21.1** · Switch folders with a stable sidebar, preserve pending edits and extend the interface with language packs.
+**Sift 0.22.0** · Use Sift in German and save RAW star ratings in .xmp sidecars while keeping the originals unchanged.
 
 </div>
 
 ## Download
 
-| Platform | [Sift 0.21.1](https://github.com/kinyokun/sift/releases/tag/v0.21.1) |
+| Platform | [Sift 0.22.0](https://github.com/kinyokun/sift/releases/tag/v0.22.0) |
 | --- | --- |
-| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/kinyokun/sift/releases/download/v0.21.1/Sift_0.21.1_universal.dmg) |
-| Windows 10 / 11 · x64 | [Windows installer](https://github.com/kinyokun/sift/releases/download/v0.21.1/Sift_0.21.1_x64-setup.exe) |
+| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/kinyokun/sift/releases/download/v0.22.0/Sift_0.22.0_universal.dmg) |
+| Windows 10 / 11 · x64 | [Windows installer](https://github.com/kinyokun/sift/releases/download/v0.22.0/Sift_0.22.0_x64-setup.exe) |
 
-The macOS app is signed and notarized. The Windows installer is unsigned. Check downloads against [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.21.1/SHA256SUMS.txt). For iOS and Android, [build from source](AGENTS.md).
+The macOS app is signed and notarized. The Windows installer is unsigned. Check downloads against [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.22.0/SHA256SUMS.txt). For iOS and Android, [build from source](AGENTS.md).
 
 <details>
 <summary>Homebrew, checksums and automatic updates</summary>
@@ -163,7 +163,7 @@ The [privacy notice](PRIVACY.en.md) describes storage, updates, maps and LAN sha
 **Keep progress and ratings**
 
 - Sift remembers progress locally for each folder. By default the desktop app also saves flags, tags, looks, crops, rotations, exposure, curves, custom order, and the photos you viewed or set aside in a `.sift.json` file beside the photos. Open the same shared folder on a second computer to continue.
-- Star ratings are stored separately. Sift can update a rating field in the photo itself, including some unlocked RAW files. If the rating cannot be stored there, or the photo is locked, Sift uses a matching `.xmp` sidecar. Ratings may also sync to existing Nikon, Capture One and DxO sidecars.
+- By default, Sift can update the rating field in the photo itself, including some unlocked RAW files. To keep RAW originals unchanged, enable “Keep RAW star ratings in .xmp files” under Settings → Storage & Sync. Ratings may still sync to existing Nikon, Capture One and DxO sidecars.
 - In Settings → Storage & Sync, you can turn off folder results and XMP flag and tag sync independently. Neither setting controls rating writes. Use “Cull on this device only” to keep originals unchanged when rating. After resuming sync, writing local ratings requires separate confirmation. See the [privacy notice](PRIVACY.en.md).
 
 **Edit and deliver**
@@ -249,7 +249,7 @@ Run `bash samples/fetch.sh` to download public samples for the [camera file test
 
 - [sift-core](crates/sift-core) handles file parsing, metadata, AF areas, detection models, development, looks and export. [sift-delta](crates/sift-delta) handles incremental updates.
 - [src-tauri](src-tauri) provides desktop and mobile commands, the `sift://` image protocol and local network transfer.
-- [src](src) contains the React and TypeScript interface. [store.ts](src/lib/store.ts) manages state and [i18n.ts](src/lib/i18n.ts) holds English and Chinese text.
+- [src](src) contains the React and TypeScript interface. [store.ts](src/lib/store.ts) manages state and [i18n.ts](src/lib/i18n.ts) reads the [language packs](src/lib/locales).
 
 [Development notes](AGENTS.md) · [Screenshots and sample credits](docs/readme/README.md) · [Roadmap in Chinese](docs/roadmap.md) · [Contributing](CONTRIBUTING.md) · [Security reports](SECURITY.md)
 

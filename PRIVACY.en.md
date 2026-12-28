@@ -2,7 +2,7 @@
 
 [中文](PRIVACY.md)
 
-Updated December 22, 2026. This notice covers Sift 0.20.0.
+Updated December 28, 2026. This notice covers Sift 0.22.0.
 
 ## Culling on your device
 
@@ -14,7 +14,7 @@ When you open a folder, Sift scans it and its subfolders for photos and reads fi
 
 By default, the desktop app saves flags, tags, looks, crops, rotations, exposure, curves, custom order, and which photos you have viewed or set aside in a .sift.json file beside your photos. On a NAS, shared folder or synced drive, other people with access and sync services may also read these records. You can turn off “Keep results in the photo folder” in Settings → Storage & Sync.
 
-Setting a star rating can change the rating field inside a photo, including some unlocked RAW files. If Sift cannot store it there or the photo is locked, it uses a matching .xmp sidecar. Sift may also update ratings in existing Nikon .nksc, Capture One .cos and DxO .dop files.
+By default, setting a star rating can change the rating field inside a photo, including some unlocked RAW files. If Sift cannot store it there or the photo is locked, it uses a matching .xmp sidecar. When “Keep RAW star ratings in .xmp files” is enabled in Settings → Storage & Sync, rating or clearing stars leaves the RAW file unchanged. JPEG and HEIF ratings work as before. In either mode, Sift may also update ratings in existing Nikon .nksc, Capture One .cos and DxO .dop files.
 
 “Sync flags & tags with XMP” in Settings → Storage & Sync is on by default. When enabled, Sift reads and writes XMP flags and tags and writes RAW exposure and curve adjustments to XMP sidecars. Rating writes are independent of both settings. Turning these settings off leaves existing records in place.
 

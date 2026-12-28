@@ -31,6 +31,10 @@ pub fn path(photo: &Path) -> Option<PathBuf> {
 /// Says whether a sidecar was rewritten.
 pub fn sync(photo: &Path, rating: u8) -> std::io::Result<bool> {
     let Some(side) = path(photo) else { return Ok(false) };
+    if !side.symlink_metadata().is_ok_and(|m| m.is_file())
+        || !side.parent().is_some_and(|p| p.symlink_metadata().is_ok_and(|m| m.is_dir())) {
+        return Ok(false);
+    }
     let Ok(old) = fs::read(&side) else { return Ok(false) };
     match set_rating(&old, rating) {
         Some(new) if new != old => {
@@ -61,7 +65,12 @@ impl Sidecars {
     /// `None` for a folder Nikon's software has kept nothing about.
     pub fn of(dir: &Path) -> Option<Sidecars> {
         let mut by_stem: HashMap<String, Vec<(String, PathBuf)>> = HashMap::new();
-        for entry in fs::read_dir(dir.join("NKSC_PARAM")).ok()?.flatten() {
+        let root = dir.join("NKSC_PARAM");
+        if !root.symlink_metadata().ok()?.is_dir() {
+            return None;
+        }
+        for entry in fs::read_dir(root).ok()?.flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_file()) { continue; }
             let name = entry.file_name().to_string_lossy().to_lowercase();
             let Some(photo) = name.strip_suffix(".nksc") else { continue };
             let stem = Path::new(photo).file_stem().unwrap_or_default().to_string_lossy().into_owned();

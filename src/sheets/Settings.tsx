@@ -677,7 +677,11 @@ function StorageSettings() {
               </Row>
             )}
             <Row label={t.rawSidecar} hint={t.rawSidecarHint}>
-              <Toggle label={t.rawSidecar} checked={settings.rawSidecar} onChange={(rawSidecar) => setSettings({ rawSidecar })} />
+              <Toggle label={t.rawSidecar} checked={settings.rawSidecar} onChange={(rawSidecar) => {
+                // A pending confirmation only covers the destination the user saw.
+                setConfirm(null);
+                setSettings({ rawSidecar });
+              }} />
             </Row>
             <Row label={t.xmpSync} hint={t.xmpSyncHint}>
               <Toggle label={t.xmpSync} checked={settings.xmpSync} onChange={(xmpSync) => setSettings({ xmpSync })} />
