@@ -505,12 +505,31 @@ pub async fn kept_briefs(app: AppHandle, paths: Vec<String>) -> CmdResult<Vec<Op
     blocking(move || Ok(kept_of(&app.state::<AppState>(), &paths))).await
 }
 
+/// Check the whole shot before the first write. A link may be useful for
+/// browsing, but metadata edits must stay in the folder the user opened.
+fn metadata_targets(state: &AppState, paths: &[String]) -> CmdResult<Vec<PathBuf>> {
+    paths.iter().map(|name| {
+        let photo = state.check(name)?;
+        if !formats::is_supported(&photo) || !photo.symlink_metadata().map_err(err)?.is_file() {
+            return Err("expected a regular photo file".into());
+        }
+        for parent in photo.ancestors().skip(1) {
+            if state.roots.read().unwrap().iter().any(|root| root == parent) {
+                return Ok(photo);
+            }
+            if !parent.symlink_metadata().map_err(err)?.is_dir() {
+                break;
+            }
+        }
+        Err("expected a photo inside an opened folder".into())
+    }).collect()
+}
+
 /// Writes the rating to every file of a shot; reports where it was stored.
 /// `raw_sidecar`: a RAW gets it in its `.xmp` only ([`rating::write_to`]).
 pub fn rate(state: &AppState, paths: &[String], rating: u8, raw_sidecar: bool) -> CmdResult<rating::Stored> {
     let mut stored = rating::Stored::Embedded;
-    for p in paths {
-        let checked = state.check(p)?;
+    for checked in metadata_targets(state, paths)? {
         if rating::write_to(&checked, rating, raw_sidecar).map_err(err)? == rating::Stored::Sidecar {
             stored = rating::Stored::Sidecar;
         }
@@ -591,8 +610,7 @@ pub async fn sync_xmp(app: AppHandle, edits: Vec<XmpEdit>) -> CmdResult<usize> {
 /// they write to a `.xmp` sidecar instead.
 pub fn write_xmp_flag(state: &AppState, paths: &[String], flag: i8) -> CmdResult<rating::Stored> {
     let mut stored = rating::Stored::Embedded;
-    for p in paths {
-        let checked = state.check(p)?;
+    for checked in metadata_targets(state, paths)? {
         if rating::write_flag(&checked, flag).map_err(err)? == rating::Stored::Sidecar {
             stored = rating::Stored::Sidecar;
         }
@@ -605,8 +623,7 @@ pub fn write_xmp_flag(state: &AppState, paths: &[String], flag: i8) -> CmdResult
 /// shot. RAW files are never rewritten; they write to a `.xmp` sidecar.
 pub fn write_xmp_tags(state: &AppState, paths: &[String], tags: &[String]) -> CmdResult<rating::Stored> {
     let mut stored = rating::Stored::Embedded;
-    for p in paths {
-        let checked = state.check(p)?;
+    for checked in metadata_targets(state, paths)? {
         if rating::write_subjects(&checked, tags).map_err(err)? == rating::Stored::Sidecar {
             stored = rating::Stored::Sidecar;
         }
@@ -620,8 +637,7 @@ pub fn write_xmp_tags(state: &AppState, paths: &[String], tags: &[String]) -> Cm
 pub fn write_xmp_exposure(state: &AppState, paths: &[String], ev: f32) -> CmdResult<rating::Stored> {
     let ev = protocol::ev_steps(ev) as f32 / 10.0;
     let mut stored = rating::Stored::Embedded;
-    for p in paths {
-        let checked = state.check(p)?;
+    for checked in metadata_targets(state, paths)? {
         if !formats::is_raw(&checked) {
             continue;
         }
@@ -638,8 +654,7 @@ pub fn write_xmp_exposure(state: &AppState, paths: &[String], ev: f32) -> CmdRes
 pub fn write_xmp_curve(state: &AppState, paths: &[String], curve: Option<&str>) -> CmdResult<rating::Stored> {
     let curve = curve.and_then(sift_core::curve::Curve::parse).filter(|c| !c.is_identity());
     let mut stored = rating::Stored::Embedded;
-    for p in paths {
-        let checked = state.check(p)?;
+    for checked in metadata_targets(state, paths)? {
         if !formats::is_raw(&checked) {
             continue;
         }
@@ -2251,6 +2266,37 @@ mod tests {
                 let brief = meta::brief(&shot(i)).unwrap();
                 assert_eq!((brief.rating, brief.flag, brief.subjects.as_slice()), ((i % 5 + 1) as u8, Some(1), &["客户".to_string()][..]), "{i}");
             }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn check_the_whole_pair_before_writing_any_metadata() {
+        let root = std::env::temp_dir().join(format!("sift-metadata-{}", rand::random::<u64>()));
+        let dir = root.join("photos");
+        fs::create_dir_all(&dir).unwrap();
+        let state = AppState::new(root.join("cache"), root.join("data"));
+        state.allow(&dir);
+        let file = dir.join("a.JPG");
+        let jpeg = preview::encode_jpeg(&image::RgbImage::new(64, 48), 90).unwrap();
+        fs::write(&file, &jpeg).unwrap();
+        let check = |second: &Path| {
+            let paths = [file.clone(), second.to_owned()].map(|p| p.to_string_lossy().into_owned());
+            assert!(rate(&state, &paths, 5, true).is_err());
+            assert_eq!(fs::read(&file).unwrap(), jpeg);
+        };
+        check(&root.join("outside.NEF"));
+        let other = dir.join("notes.txt");
+        fs::write(&other, b"unrelated").unwrap();
+        check(&other);
+        #[cfg(unix)]
+        {
+            let link = dir.join("linked.NEF");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            check(&link);
+            let folder = dir.join("linked");
+            std::os::unix::fs::symlink(&dir, &folder).unwrap();
+            check(&folder.join("a.JPG"));
         }
         fs::remove_dir_all(root).unwrap();
     }

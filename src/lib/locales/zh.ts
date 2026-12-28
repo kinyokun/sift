@@ -608,7 +608,7 @@ export const zh = {
       "APS-C Crop (1.6×)": "APS-C 裁切 (1.6×)",
       "APS-H Crop (1.3×)": "APS-H 裁切 (1.3×)",
     };
-    return exact[s] ?? s;
+    return Object.hasOwn(exact, s) ? exact[s] : s;
   },
   equiv: (mm: number) => `等效 ${mm}mm`,
   cropped: "已裁剪",
@@ -919,8 +919,8 @@ export const zh = {
   keepSelectionOnFilterHint: "暂时隐藏的照片会在重新显示时恢复选中。批量操作只处理当前显示的选中照片。",
   folderResults: "把筛选结果存进照片文件夹",
   folderResultsHint: "标记、标签、滤镜、裁剪和旋转存进 .sift.json，换台电脑打开同一文件夹（如 NAS 上的）能接着选",
-  rawSidecar: "RAW 星级只写入 .xmp 文件",
-  rawSidecarHint: "RAW 的星级写入同名 .xmp 文件，不修改 RAW 原图。RAW 内已有的星级保留不动。JPEG 和 HEIF 仍写入照片本身。",
+  rawSidecar: "将 RAW 星级写入同名 .xmp 文件",
+  rawSidecarHint: "不修改 RAW 原图及其中的星级。已有的尼康、Capture One 和 DxO 旁车文件仍会同步。JPEG 和 HEIF 的写入方式不变。",
   xmpSync: "双向同步 XMP 标记与标签",
   xmpSyncHint: "选中/排除同步至 xmp:Label、标签同步至 dc:subject，与 Lightroom / Photo Mechanic 互通（RAW 仅写 .xmp 伴随文件，不改原图）",
   wheelModes: { zoom: "缩放", turn: "切换照片", pan: "移动画面" },

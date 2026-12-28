@@ -836,7 +836,7 @@ export const en: Dict = {
   folderResults: "Keep results in the photo folder",
   folderResultsHint: "Flags, tags, looks, crops and turns go into a .sift.json, so another computer opening the folder (on a NAS, say) carries on",
   rawSidecar: "Keep RAW star ratings in .xmp files",
-  rawSidecarHint: "Stars for RAW files go to the .xmp file next to them and the RAW is never changed. Stars already inside a RAW stay there. JPEG and HEIF files still store their own.",
+  rawSidecarHint: "The RAW file and its embedded stars stay unchanged. Sift still syncs existing Nikon, Capture One and DxO sidecars. JPEG and HEIF ratings work as before.",
   xmpSync: "Sync flags & tags with XMP",
   xmpSyncHint: "Syncs picks/rejects to xmp:Label and tags to dc:subject for Lightroom / Photo Mechanic (RAW files always use an .xmp sidecar)",
   wheelModes: { zoom: "Zoom", turn: "Next photo", pan: "Pan" },

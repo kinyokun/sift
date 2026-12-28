@@ -9107,7 +9107,7 @@ textarea.text {
 
 /* ------------------------------------------------------------ keyboard map */
 
-/* Everything on one screen, cleanly offset below the macOS titlebar and framed in a sleek keyboard deck. */
+/* Keep the header reachable when translated shortcuts need vertical scrolling. */
 .keys-overlay {
   position: fixed;
   inset: 0;
@@ -9115,7 +9115,7 @@ textarea.text {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   padding: calc(48px + var(--safe-top)) 28px calc(24px + var(--safe-bottom));
   background: #121215;
   color: #f5f5f7;
@@ -9145,6 +9145,8 @@ textarea.text {
 
 .keys-stage {
   display: flex;
+  flex: none;
+  margin-block: auto;
   flex-direction: column;
   align-items: center;
   gap: 16px;
@@ -9329,8 +9331,7 @@ textarea.text {
 .keyboard {
   container-type: inline-size;
   flex: none;
-  /* 15 keys wide and 37% as tall: sized to fit comfortably with header & footer cards. */
-  width: min(100%, 1210px, calc((100vh - 340px - var(--safe-top) - var(--safe-bottom)) * 2.7));
+  width: min(100%, 1210px);
   display: flex;
   flex-direction: column;
   gap: 0.5cqw;
@@ -9340,7 +9341,7 @@ textarea.text {
   display: grid;
   grid-template-columns: repeat(60, minmax(0, 1fr));
   gap: 0.5cqw;
-  height: 6.9cqw;
+  min-height: 6.9cqw;
 }
 
 .cap {
@@ -9381,9 +9382,7 @@ textarea.text {
 }
 
 .cap b {
-  position: absolute;
-  top: 0.4cqw;
-  left: 0.6cqw;
+  margin-bottom: auto;
   font: 600 clamp(10px, 1.02cqw, 14px) var(--mono);
   font-variant-numeric: slashed-zero;
   color: rgba(235, 235, 245, 0.55);
@@ -9393,14 +9392,11 @@ textarea.text {
   color: rgba(245, 245, 247, 0.86);
 }
 
-/* A name may take two lines (the cap's tooltip has it whole). */
+/* A key can have several bindings. Let its row grow before labels collide. */
 .cap span {
   flex: none;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
+  overflow-wrap: anywhere;
+  hyphens: auto;
   font-size: clamp(9px, 0.9cqw, 12.5px);
   line-height: 1.15;
   color: rgba(235, 235, 245, 0.84);
@@ -9441,7 +9437,7 @@ textarea.text {
 }
 
 .cap.arrow b {
-  position: static;
+  margin-bottom: 0;
 }
 
 .cap.arrow span.plain {
@@ -9467,6 +9463,28 @@ textarea.text {
 .cap.ArrowRight {
   grid-row: 1 / 3;
   grid-column: 3;
+}
+
+/* Below a full keyboard's usable width, keep only keys with bindings. */
+@media (max-width: 1040px) {
+  .keyboard {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+    gap: 6px;
+  }
+
+  .key-row, .arrows { display: contents; }
+  .cap:not(:has(span)) { display: none; }
+  .keyboard .cap {
+    grid-area: auto !important;
+    padding: 7px 9px;
+    border-radius: 7px;
+    gap: 3px;
+  }
+
+  .keyboard .cap b { margin-bottom: auto; font-size: 12px; }
+  .keyboard .cap span { font-size: 11px; }
+  .keyboard .cap span.plain { font-size: 12px; }
 }
 
 .g-nav { --g: var(--g-nav); }
@@ -9520,6 +9538,7 @@ textarea.text {
 }
 
 .keys-card > div > em {
+  overflow-wrap: anywhere;
   font-style: normal;
   text-align: right;
   color: rgba(245, 245, 247, 0.9);

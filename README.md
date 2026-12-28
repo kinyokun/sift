@@ -15,18 +15,18 @@
 
 <img src="docs/readme/v019/grid-zh.webp" alt="Sift 0.19.0 图库，含两轮选片、同步状态、拍摄参数和自定义标签" width="100%">
 
-**Sift 0.21.1** · 切换文件夹时侧栏不再闪动，保留最新选片和曝光调整，完善多语言支持。
+**Sift 0.22.0** · 新增德语界面。现在可以把 RAW 星级写到同名 .xmp 文件，保留原图不变。
 
 </div>
 
 ## 下载
 
-| 平台 | [v0.21.1 正式版](https://github.com/kinyokun/sift/releases/tag/v0.21.1) |
+| 平台 | [v0.22.0 正式版](https://github.com/kinyokun/sift/releases/tag/v0.22.0) |
 | --- | --- |
-| macOS · Apple 芯片和 Intel 通用 | [下载 DMG](https://github.com/kinyokun/sift/releases/download/v0.21.1/Sift_0.21.1_universal.dmg) |
-| Windows 10 / 11 · x64 | [下载安装程序](https://github.com/kinyokun/sift/releases/download/v0.21.1/Sift_0.21.1_x64-setup.exe) |
+| macOS · Apple 芯片和 Intel 通用 | [下载 DMG](https://github.com/kinyokun/sift/releases/download/v0.22.0/Sift_0.22.0_universal.dmg) |
+| Windows 10 / 11 · x64 | [下载安装程序](https://github.com/kinyokun/sift/releases/download/v0.22.0/Sift_0.22.0_x64-setup.exe) |
 
-macOS 安装包已签名并通过 Apple 公证。Windows 安装程序没有代码签名。可对照 [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.21.1/SHA256SUMS.txt) 校验下载的文件。iOS 和 Android 目前需要[从源码构建](AGENTS.md)。
+macOS 安装包已签名并通过 Apple 公证。Windows 安装程序没有代码签名。可对照 [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.22.0/SHA256SUMS.txt) 校验下载的文件。iOS 和 Android 目前需要[从源码构建](AGENTS.md)。
 
 <details>
 <summary>Homebrew 安装、文件校验与自动更新</summary>
@@ -163,7 +163,7 @@ Sift 浏览 RAW 时优先使用相机写入的预览。下面是 0.19.0 核心�
 **保存进度与星级**
 
 - Sift 在本机按文件夹保存进度。桌面版还默认把旗标、标签、滤镜、裁剪、旋转、曝光、曲线、自定义顺序，以及看过和待定的照片写入照片旁的 `.sift.json`。在另一台电脑上打开同一份共享文件夹，就能接着选。
-- 星级另存。打星时，Sift 可直接更新照片里的评分字段，包括部分未锁定的 RAW。无法写入或照片已锁定时，使用同名 `.xmp` 旁车文件。已有的尼康、Capture One 或 DxO 旁车也可能同步星级。
+- 默认情况下，Sift 可直接更新照片里的星级，包括部分未锁定的 RAW。要保留 RAW 原图，在「设置 → 存储与同步」开启「将 RAW 星级写入同名 .xmp 文件」。已有的尼康、Capture One 或 DxO 旁车仍可能同步星级。
 - 「设置 → 存储与同步」可分别关闭文件夹结果保存和 XMP 标记与标签同步。两者都不控制星级写入。开启「仅在本机选片」后，打星不会写入照片或旁车。恢复同步后，已有本机星级仍需单独确认写回。详见[隐私声明](PRIVACY.md)。
 
 **调整与交付**
@@ -249,7 +249,7 @@ pnpm typecheck
 
 - [sift-core](crates/sift-core) 负责文件解析、元数据、对焦点、识别模型、显影、滤镜和导出。[sift-delta](crates/sift-delta) 负责增量更新。
 - [src-tauri](src-tauri) 提供桌面和移动端命令、`sift://` 图片协议与局域网传输。
-- [src](src) 是 React 和 TypeScript 界面。[store.ts](src/lib/store.ts) 管理状态，[i18n.ts](src/lib/i18n.ts) 管理中英文文案。
+- [src](src) 是 React 和 TypeScript 界面。[store.ts](src/lib/store.ts) 管理状态，[i18n.ts](src/lib/i18n.ts) 从[语言包](src/lib/locales)读取界面文案。
 
 [开发说明](AGENTS.md) · [截图和样片来源](docs/readme/README.md) · [路线图](docs/roadmap.md) · [参与贡献](CONTRIBUTING.md) · [安全报告](SECURITY.md)
 

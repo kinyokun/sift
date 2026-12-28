@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-28
+
+### 德语界面和 RAW 星级
+
+- 新增德语界面和 macOS 菜单。窄窗口下，快捷键面板只列出已绑定的按键，长说明可以换行。
+- 在「设置 → 存储与同步」可开启「将 RAW 星级写入同名 .xmp 文件」。默认关闭。开启后，打星和清零都保留 RAW 原图。已有的尼康、Capture One 和 DxO 旁车仍会同步。「仅在本机选片」仍优先。
+- 切换星级写入位置后需要重新确认写回。写入前检查配对文件，遇到链接或被占用的临时文件时保护已有内容。更新了 URL 和 Cookie 相关依赖。
+- 感谢 [Sangt-Lucifer](https://github.com/Sangt-Lucifer) 贡献德语翻译和 RAW 评级选项（#49、#50）。
+
+### English
+
+- German is available for the interface and macOS menus. The keyboard map wraps longer labels and shows only assigned keys in narrow windows.
+- Turn on “Keep RAW star ratings in .xmp files” under Settings → Storage & Sync to rate and clear stars without changing the RAW. This option is off by default. Existing Nikon, Capture One and DxO sidecars still sync. Local-only culling still takes precedence.
+- Changing the rating destination resets the write-back confirmation. Sift checks paired files before writing and protects existing staging files and linked metadata. Updated URL and cookie dependencies.
+- Thanks to [Sangt-Lucifer](https://github.com/Sangt-Lucifer) for the German translation and RAW rating option (#49, #50).
+
 ## [0.21.1] - 2026-12-28
 
 ### 文件夹标签页
@@ -748,7 +764,8 @@
 - 导出（复制 / 重命名 / 找回 RAW / 参数相框）、局域网传输、自定义快捷键
 - 中文 / 英文界面
 
-[Unreleased]: https://github.com/kinyokun/sift/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/kinyokun/sift/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/kinyokun/sift/compare/v0.21.1...v0.22.0
 [0.7.0]: https://github.com/kinyokun/sift/compare/v0.6.8...v0.7.0
 [0.6.8]: https://github.com/kinyokun/sift/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/kinyokun/sift/compare/v0.6.6...v0.6.7

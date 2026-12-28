@@ -4,7 +4,7 @@ These changes can be reviewed independently. Please use a separate pull request 
 
 ## Add a language
 
-1. Create `src/lib/locales/de.ts`. Import the `Translation` type and export just the entries you have translated. Use [en.ts](../src/lib/locales/en.ts) as the reference. The keys and formatter parameters are checked by TypeScript.
+1. Create a file named after the new language tag in `src/lib/locales/`. The examples below use the existing [German pack](../src/lib/locales/de.ts). Import the `Translation` type and export just the entries you have translated. Use [en.ts](../src/lib/locales/en.ts) as the reference. TypeScript checks the keys and formatter parameters.
 
 ```ts
 import type { Translation } from "./registry";
@@ -32,13 +32,15 @@ English fills in missing labels, including nested `actions`, `exportText` and `n
 
 Use `pnpm typecheck`, `pnpm test` and `pnpm check:ui personalization export-presets`. Check automatic selection with a regional locale such as `de-AT`, switching the language without restarting, persistence after relaunch and longer labels on a narrow screen. Check the menu bar on a Mac if available.
 
-## Add an optional RAW rating destination
+## RAW rating destinations
 
-Sift currently keeps its existing automatic rating behavior. The proposed setting should be off by default. When enabled it should protect the original RAW and write stars to the matching XMP sidecar. Keep this independent of flag and keyword synchronization.
+“Keep RAW star ratings in .xmp files” is off by default. When enabled, `rawSidecar` sends RAW ratings to the matching XMP sidecar. This is independent of flag and keyword synchronization. Older requests without the option use automatic placement.
 
 - [store.ts](../src/lib/store.ts) queues ratings, undo and retries in `rateTargets`. `publishRatings` writes local ratings on explicit request. Capture the setting when the operation is requested. Local-only mode must continue to avoid writes to the photo folder.
 - [api.ts](../src/lib/api.ts), [commands.rs](../src-tauri/src/commands.rs) and [the test bridge](../src-tauri/examples/bridge.rs) carry the batch. Keep compatibility with older requests and preserve the order of writes to common sidecars.
 - In [rating.rs](../crates/sift-core/src/rating.rs), `destination` selects the write path for each file. Keep the original XMP packet and the Sony MakerNote behind the same policy. `SidecarUse::Override` supports an explicit zero rating. Do not touch the original's modification time or fall back to modifying it when sidecar storage fails.
-- Preserve the existing JPEG behavior for paired shots. Describe how existing Nikon, Capture One and DxO metadata interact with the new option, including which rating is shown after refresh. Never discard unrelated edits from a sidecar.
+- JPEGs keep their own rating behavior, including in pairs. Both files can share the same XMP. Never discard unrelated edits from a sidecar.
+- Sift updates existing Nikon, Capture One and DxO sidecars without creating them. On refresh, a nonzero Nikon rating takes priority. Otherwise RAW files use the XMP sidecar before the embedded rating, including an explicit zero. Capture One and DxO may supply stars when the result is zero. A failed sync that would bring back an old rating must remain retryable.
+- Run `pnpm check:ui raw-sidecar` to test the German interface, local-only mode, confirmation, write-back and undo on a generated pair.
 
 Test with disposable copies. Check 0–5 stars, clearing an existing embedded rating, toggling the setting, reopening the folder, undo, batched changes and failed sidecar writes. Verify byte-for-byte original file integrity and preservation of existing Lightroom adjustments. Include NEF and ARW cases when samples are available. Run `cargo test -p sift-core rating`, `cargo test -p sift --lib` and `pnpm test`. Please do not commit photos or SDK materials.
