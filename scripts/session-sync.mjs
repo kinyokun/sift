@@ -329,6 +329,50 @@ test("local grades undo to no override and paired files keep distinct write-back
   assert.deepEqual(state().localRatings, {});
 });
 
+test("RAW stars go beside the RAW when chosen, as chosen when they were given", async (t) => {
+  setup(t);
+  const raw = "/test/0.NEF";
+  const calls = [];
+  const gate = Promise.withResolvers();
+  api.scanFolder = async () => [{ ...photo(0), id: raw, name: "0.NEF", paths: [raw], raw: true }, photo(1)];
+  api.setRatings = async (shots, rawSidecar) => {
+    calls.push([shots[0].rating, rawSidecar]);
+    await gate.promise;
+    return shots.map(() => "sidecar");
+  };
+  assert.equal(state().settings.rawSidecar, false);
+  await state().openFolder(folder);
+  state().setSettings({ rawSidecar: true });
+  const first = state().rate([raw], 4);
+  const second = state().rate([raw], 0);
+  state().setSettings({ rawSidecar: false });
+  const third = state().rate([raw], 2);
+  gate.resolve();
+  await Promise.all([first, second]);
+  await third;
+  assert.deepEqual(calls, [[4, true], [0, true], [2, false]]);
+  assert.equal(state().toast?.text, "sidecar");
+  // What was chosen is not announced each time; what was not still is.
+  state().setSettings({ rawSidecar: true });
+  useStore.setState({ toast: null });
+  await state().rate([raw], 5);
+  assert.equal(state().toast, null);
+  await state().rate([photo(1).id], 5);
+  assert.equal(state().toast?.text, "sidecar");
+  state().undoEdit();
+  await state().flushEdits();
+  assert.deepEqual(calls.at(-1), [0, true]);
+  // Local-only culling writes nothing either way, until it is asked to.
+  calls.length = 0;
+  state().setSettings({ localOnly: true });
+  await state().rate([raw], 3);
+  assert.deepEqual(calls, []);
+  state().setSettings({ localOnly: false });
+  await state().publishRatings();
+  assert.deepEqual(calls, [[3, true]]);
+  state().setSettings({ rawSidecar: false });
+});
+
 test("rapid ratings use the last committed value for undo, and a failed undo is retryable", async (t) => {
   setup(t);
   const id = photo(0).id;
