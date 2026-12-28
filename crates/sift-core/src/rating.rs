@@ -237,57 +237,72 @@ impl XmpOp<'_> {
     }
 }
 
-fn write_sidecar_op(path: &Path, op: XmpOp<'_>, create: bool, seed: Option<&[u8]>) -> Result<bool> {
-    let side = sidecar_path(path);
-    let data = match fs::read(&side) {
-        Ok(old) => {
-            let next = match op.patch(&old) {
-                Some(Patch::Same(v)) | Some(Patch::Resized(v)) => v,
-                None => op.fresh_packet(seed),
-            };
-            if xmp::is_empty_sift_packet(&next) {
-                fs::remove_file(&side)?;
-                return Ok(true);
-            }
-            next
-        }
-        Err(_) if create => {
-            if op.is_clearing() {
-                return Ok(false);
-            }
-            let next = op.fresh_packet(seed);
-            if xmp::is_empty_sift_packet(&next) {
-                return Ok(false);
-            }
-            next
-        }
-        Err(_) => return Ok(false),
-    };
-    replace_file(&side, &[&data])?;
-    Ok(true)
+/// Choose the destination once for each file, not for the entire RAW+JPEG
+/// pair. Both the XMP packet and Sony's separate rating field are governed
+/// by this decision. A settings policy can narrow the RAW rating case here.
+#[derive(Debug, PartialEq, Eq)]
+enum Destination {
+    Jpeg,
+    PatchIfPossible,
+    Sidecar,
 }
 
-/// The sidecar of a locked JPEG, whose own XMP (`seed`) is read after the
-/// sidecar's. It is kept when it says nothing: clearing what the photo says
-/// takes a sidecar that says otherwise.
-fn write_locked_sidecar_op(path: &Path, op: XmpOp<'_>, seed: Option<&[u8]>) -> Result<()> {
+fn destination(raw: bool, jpeg: bool, locked: bool, op: XmpOp<'_>) -> Destination {
+    if locked || (raw && (jpeg || !matches!(op, XmpOp::Rating(_)))) {
+        Destination::Sidecar
+    } else if jpeg && !raw {
+        Destination::Jpeg
+    } else {
+        Destination::PatchIfPossible
+    }
+}
+
+/// Updating a writable photo, falling back, and deliberately overriding
+/// embedded metadata have different rules for missing and empty sidecars.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SidecarUse {
+    MirrorExisting,
+    Fallback,
+    Override,
+}
+
+fn write_sidecar_op(path: &Path, op: XmpOp<'_>, usage: SidecarUse, seed: Option<&[u8]>) -> Result<bool> {
     let side = sidecar_path(path);
-    let next = match fs::read(&side) {
-        Ok(old) => match op.patch(&old) {
-            Some(Patch::Same(v) | Patch::Resized(v)) => v,
-            None => op.fresh_packet(seed),
-        },
-        Err(_) => {
-            let next = op.fresh_packet(seed);
-            // Nothing to say that the photo does not say already.
-            if seed.map_or(op.is_clearing(), |s| s == next.as_slice()) {
-                return Ok(());
-            }
-            next
-        }
+    let old = match fs::read(&side) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        // An inaccessible packet may contain another editor's adjustments.
+        Err(e) => return Err(e.into()),
     };
-    replace_file(&side, &[&next])?;
-    Ok(())
+    let data = if let Some(old) = &old {
+        // Do not replace unrecognized metadata with a fresh Sift packet.
+        match op.patch(old).ok_or(Error::Malformed)? {
+            Patch::Same(bytes) | Patch::Resized(bytes) => bytes,
+        }
+    } else {
+        if usage == SidecarUse::MirrorExisting || (usage == SidecarUse::Fallback && op.is_clearing()) {
+            return Ok(false);
+        }
+        let fresh = op.fresh_packet(seed);
+        // A Sony rating can live outside XMP. Never infer that a RAW
+        // rating is already clear just because the XMP seed is missing.
+        let raw_rating = formats::is_raw(path) && matches!(op, XmpOp::Rating(_));
+        if usage == SidecarUse::Override && !raw_rating && seed.map_or(op.is_clearing(), |s| s == fresh.as_slice()) {
+            return Ok(false);
+        }
+        fresh
+    };
+    // A sidecar explicitly clearing a rating must mask the old embedded value.
+    if usage != SidecarUse::Override && xmp::disposable_packet(&data) {
+        if old.is_some() {
+            fs::remove_file(side)?;
+        }
+        return Ok(old.is_some());
+    }
+    if old.as_deref() != Some(data.as_slice()) {
+        replace_file(&side, &[&data])?;
+    }
+    Ok(true)
 }
 
 /// `xmp` is the file's XMP packet, where it is and what it says, read before the file was closed.
@@ -429,56 +444,58 @@ pub fn unlock(path: &Path) -> Result<()> {
 fn write_op_inner(path: &Path, op: XmpOp<'_>) -> Result<Stored> {
     let src = Src::open(path)?;
     let p = container::parse(&src);
-    if p.format == Format::Jpeg {
+    let jpeg = p.format == Format::Jpeg;
+    let target = destination(formats::is_raw(path), jpeg, src.locked(), op);
+    if jpeg {
         let info = p.jpeg.clone().ok_or(Error::Malformed)?;
         let xmp = match info.xmp {
             Some((pos, len)) => Some((pos, len, src.read(pos, len).ok_or(Error::Malformed)?)),
             None => None,
         };
         let seed = xmp.as_ref().map(|(_, _, v)| v.clone());
-        // Where Windows cannot rename over an open file (FAT, exFAT, network
-        // shares), our own handle would keep the file from being replaced.
+        // Windows may prevent replacing a JPEG while this handle is open.
         drop(p);
         drop(src);
-        if crate::lock::locked(path) {
-            write_locked_sidecar_op(path, op, seed.as_deref())?;
+        if target != Destination::Jpeg {
+            write_sidecar_op(path, op, SidecarUse::Override, seed.as_deref())?;
             return Ok(Stored::Sidecar);
         }
         let embedded = write_jpeg_op(path, &info, xmp, op)?;
-        if embedded {
-            // Keep an existing sidecar in step so the two never disagree.
-            write_sidecar_op(path, op, false, seed.as_deref())?;
-            return Ok(Stored::Embedded);
-        }
-        write_sidecar_op(path, op, true, seed.as_deref())?;
-        return Ok(Stored::Sidecar);
+        let usage = if embedded { SidecarUse::MirrorExisting } else { SidecarUse::Fallback };
+        write_sidecar_op(path, op, usage, seed.as_deref())?;
+        return Ok(if embedded { Stored::Embedded } else { Stored::Sidecar });
     }
 
-    let is_raw = formats::is_raw(path);
-    let raw_embedded_xmp = p.xmp.filter(|r| r.len <= 1 << 20).and_then(|r| src.read(r.pos, r.len).map(|v| (r.pos, v)));
-
-    // Tags and color labels never rewrite RAW files; only ratings may patch RAW in place.
-    let allow_in_place = (!is_raw || matches!(op, XmpOp::Rating(_))) && !crate::lock::locked(path);
-    let mut embedded = false;
-    if allow_in_place {
-        if let Some((pos, ref old)) = raw_embedded_xmp {
-            if let Some(Patch::Same(v)) = op.patch(old) {
-                overwrite(path, pos, &v)?;
-                embedded = true;
-            }
-        }
-        if let (XmpOp::Rating(rating), Some((pos, le))) = (op, sony_rating_pos(&p)) {
-            let v = rating as u32;
-            overwrite(path, pos, &if le { v.to_le_bytes() } else { v.to_be_bytes() })?;
-            embedded = true;
-        }
-    }
-
-    let seed = raw_embedded_xmp.as_ref().map(|(_, v)| v.as_slice());
-    let sidecar = write_sidecar_op(path, op, !embedded, seed)?;
-    Ok(if embedded || !sidecar { Stored::Embedded } else { Stored::Sidecar })
+    let packet = p.xmp.filter(|r| r.len <= 1 << 20).and_then(|r| src.read(r.pos, r.len).map(|v| (r.pos, v)));
+    let seed = packet.as_ref().map(|(_, v)| v.as_slice());
+    let embedded = target == Destination::PatchIfPossible && patch_photo(path, &p, packet.as_ref(), op)?;
+    let usage = if embedded {
+        SidecarUse::MirrorExisting
+    } else if target == Destination::Sidecar && matches!(op, XmpOp::Rating(_)) {
+        SidecarUse::Override
+    } else {
+        SidecarUse::Fallback
+    };
+    let written = write_sidecar_op(path, op, usage, seed)?;
+    Ok(if embedded || !written { Stored::Embedded } else { Stored::Sidecar })
 }
 
+/// Nothing here can grow a container. Only patch fields already present.
+fn patch_photo(path: &Path, p: &Parsed, packet: Option<&(u64, Vec<u8>)>, op: XmpOp<'_>) -> Result<bool> {
+    let mut written = false;
+    if let Some((pos, old)) = packet {
+        if let Some(Patch::Same(v)) = op.patch(old) {
+            overwrite(path, *pos, &v)?;
+            written = true;
+        }
+    }
+    if let (XmpOp::Rating(rating), Some((pos, le))) = (op, sony_rating_pos(p)) {
+        let v = rating as u32;
+        overwrite(path, pos, &if le { v.to_le_bytes() } else { v.to_be_bytes() })?;
+        written = true;
+    }
+    Ok(written)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,6 +572,42 @@ mod tests {
         assert!(!sidecar_path(&path).exists(), "a sidecar that only said what the photo now says goes");
         assert_eq!(rating_of(&path), 0, "the photo itself was cleared on unlocking");
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn destination_keeps_raw_and_jpeg_policies_separate() {
+        use Destination::*;
+        assert_eq!(destination(true, false, false, XmpOp::Rating(4)), PatchIfPossible);
+        assert_eq!(destination(false, true, false, XmpOp::Rating(4)), Jpeg);
+        assert_eq!(destination(true, false, true, XmpOp::Rating(4)), Sidecar);
+        assert_eq!(destination(false, true, true, XmpOp::Rating(4)), Sidecar);
+        assert_eq!(destination(true, true, false, XmpOp::Rating(4)), Sidecar);
+        for op in [XmpOp::Flag(1), XmpOp::Subjects(&["test".into()]), XmpOp::Exposure(0.5), XmpOp::Curve(None)] {
+            assert_eq!(destination(true, false, false, op), Sidecar);
+        }
+    }
+
+    #[test]
+    fn a_sidecar_override_can_clear_a_rating_and_keeps_foreign_metadata() {
+        let path = jpeg_in("override").with_extension("ARW");
+        let side = sidecar_path(&path);
+        write_sidecar_op(&path, XmpOp::Rating(0), SidecarUse::Override, None).unwrap();
+        assert_eq!(xmp::read_rating(&fs::read(&side).unwrap()), Some(0));
+        let packet = br#"<rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Contrast2012="22" xmp:Rating="3"/>"#;
+        fs::write(&side, packet).unwrap();
+        write_sidecar_op(&path, XmpOp::Rating(0), SidecarUse::Override, None).unwrap();
+        let expected = String::from_utf8(packet.to_vec()).unwrap().replace("Rating=\"3\"", "Rating=\"0\"");
+        assert_eq!(fs::read_to_string(&side).unwrap(), expected);
+        // Lightroom can extend a packet that still names Sift as creator.
+        let original = String::from_utf8(xmp::minimal_packet(4)).unwrap()
+            .replace("xmp:Rating", r#"xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Contrast2012="17" xmp:Rating"#);
+        fs::write(&side, &original).unwrap();
+        write_sidecar_op(&path, XmpOp::Rating(0), SidecarUse::Fallback, None).unwrap();
+        assert_eq!(fs::read_to_string(&side).unwrap(), original.replace("Rating=\"4\"", "Rating=\"0\""));
+        fs::write(&side, b"unrecognized sidecar").unwrap();
+        assert!(write_sidecar_op(&path, XmpOp::Rating(4), SidecarUse::Fallback, None).is_err());
+        assert_eq!(fs::read(&side).unwrap(), b"unrecognized sidecar");
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

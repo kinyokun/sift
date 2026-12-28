@@ -13,7 +13,7 @@ import { WindowTitlebar } from "./components/WindowTitlebar";
 import { api } from "./lib/api";
 import { listen } from "@tauri-apps/api/event";
 import { reasonOf } from "./lib/errors";
-import { resolveLang, stringsFor, useT } from "./lib/i18n";
+import { stringsFor, useLocale, useT } from "./lib/i18n";
 import { APPLE, actionFor, heldTooLong, isTyping } from "./lib/shortcuts";
 import { folderName, framesOf, visibleEntries, useStore } from "./lib/store";
 import { PasteEdits } from "./sheets/PasteEdits";
@@ -158,7 +158,7 @@ export function App() {
   const viewer = useStore((s) => s.viewer);
   const sheet = useStore((s) => s.sheet);
   const setSheet = useStore((s) => s.setSheet);
-  const lang = useStore((s) => s.settings.lang);
+  const locale = useLocale();
   const theme = useStore((s) => s.settings.theme);
   const [draggingOver, setDraggingOver] = useState(false);
 
@@ -242,9 +242,9 @@ export function App() {
 
   // The menu bar on macOS is made outside the window.
   useEffect(() => {
-    document.documentElement.lang = resolveLang(lang) === "zh" ? "zh-CN" : "en";
-    api.setMenuLanguage(resolveLang(lang)).catch(() => {});
-  }, [lang]);
+    document.documentElement.lang = locale.html;
+    api.setMenuLanguage(locale.messages.nativeMenu).catch(() => {});
+  }, [locale]);
 
   useEffect(() => {
     useStore.getState().init();

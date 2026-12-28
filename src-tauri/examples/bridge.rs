@@ -175,7 +175,11 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
             println!("{cmd} {}", serde_json::to_string(args).unwrap_or_default());
             ok(Value::Null)
         }
-        "clear_cache" | "cancel_task" | "transfer_stop" | "develop_raw" | "set_menu_language" | "quit_progress" => ok(Value::Null),
+        "set_menu_language" => {
+            let _ = arg::<sift_lib::menu::MenuLabels>(args, "labels")?;
+            ok(Value::Null)
+        }
+        "clear_cache" | "cancel_task" | "transfer_stop" | "develop_raw" | "quit_progress" => ok(Value::Null),
         "list_albums" => ok(json!([])),
         "export_framed" => json(&commands::frame_files(state, &arg(args, "request")?, |_| {})?),
         "transfer_start" => {

@@ -4,7 +4,7 @@ import { PRESETS, api, shotKey } from "../lib/api";
 import { chooseEditor, editorName } from "../lib/editor";
 import { editorList, parseExtensions } from "../lib/editorRules";
 import { addPresets, importLooks } from "../lib/looks";
-import { resolveLang, useT } from "../lib/i18n";
+import { languageOptions, languageSetting, useLocale, useT } from "../lib/i18n";
 import { settingsTabs } from "../lib/settingsTabs";
 import privacyZh from "../../PRIVACY.md?raw";
 import privacyEn from "../../PRIVACY.en.md?raw";
@@ -60,7 +60,7 @@ function privacyText(text: string) {
 
 export function PrivacySheet({ onClose }: { onClose: () => void }) {
   const t = useT();
-  const lang = useStore((s) => resolveLang(s.settings.lang));
+  const lang = useLocale().documents;
   const content = lang === "zh" ? privacyZh : privacyEn;
   const article = useRef<HTMLElement>(null);
   useEffect(() => article.current?.focus({ preventScroll: true }), []);
@@ -391,15 +391,15 @@ function GeneralSettings() {
       />
       <div className="group">
         <Row label={t.language}>
-          <Segmented
-            value={settings.lang}
-            options={[
-              { value: "auto", label: t.langAuto },
-              { value: "zh", label: "中文" },
-              { value: "en", label: "English" },
-            ]}
-            onChange={(lang) => setSettings({ lang })}
-          />
+          {languageOptions.length <= 2 ? (
+            <Segmented value={settings.lang} options={[{ value: "auto", label: t.langAuto }, ...languageOptions]}
+              onChange={(lang) => setSettings({ lang })} />
+          ) : (
+            <select aria-label={t.language} value={settings.lang} onChange={(e) => setSettings({ lang: languageSetting(e.target.value) })}>
+              <option value="auto">{t.langAuto}</option>
+              {languageOptions.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          )}
         </Row>
         {!mobile && (
           <Row label={t.gridStyle}>
