@@ -26,6 +26,7 @@ import {
   type XmpEdit,
 } from "./api";
 import { isFailure } from "./errors";
+import { languageSetting, type LanguageSetting } from "./locales/registry";
 import { encodeCurve, isLinear, parseCurve } from "./curve";
 import { changesFor, restoreEdit, withLocalRatings, type Edit, type EditMaps, type RatingEdit } from "./history";
 import { rememberSummary, retainSummaries } from "./recent";
@@ -183,7 +184,7 @@ export function wheelModeOf(settings: Settings, platform: string | undefined): W
 export type FolderTab = { path: string; peek?: boolean };
 
 export type Settings = {
-  lang: "auto" | "zh" | "en";
+  lang: LanguageSetting;
   theme: ThemeMode;
   gridAspect: GridAspect;
   keepSelectionOnFilter: boolean;
@@ -383,7 +384,7 @@ function loadSettings(): Settings {
     const wheel = typeof wheelZoom === "boolean" ? (wheelZoom ? "zoom" : "pan") : null;
     const sidebarWidth = typeof rest.sidebarWidth === "number" ? Math.max(180, Math.min(360, Math.round(rest.sidebarWidth))) : defaults.sidebarWidth;
     const inspector = normalizeInspectorLayout(rest.inspector);
-    const loaded: Settings = { ...defaults, wheel, ...rest, sidebarWidth, inspector, keys, keysVersion: KEYS_VERSION };
+    const loaded: Settings = { ...defaults, wheel, ...rest, lang: languageSetting(saved.lang), sidebarWidth, inspector, keys, keysVersion: KEYS_VERSION };
     // Through 0.19.0 the same preference controlled all three kinds of sequence.
     if (typeof saved.stackSeries !== "boolean") loaded.stackSeries = loaded.stacks;
     Object.assign(loaded, normalizeEditors(loaded));
@@ -1106,18 +1107,28 @@ export const useStore = create<State>((set, get) => {
     applyVisiblePatch(patch);
   };
 
+  // A path alone does not identify a visit. A slow A → B → A switch
+  // can finish the first scan after the second one has already painted.
+  let visit = 0;
+  const currentVisit = (path: string) => {
+    const started = visit;
+    return () => started === visit && get().folder === path;
+  };
+
   /** Lists `folder` the way the settings say, with the folders inside it. */
   const scanFolder = async (folder: string): Promise<{ items: Item[]; deep: boolean }> => {
+    const current = currentVisit(folder);
     const { pair, preferRaw } = get().settings;
     // On phones the folders inside the library are the albums, each opened on its own.
     const deep = !get().info?.mobile;
     const items = await api.scanFolder(folder, pair, preferRaw, deep);
+    if (!current()) return { items, deep };
     // Record the folder's baseline stamp asynchronously so opening a NAS folder never waits
     // for a second full directory listing before showing the grid.
     seen = { folder, deep, stamp: "", unsettled: unsettled(items) };
     void api.folderChanges(folder, deep, shareResults()).then(
       (c) => {
-        if (seen && seen.folder === folder && seen.deep === deep) seen.stamp = c.stamp;
+        if (current() && seen && seen.folder === folder && seen.deep === deep) seen.stamp = c.stamp;
       },
       () => {},
     );
@@ -1135,10 +1146,12 @@ export const useStore = create<State>((set, get) => {
   const watch = async () => {
     const { folder, deep, loading } = get();
     if (!folder || loading || watching || document.hidden || Date.now() < nextWatch) return;
+    const current = currentVisit(folder);
     watching = true;
     try {
       const began = Date.now();
       const { stamp, results } = await api.folderChanges(folder, deep, shareResults());
+      if (!current()) return;
       nextWatch = Date.now() + Math.max(WATCH_MS, (Date.now() - began) * 20);
       if (results) saveNow();
       const known = seen && seen.folder === folder && seen.deep === deep ? seen.stamp : null;
@@ -1160,6 +1173,9 @@ export const useStore = create<State>((set, get) => {
   type Snapshot = { session: Partial<Session>; dirs: string[] | null; settle?: boolean };
   type Saves = { done: Promise<void>; next?: Snapshot; failed?: boolean };
   const saving = new Map<string, Saves>();
+  // The active grid is replaced on navigation. Keep only failed local
+  // snapshots until they can be persisted or the user explicitly quits.
+  const unsaved = new Map<string, Snapshot>();
   let retry: ReturnType<typeof setTimeout> | undefined;
   let warned = "";
   const persist = (folder: string, first: Snapshot, onFirst?: (changes: SessionChanges) => void) => {
@@ -1175,7 +1191,8 @@ export const useStore = create<State>((set, get) => {
       try {
         let request: Snapshot | undefined = first;
         while (request) {
-          const sent: Partial<Session> = request.session;
+          const attempt: Snapshot = request;
+          const sent: Partial<Session> = attempt.session;
           const changes = await api.saveSession(folder, sent, shareResults() ? request.dirs : null, request.settle).catch(() => undefined);
           queue.failed = changes === undefined || !!changes?.sessionFailed;
           request = queue.next;
@@ -1186,6 +1203,16 @@ export const useStore = create<State>((set, get) => {
             if (request) request.session = { ...request.session, ...resultsPatch(request.session, sent, changes), ...passPatch(request.session, sent, changes) };
           }
           onFirst = undefined;
+          if (!queue.failed) {
+            unsaved.delete(folder);
+          } else if (!request) {
+            // A remote merge can succeed despite a local disk error.
+            const session = changes && shareResults()
+              ? { ...sent, ...resultsPatch(sent, sent, changes), ...passPatch(sent, sent, changes) }
+              : sent;
+            unsaved.set(folder, { ...attempt, session });
+            if (get().folder !== folder) get().notify("sessionFailed");
+          }
           if (get().folder !== folder) continue;
           const warning = queue.failed ? "sessionFailed" : changes?.resultsPending && shareResults() ? "resultsPending" : "";
           if (warning && warning !== warned) get().notify(warning);
@@ -1263,6 +1290,21 @@ export const useStore = create<State>((set, get) => {
       });
   };
 
+  const leaveCurrent = () => {
+    // An EV typed into the viewer can still be on its 300 ms timer.
+    unsettledEdits.forEach((settle) => settle());
+    lastSummary = 0;
+    saveNow(true);
+    visit++;
+    pendingViewer = undefined;
+    clearTimeout(retry);
+    retry = undefined;
+    warned = "";
+    clearHistory();
+    flagTouched.clear();
+    tagTouched.clear();
+  };
+
   const setTabs = (tabs: FolderTab[]) => get().setSettings({ tabs });
   /** Gives folders a tab at the end of the row; one that has a tab keeps its place. */
   const addTabs = (paths: string[], peek = false) => {
@@ -1279,6 +1321,9 @@ export const useStore = create<State>((set, get) => {
 
   const flushEdits = async () => {
     unsettledEdits.forEach((settle) => settle());
+    for (const [folder, pending] of unsaved) {
+      if (folder !== get().folder && !saving.has(folder)) void persist(folder, { ...pending, settle: true });
+    }
     // A metadata write may schedule another save when its result is known.
     // Also drain work queued while waiting for the share to respond.
     for (;;) {
@@ -1290,7 +1335,7 @@ export const useStore = create<State>((set, get) => {
       await Promise.all([nav, ...queues.map((queue) => queue.done)]);
       // A drained queue may have scheduled a retry instead of saving. A
       // pending remote merge is safe when the local retry base was stored.
-      if (queues.some((queue) => queue.failed)) throw new Error("sessionFailed");
+      if (queues.some((queue) => queue.failed) || (unsaved.size && !saving.size)) throw new Error("sessionFailed");
       if (writes === metadataWrites && nav === navigation && !saving.size && saveTimer === undefined) break;
     }
   };
@@ -1448,8 +1493,9 @@ export const useStore = create<State>((set, get) => {
 
   /** Reads and takes over the briefs of `items`; false when the folder was left meanwhile. */
   const readBriefs = async (path: string, items: Item[], again = false, background = false): Promise<boolean> => {
+    const current = currentVisit(path);
     const briefs = await briefsOf(path, items, { again, background });
-    if (!briefs) return false;
+    if (!current() || !briefs) return false;
     const changed = briefs();
     if (changed) applyVisiblePatch(changed);
     return true;
@@ -1458,8 +1504,9 @@ export const useStore = create<State>((set, get) => {
   /** The bursts and pixel-shift series among `items`, as state to set; `null` when the folder was left meanwhile. */
   const stacksOf = async (path: string, items: Item[]) => {
     // A Live Photo made from a burst is a photo of its own, not one more frame of it.
+    const current = currentVisit(path);
     const stacks = await api.groupShots(items.filter((it) => !it.live).map((it) => it.id)).catch(() => []);
-    if (get().folder !== path) return null;
+    if (!current()) return null;
     const stackOf: Record<string, [number, number]> = {};
     stacks.forEach((st, k) => st.ids.forEach((id, i) => (stackOf[id] = [k, i])));
     return { stacks, stackOf };
@@ -1493,9 +1540,10 @@ export const useStore = create<State>((set, get) => {
     onBatch?: (done: number, total: number) => void,
     patience = LAYOUT_PATIENCE_MS,
   ) => {
+    const current = currentVisit(path);
     let shown = false;
     const early = () => {
-      if (shown || get().folder !== path) return;
+      if (shown || !current()) return;
       shown = true;
       show();
     };
@@ -1503,13 +1551,13 @@ export const useStore = create<State>((set, get) => {
     const waited = setTimeout(early, patience);
     const run = (async () => {
       const known = await api.keptBriefs(items.map((it) => it.id)).catch((): (Brief | null)[] => []);
-      if (get().folder !== path) return;
+      if (!current()) return;
       const layout = await layoutOf(path, items, known, (done, total) => {
-        if (shown) return;
+        if (shown || !current()) return;
         if (done < total && ((Date.now() - start) / done) * total > patience) return early();
         onBatch?.(done, total);
       });
-      if (!layout) return;
+      if (!current() || !layout) return;
       if (!shown) {
         shown = true;
         show(layout);
@@ -1530,7 +1578,7 @@ export const useStore = create<State>((set, get) => {
       const kept = items.filter((_, k) => known[k]);
       if (kept.length) {
         setTimeout(() => {
-          if (get().folder === path) void readBriefs(path, kept, false, true).catch(() => {});
+          if (current()) void readBriefs(path, kept, false, true).catch(() => {});
         }, BG_XMP_REFRESH_DELAY_MS);
       }
     })().finally(() => {
@@ -1608,17 +1656,19 @@ export const useStore = create<State>((set, get) => {
     const folder = get().folder;
     if (!folder || get().loading) return;
     // The first reading of the folder ends with stacks made from its own list of photos.
+    const current = currentVisit(folder);
     await reading;
-    if (get().folder !== folder) return;
+    if (!current()) return;
     const { settings, deep } = get();
     let items: Item[];
     let stamp: string;
     try {
       const changes = await api.folderChanges(folder, deep, shareResults());
+      if (!current()) return;
       stamp = changes.stamp;
       if (changes.results) saveNow();
       items = await api.scanFolder(folder, settings.pair, settings.preferRaw, deep);
-      if (get().folder !== folder) return;
+      if (!current()) return;
     } catch (e) {
       // A share that dropped off for a moment says nothing about the photos.
       if (manual) get().notify(`error:${e}`);
@@ -2281,18 +2331,11 @@ export const useStore = create<State>((set, get) => {
         return;
       }
       const tabsBefore = get().settings.tabs;
+      leaveCurrent();
       addTabs([path], !!file);
-      lastSummary = 0;
-      saveNow(true);
-      pendingViewer = undefined;
-      clearTimeout(retry);
-      retry = undefined;
-      warned = "";
-      clearHistory();
-      set({ failedRatings: {} });
-      flagTouched.clear();
-      tagTouched.clear();
+      const current = currentVisit(path);
       set({
+        failedRatings: {},
         loading: true,
         reading: null,
         syncState: "saving",
@@ -2346,9 +2389,9 @@ export const useStore = create<State>((set, get) => {
         // Wait only for those saves, while the scan runs in parallel.
         const below = (a: string, b: string) => a === b || a.startsWith(b + "/") || a.startsWith(b + "\\");
         const related = [...saving].filter(([key]) => below(key, path) || below(path, key)).map(([, queue]) => queue.done);
-        const load = Promise.all(related).then(() => api.loadSession(path));
+        const load = Promise.all(related).then(() => unsaved.get(path)?.session ?? api.loadSession(path));
         const [{ items, deep }, stored] = await Promise.all([scanFolder(path), load]);
-        if (get().folder !== path) return;
+        if (!current()) return;
         let saved = stored;
         // Sync `.sift.json` from another computer without blocking slow NAS opens for seconds.
         const dirs = resultDirs(items);
@@ -2356,13 +2399,14 @@ export const useStore = create<State>((set, get) => {
         if (dirs) {
           const sent = stored ?? {};
           const syncReq = persist(path, { session: sent, dirs }, (changes) => {
+            if (!current()) return;
             // Layout may still be working after the 350 ms deadline. Update
             // the snapshot it will show, not the temporary empty grid.
             if (!shown) saved = { ...sent, ...resultsPatch(sent, sent, changes), ...passPatch(sent, sent, changes) };
             else takeResults(path, sent, changes);
           });
           await Promise.race([syncReq, new Promise<void>((resolve) => setTimeout(resolve, 350))]);
-          if (get().folder !== path) return;
+          if (!current()) return;
         }
         const at = items.find((it) => it.paths.some((p) => shotKey(it.dir, p) === saved?.cursor));
         const tree = treeFor(deep);
@@ -2443,12 +2487,12 @@ export const useStore = create<State>((set, get) => {
         };
         set({ reading: { done: 0, total: items.length } });
         // A photo opened on its own is shown at once; the folder around it is sorted and stacked once it has been read.
-        const onBatch = (done: number, total: number) => get().folder === path && set({ reading: { done, total } });
+        const onBatch = (done: number, total: number) => current() && set({ reading: { done, total } });
         await present(path, items, show, onBatch, file ? 0 : LAYOUT_PATIENCE_MS);
       } catch (e) {
+        if (!current()) return;
         // A tab that was there before may be on a drive that comes back.
         if (!tabsBefore.some((tab) => tab.path === path)) setTabs(get().settings.tabs.filter((tab) => tab.path !== path));
-        if (get().folder !== path) return;
         if (get().loading) set({ loading: false, reading: null, folder: null });
         get().notify(`error:${e}`);
       }
@@ -2514,18 +2558,10 @@ export const useStore = create<State>((set, get) => {
     closeFolder: () => {
       if (get().pendingRatings) return get().notify("ratingBusy");
       setTabs(get().settings.tabs.filter((tab) => tab.path !== get().folder));
-      lastSummary = 0;
-      saveNow(true);
-      pendingViewer = undefined;
-      clearTimeout(retry);
-      retry = undefined;
-      warned = "";
-      clearHistory();
-      set({ failedRatings: {} });
-      flagTouched.clear();
-      tagTouched.clear();
+      leaveCurrent();
       rememberFolder(null);
       set({
+        failedRatings: {},
         folder: null,
         viewed: new Set(),
         later: {},
@@ -2567,8 +2603,9 @@ export const useStore = create<State>((set, get) => {
       const { folder } = get();
       if (!folder) return;
       const at = position();
+      const current = currentVisit(folder);
       const { items, deep } = await scanFolder(folder);
-      if (get().folder !== folder) return;
+      if (!current()) return;
       const keep = items.find((it) => it.paths.some((p) => shotKey(it.dir, p) === at));
       const tree = treeFor(deep);
       const subfolder = deep ? folderFor(items, get().subfolder, tree) : null;

@@ -62,8 +62,38 @@ try {
   assert.equal(await tabs(), "one two");
   assert.equal(await active(), "two");
   await p.evaluate(() => s().setFilter("picked"));
-  await tab("one").locator(".folder-tab-name").click();
+  // Stop the next listing at the bridge. A tab switch must not paint an
+  // empty sidebar (or let clicks hit the last folder) during a slow read.
+  const sidebar = () => p.locator(".lib-sidebar").evaluate((el) => ({
+    total: el.querySelector(".sb-section:not(.pass-panel) .sb-item b")?.textContent,
+    progress: !!el.querySelector(".sb-progress"),
+    top: el.querySelector(".sb-scroll").getBoundingClientRect().top,
+  }));
+  const old = await sidebar();
+  assert.equal(old.total, "6");
+  const resume = Promise.withResolvers();
+  const pause = async (route) => {
+    if (route.request().method() === "POST") {
+      await resume.promise;
+    }
+    await route.continue();
+  };
+  await p.route("**/invoke/scan_folder", pause);
+  let during, inert;
+  try {
+    await tab("one").locator(".folder-tab-name").click();
+    await p.waitForFunction((path) => s().loading && s().folder === path, one);
+    during = await sidebar();
+    inert = await p.locator(".lib-sidebar .sb-scroll").evaluate((el) => !!el.closest("[inert]"));
+  } finally {
+    resume.resolve();
+  }
   await at(one);
+  await p.unroute("**/invoke/scan_folder", pause);
+  assert.deepEqual(during, old, "the sidebar keeps the previous layout until the next folder is ready");
+  assert.ok(inert, "last folder controls are inactive during loading");
+  assert.equal(await p.locator(".lib-sidebar .sb-scroll").evaluate((el) => !!el.closest("[inert]")), false);
+  assert.equal(await p.locator(".sb-folder-title strong").textContent(), "one");
   assert.equal(await cursor(), "d.jpg");
   assert.equal(await p.evaluate(() => s().filter), "all");
   await p.keyboard.press("Control+Tab");

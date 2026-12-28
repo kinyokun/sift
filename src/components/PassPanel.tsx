@@ -1,5 +1,5 @@
 import { type Dict, useT } from "../lib/i18n";
-import { useStore, type Pass } from "../lib/store";
+import { useStore, type Pass, type FlagFilter } from "../lib/store";
 import { Icon } from "../ui/Icon";
 import { tipProps } from "../ui/controls";
 
@@ -13,11 +13,14 @@ export function useSaveStatus(t: Dict) {
   return { text, failed, hint };
 }
 
-export function PassPanel({ counts }: { counts: Record<Pass, number> }) {
+export function PassPanel({ counts, filter, status, twoPass }: {
+  counts: Record<Pass, number>;
+  filter: FlagFilter;
+  status: ReturnType<typeof useSaveStatus>;
+  twoPass: boolean;
+}) {
   const t = useT();
-  const { text, hint, failed } = useSaveStatus(t);
-  const filter = useStore((s) => s.filter);
-  const twoPass = useStore((s) => s.settings.twoPass);
+  const { text, hint, failed } = status;
   const st = useStore.getState();
   const row = (stage: Pass, label: string, title: string) => (
     <div className="pass-row">

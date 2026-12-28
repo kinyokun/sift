@@ -1,11 +1,11 @@
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { NO_LOOK, api, imageUrl, isNefPath, isRawPath, type Item, type StackKind } from "../lib/api";
 import { copyOriginals, copyPicture } from "../lib/clipboard";
 import { PassPanel, useSaveStatus } from "./PassPanel";
 import { editIn, editorMenu } from "../lib/editor";
 import { importLooks, lookName, lookPicker, saveCameraLooks } from "../lib/looks";
-import { resolveLang, useT } from "../lib/i18n";
+import { useLocale, useT } from "../lib/i18n";
 import { configure, libraryFilters, presetFilters, useLibraryTools, type Tool } from "../lib/libraryTools";
 import { availableTools, captionText, LibraryOptions, LibraryTips, toolLabels, type LibraryPanel } from "./LibraryOptions";
 import { actionFor, heldTooLong, isTyping, keyCaps, keyOf, ratingOf, tagOf } from "../lib/shortcuts";
@@ -324,11 +324,21 @@ const Cell = memo(function Cell(props: {
 /** The thumbnail size cells of `size` show. */
 const thumbEdge = (size: number) => (size * devicePixelRatio > THUMB_SHARP ? THUMB_EDGE * 2 : THUMB_EDGE);
 
+// The store clears photo data before the next scan completes. Keep only the
+// mounted sidebar while loading, never a second interactive set of controls.
+// First open has no prior layout, so it still shows normal loading progress.
+const SidebarContents = memo(
+  function SidebarContents({ children }: { loading: boolean; children: ReactNode }) {
+    return <>{children}</>;
+  },
+  (shown, next) => !shown.loading && next.loading,
+);
+
 export function Library() {
   const t = useT();
   const saveStatus = useSaveStatus(t);
-  const language = resolveLang(useStore((st) => st.settings.lang));
-  const dateFormat = useMemo(() => new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US",
+  const language = useLocale().format;
+  const dateFormat = useMemo(() => new Intl.DateTimeFormat(language,
     { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "UTC" }), [language]);
   const [panel, setPanel] = useState<LibraryPanel | null>(null);
   const tools = useLibraryTools();
@@ -1531,7 +1541,9 @@ export function Library() {
     <div className={`library ${showSidebar ? "with-sidebar" : ""} ${showInspector ? "with-inspector" : ""}`}>
       {panel && <LibraryOptions panel={panel} summary={summary} mobile={mobile} close={() => setPanel(null)} />}
       {showSidebar && (
-        <aside className="lib-sidebar glass" aria-label={t.sidebar} style={{ width: dragWidth ?? s.sidebarWidth }} data-tauri-drag-region>
+        <aside className="lib-sidebar glass" aria-label={t.sidebar} style={{ width: dragWidth ?? s.sidebarWidth }} data-tauri-drag-region
+          aria-busy={s.loading} inert={s.loading}>
+          <SidebarContents loading={s.loading}>
           <div className="sb-top" data-tauri-drag-region>
             <IconButton icon="back" size={17} label={t.back} onClick={act.closeFolder} />
             <div className="sb-folder-title" data-tauri-drag-region>
@@ -1555,7 +1567,7 @@ export function Library() {
           )}
 
           <div className="sb-scroll">
-            <PassPanel counts={passCounts} />
+            <PassPanel counts={passCounts} filter={s.filter} status={saveStatus} twoPass={s.twoPass} />
             <section className="sb-section">
               <header>{t.sidebarFilters}</header>
               <button className={`sb-item ${s.filter === "all" ? "on" : ""}`} onClick={() => act.setFilter("all")}>
@@ -1825,6 +1837,7 @@ export function Library() {
               </button>
             </div>
           </div>
+          </SidebarContents>
           <div
             className={`sb-resizer ${dragWidth !== null ? "dragging" : ""}`}
             role="separator"

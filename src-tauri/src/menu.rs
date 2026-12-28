@@ -5,26 +5,53 @@
 
 use tauri::AppHandle;
 
+/// Only labels cross the bridge. Native menu roles, selectors and keyboard
+/// shortcuts are fixed by the app. The webview resolves missing labels first.
+#[derive(Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MenuLabels {
+    about: String,
+    services: String,
+    hide: String,
+    hide_others: String,
+    show_all: String,
+    quit: String,
+    file: String,
+    close_window: String,
+    edit: String,
+    undo: String,
+    redo: String,
+    cut: String,
+    copy: String,
+    paste: String,
+    select_all: String,
+    view: String,
+    full_screen: String,
+    window: String,
+    minimize: String,
+    zoom: String,
+    help: String,
+}
+
 #[cfg(target_os = "macos")]
 mod bar {
+    use super::MenuLabels;
     use crate::state::AppState;
     use std::path::PathBuf;
     use std::sync::Mutex;
     use tauri::menu::{AboutMetadata, Menu, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID};
     use tauri::{AppHandle, Manager};
 
-    /// The language of the menu that is up.
-    static SHOWN: Mutex<Option<String>> = Mutex::new(None);
+    /// Keep the last labels, so updated translations of a language are picked up too.
+    static SHOWN: Mutex<Option<MenuLabels>> = Mutex::new(None);
 
     fn remembered(app: &AppHandle) -> PathBuf {
-        app.state::<AppState>().data_dir.join("menu-language")
+        app.state::<AppState>().data_dir.join("menu-labels.json")
     }
 
-    /// The words are the ones macOS itself uses in each language.
-    fn build(app: &AppHandle, chinese: bool) -> tauri::Result<Menu<tauri::Wry>> {
-        let say = |english: &'static str, chinese_words: &'static str| if chinese { chinese_words } else { english };
+    fn build(app: &AppHandle, labels: &MenuLabels) -> tauri::Result<Menu<tauri::Wry>> {
         let name = app.package_info().name.clone();
-        let named = |english: &str, chinese_words: &str| format!("{} {name}", if chinese { chinese_words } else { english });
+        let named = |template: &str| template.replace("{app}", &name);
         let about = AboutMetadata {
             name: Some(name.clone()),
             version: Some(app.package_info().version.to_string()),
@@ -40,64 +67,65 @@ mod bar {
                     &name,
                     true,
                     &[
-                        &PredefinedMenuItem::about(app, Some(&named("About", "关于")), Some(about))?,
+                        &PredefinedMenuItem::about(app, Some(&named(&labels.about)), Some(about))?,
                         &separator()?,
-                        &PredefinedMenuItem::services(app, Some(say("Services", "服务")))?,
+                        &PredefinedMenuItem::services(app, Some(labels.services.as_str()))?,
                         &separator()?,
-                        &PredefinedMenuItem::hide(app, Some(&named("Hide", "隐藏")))?,
-                        &PredefinedMenuItem::hide_others(app, Some(say("Hide Others", "隐藏其他")))?,
-                        &PredefinedMenuItem::show_all(app, Some(say("Show All", "全部显示")))?,
+                        &PredefinedMenuItem::hide(app, Some(&named(&labels.hide)))?,
+                        &PredefinedMenuItem::hide_others(app, Some(labels.hide_others.as_str()))?,
+                        &PredefinedMenuItem::show_all(app, Some(labels.show_all.as_str()))?,
                         &separator()?,
-                        &PredefinedMenuItem::quit(app, Some(&named("Quit", "退出")))?,
+                        &PredefinedMenuItem::quit(app, Some(&named(&labels.quit)))?,
                     ],
                 )?,
-                &Submenu::with_items(app, say("File", "文件"), true, &[&PredefinedMenuItem::close_window(app, Some(say("Close Window", "关闭窗口")))?])?,
+                &Submenu::with_items(app, labels.file.as_str(), true, &[&PredefinedMenuItem::close_window(app, Some(labels.close_window.as_str()))?])?,
                 &Submenu::with_items(
                     app,
-                    say("Edit", "编辑"),
+                    labels.edit.as_str(),
                     true,
                     &[
-                        &PredefinedMenuItem::undo(app, Some(say("Undo", "撤销")))?,
-                        &PredefinedMenuItem::redo(app, Some(say("Redo", "重做")))?,
+                        &PredefinedMenuItem::undo(app, Some(labels.undo.as_str()))?,
+                        &PredefinedMenuItem::redo(app, Some(labels.redo.as_str()))?,
                         &separator()?,
-                        &PredefinedMenuItem::cut(app, Some(say("Cut", "剪切")))?,
-                        &PredefinedMenuItem::copy(app, Some(say("Copy", "拷贝")))?,
-                        &PredefinedMenuItem::paste(app, Some(say("Paste", "粘贴")))?,
-                        &PredefinedMenuItem::select_all(app, Some(say("Select All", "全选")))?,
+                        &PredefinedMenuItem::cut(app, Some(labels.cut.as_str()))?,
+                        &PredefinedMenuItem::copy(app, Some(labels.copy.as_str()))?,
+                        &PredefinedMenuItem::paste(app, Some(labels.paste.as_str()))?,
+                        &PredefinedMenuItem::select_all(app, Some(labels.select_all.as_str()))?,
                     ],
                 )?,
-                &Submenu::with_items(app, say("View", "显示"), true, &[&PredefinedMenuItem::fullscreen(app, Some(say("Enter Full Screen", "进入全屏幕")))?])?,
+                &Submenu::with_items(app, labels.view.as_str(), true, &[&PredefinedMenuItem::fullscreen(app, Some(labels.full_screen.as_str()))?])?,
                 // By these names macOS knows the two menus it adds to itself.
                 &Submenu::with_id_and_items(
                     app,
                     WINDOW_SUBMENU_ID,
-                    say("Window", "窗口"),
+                    labels.window.as_str(),
                     true,
                     &[
-                        &PredefinedMenuItem::minimize(app, Some(say("Minimize", "最小化")))?,
-                        &PredefinedMenuItem::maximize(app, Some(say("Zoom", "缩放")))?,
+                        &PredefinedMenuItem::minimize(app, Some(labels.minimize.as_str()))?,
+                        &PredefinedMenuItem::maximize(app, Some(labels.zoom.as_str()))?,
                     ],
                 )?,
-                &Submenu::with_id_and_items(app, HELP_SUBMENU_ID, say("Help", "帮助"), true, &[])?,
+                &Submenu::with_id_and_items(app, HELP_SUBMENU_ID, labels.help.as_str(), true, &[])?,
             ],
         )
     }
 
-    pub fn show(app: &AppHandle, language: &str) {
+    pub fn show(app: &AppHandle, labels: MenuLabels) {
         let mut shown = SHOWN.lock().unwrap();
-        if shown.as_deref() == Some(language) {
+        if shown.as_ref() == Some(&labels) {
             return;
         }
-        if build(app, language == "zh").and_then(|menu| app.set_menu(menu)).is_ok() {
-            *shown = Some(language.to_string());
-            let _ = std::fs::write(remembered(app), language);
+        if build(app, &labels).and_then(|menu| app.set_menu(menu)).is_ok() {
+            if let Ok(bytes) = serde_json::to_vec(&labels) {
+                let _ = std::fs::write(remembered(app), bytes);
+            }
+            *shown = Some(labels);
         }
     }
 
     pub fn restore(app: &AppHandle) {
-        if let Ok(language) = std::fs::read_to_string(remembered(app)) {
-            show(app, language.trim());
-        }
+        let Some(labels) = std::fs::read(remembered(app)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) else { return };
+        show(app, labels);
     }
 }
 
@@ -109,11 +137,11 @@ pub fn restore(app: &AppHandle) {
     let _ = app;
 }
 
-/// `lang` is the language the window shows: `zh` or `en`.
+/// Apply the native menu text from the current language pack.
 #[tauri::command]
-pub fn set_menu_language(app: AppHandle, lang: String) {
+pub fn set_menu_language(app: AppHandle, labels: MenuLabels) {
     #[cfg(target_os = "macos")]
-    bar::show(&app, &lang);
+    bar::show(&app, labels);
     #[cfg(not(target_os = "macos"))]
-    let _ = (app, lang);
+    let _ = (app, labels);
 }

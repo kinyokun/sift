@@ -3,8 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { api, isRawPath, type CropBox, type CopyReport, type ExportCounts, type ExportMode, type FrameOptions, type FrameStyle, type Item, type Output, type Progress, type Rename } from "../lib/api";
-import { resolveLang, useT } from "../lib/i18n";
-import { exportText } from "../lib/exportText";
+import { useT } from "../lib/i18n";
 import { cropOf, curveOf, exposureOf, flagOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries } from "../lib/store";
 import { TagDot } from "../components/Tags";
 import { IconButton, NumberSlider, Row, Segmented, Sheet, Toggle } from "../ui/controls";
@@ -94,7 +93,7 @@ function ProgressBar({ progress }: { progress: Progress | null }) {
 }
 
 function Report({ report, dest }: { report: DeliveryReport; dest: string }) {
-  const text = exportText[resolveLang(useStore((s) => s.settings.lang))];
+  const text = useT().exportText;
   const [feedback, setFeedback] = useState("");
   const finish = async (copy: boolean) => {
     if (!report.receipt) return;
@@ -149,7 +148,7 @@ function FolderRow(props: { label: string; value: string; onChange: (dir: string
 
 export function ExportSheet({ onClose }: { onClose: () => void }) {
   const t = useT();
-  const text = exportText[resolveLang(useStore((s) => s.settings.lang))];
+  const text = t.exportText;
   const folder = useStore((s) => s.folder)!;
   const mobile = useStore((s) => !!s.info?.mobile);
   const selectionOnly = useStore((s) => s.sheet === "exportSelection");

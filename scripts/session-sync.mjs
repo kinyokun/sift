@@ -715,3 +715,114 @@ test("returning from a later photo keeps the selected folded burst", async (t) =
   state().closeViewer();
   check([2], [0,1]);
 });
+
+test("a late listing cannot replace a newer visit to the same tab", async (t) => {
+  const { advance } = setup(t);
+  const slow = Promise.withResolvers();
+  let listings = 0;
+  api.scanFolder = async (path) => path === folder && !listings++ ? slow.promise : [photo(1)];
+  const old = state().openFolder(folder);
+  await advance(0);
+  await state().openFolder("/other");
+  await state().openFolder(folder);
+  state().select([photo(1).id]);
+  slow.resolve([photo(0)]);
+  await old;
+  assert.deepEqual(state().items.map((item) => item.id), [photo(1).id]);
+  assert.deepEqual(state().selection, [photo(1).id]);
+});
+
+test("changing tabs settles pending exposure before taking the old snapshot", async (t) => {
+  const { advance, saves } = setup(t);
+  const { unsettledEdits } = await import("../src/lib/store.ts");
+  await state().openFolder(folder);
+  const finish = () => state().setExposure([photo(0).id], 0.7);
+  unsettledEdits.add(finish);
+  t.after(() => unsettledEdits.delete(finish));
+  const before = saves.length;
+  await state().openFolder("/other");
+  await advance(0);
+  assert.equal(saves[before].session.exposures["0.jpg"], 0.7);
+  assert.equal(state().exposures["0.jpg"], undefined);
+});
+
+test("an inactive tab's failed local save survives reopening and blocks quit until retried", async (t) => {
+  const { advance } = setup(t);
+  state().setSettings({ localOnly: true });
+  await state().openFolder(folder);
+  state().setExposure([photo(0).id], 1.2);
+  let broken = true;
+  let restored;
+  api.saveSession = async (path, session, dirs) => {
+    assert.equal(dirs, null);
+    if (path === folder) {
+      if (broken) return { sessionFailed: true };
+      restored = session.exposures?.["0.jpg"];
+    }
+    return null;
+  };
+  await state().openFolder("/other");
+  await advance(0);
+  assert.equal(state().alert?.text, "sessionFailed");
+  await assert.rejects(state().flushEdits());
+  await state().openFolder(folder);
+  assert.equal(state().exposures["0.jpg"], 1.2);
+  state().closeFolder();
+  await advance(0);
+  await assert.rejects(state().flushEdits());
+  broken = false;
+  await state().flushEdits();
+  assert.equal(restored, 1.2);
+});
+
+test("the language registry picks supported tags and ignores unknown preferences", async () => {
+  const { locales, resolveLang, languageOptions, languageSetting } = await import("../src/lib/locales/registry.ts");
+  assert.equal(resolveLang("zh", ["en-US"]), "zh");
+  assert.equal(resolveLang("auto", ["zh-Hant-TW"]), "zh");
+  assert.equal(resolveLang("auto", ["xx", "ZH_hans"]), "zh");
+  assert.equal(resolveLang("auto", ["en-GB", "zh"]), "en");
+  assert.equal(resolveLang("auto", ["xx"]), "en");
+  assert.equal(resolveLang("auto", []), "en");
+  for (const bad of ["constructor", "toString", "uninstalled", null, 1]) assert.equal(languageSetting(bad), "auto");
+  assert.deepEqual(languageOptions.map((option) => option.value), Object.keys(locales));
+  for (const [id, locale] of Object.entries(locales)) {
+    assert.equal(resolveLang("auto", [id]), id);
+    assert.ok(locale.name && locale.html && locale.format);
+    assert.doesNotThrow(() => new Intl.DateTimeFormat(locale.format));
+    for (const key of ["about", "quit", "hide"]) assert.match(locale.messages.nativeMenu[key], /\{app\}/);
+  }
+});
+
+test("a partial pack falls back per nested label, formatter and indexed list", async () => {
+  const { stringsFor, withEnglishFallback } = await import("../src/lib/locales/registry.ts");
+  const en = stringsFor("en");
+  const custom = withEnglishFallback({
+    actions: { copy: "Test copy" },
+    exportText: { modes: { jpeg: "Test export" } },
+    guideNames: ["Test guide"],
+    nativeMenu: { file: "Test file" },
+    photos: (n) => "Test " + n,
+  });
+  assert.equal(custom.actions.copy, "Test copy");
+  assert.equal(custom.actions.help, en.actions.help);
+  assert.equal(custom.nativeMenu.file, "Test file");
+  assert.equal(custom.nativeMenu.about, en.nativeMenu.about);
+  assert.equal(custom.exportText.modes.jpeg, "Test export");
+  assert.equal(custom.exportText.modes.copy, en.exportText.modes.copy);
+  assert.equal(custom.exportText.summary(2, 4), en.exportText.summary(2, 4));
+  assert.deepEqual(custom.guideNames, ["Test guide", ...en.guideNames.slice(1)]);
+  assert.equal(custom.photos(3), "Test 3");
+  assert.notEqual(en.photos(3), "Test 3");
+  assert.equal(en.actions.copy, "Copy image");
+});
+
+test("bundled languages have a matching shape including export and native menus", async () => {
+  const { locales, stringsFor } = await import("../src/lib/locales/registry.ts");
+  function check(a, b, path) {
+    assert.equal(typeof b, typeof a, path);
+    if (typeof a !== "object") return;
+    assert.deepEqual(Object.keys(a).sort(), Object.keys(b).sort(), path);
+    for (const key of Object.keys(a)) check(a[key], b[key], path + "." + key);
+  }
+  for (const [id, pack] of Object.entries(locales)) check(stringsFor("en"), pack.messages, id);
+});

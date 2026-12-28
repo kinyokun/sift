@@ -508,6 +508,26 @@ pub fn is_empty_sift_packet(xmp: &[u8]) -> bool {
         && read_curve(xmp).is_none()
 }
 
+/// Deleting a sidecar requires stronger evidence than finding no Sift
+/// settings. An editor may have added its own properties without changing
+/// the creator tag. Only remove a packet matching our empty template.
+pub(crate) fn disposable_packet(xmp: &[u8]) -> bool {
+    if !is_empty_sift_packet(xmp) {
+        return false;
+    }
+    fn skeleton(packet: &str) -> String {
+        let mut xml: String = packet.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+        // Clearing the last edit can leave these namespaces, an explicit
+        // zero, or the paired tags used to hold a list.
+        for field in [format!("xmlns:dc=\"{NS_DC}\""), format!("xmlns:crs=\"{NS_CRS}\""), "xmp:Rating=\"0\"".into()] {
+            xml = xml.replacen(&field, "", 1);
+        }
+        xml.replacen("></rdf:Description>", "/>", 1)
+    }
+    let Ok(xml) = std::str::from_utf8(xmp) else { return false };
+    skeleton(xml) == skeleton(std::str::from_utf8(&minimal_packet(0)).expect("Sift writes UTF-8"))
+}
+
 /// A standalone packet, used for sidecars and for files that have no XMP yet.
 pub fn minimal_packet(rating: u8) -> Vec<u8> {
     minimal_packet_with(rating, None, &[])

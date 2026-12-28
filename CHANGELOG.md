@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-28
+
+### 文件夹标签页
+
+- 切换标签时，左侧栏保留原有布局，等新文件夹就绪后再更新。照片数量不再短暂变成 0，进度条和筛选项不再上下跳动。
+- 快速切换多个文件夹时，较早发出的读取请求不会覆盖后来打开的标签。切换前刚输入的曝光调整也会保存。
+- 如果离开标签时本地保存失败，Sift 会提示并在本次运行中保留未保存的记录。重新打开该文件夹可以继续编辑，退出时会重试。
+
+### 多语言和照片元数据
+
+- 界面、导出选项和 macOS 菜单使用统一的语言包。新增语言可以逐步翻译，缺少的文字会显示英文。本版仍提供中文和英文。
+- 整理星级写入逻辑。遇到无法识别的 XMP 旁车时，Sift 会报告写入失败，避免用空白记录覆盖已有内容。清空星级时保留其他软件添加的调整。
+- RAW 星级仍按原有方式自动选择写入位置。本版没有新增强制写入旁车的开关。
+
+### English
+
+- The sidebar stays in place until the next folder is ready. Fast tab switches no longer let stale scans replace the current view. Pending exposure edits are saved before switching.
+- Sift retains failed local saves in memory for the current run and retries them before quitting.
+- Language packs now cover the main interface, export controls and the macOS menu, with English fallback. Chinese and English remain the available languages.
+- Sift protects unrecognized XMP sidecars and unrelated adjustments when updating ratings. The default RAW rating behavior is unchanged.
+
 ## [0.21.0] - 2026-12-25
 
 ### 文件夹标签页
