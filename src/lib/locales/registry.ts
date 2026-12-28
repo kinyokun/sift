@@ -1,3 +1,4 @@
+import { de } from "./de";
 import { en } from "./en";
 import { zh, type Dict } from "./zh";
 
@@ -43,6 +44,7 @@ type Locale = {
 export const locales = {
   zh: { name: "中文", html: "zh-CN", format: "zh-CN", documents: "zh", messages: zh },
   en: { name: "English", html: "en", format: "en-US", documents: "en", messages: en },
+  de: { name: "Deutsch", html: "de", format: "de-DE", documents: "en", messages: withEnglishFallback(de) },
 } satisfies Record<string, Locale>;
 
 export type Language = keyof typeof locales;
