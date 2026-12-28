@@ -261,6 +261,8 @@ export type Settings = {
   localOnly: boolean;
   /** Sync picks/rejects to `xmp:Label` and tags to `dc:subject` (RAW always writes `.xmp` sidecar). */
   xmpSync: boolean;
+  /** Write the stars of a RAW to its `.xmp` only and leave the RAW as it is. */
+  rawSidecar: boolean;
   /** Look for a newer release at launch and every few hours, and download it in the background
    * (builds that update themselves). */
   checkUpdates: boolean;
@@ -355,6 +357,7 @@ const defaults: Settings = {
   folderResults: true,
   localOnly: false,
   xmpSync: true,
+  rawSidecar: false,
   checkUpdates: true,
   skippedUpdate: null,
   tagNames: [],
@@ -1993,6 +1996,8 @@ export const useStore = create<State>((set, get) => {
   let revision = 0;
   async function rateTargets(entries: [string, number][], remember: boolean, replaying?: { entry: Edit; redo: boolean }) {
     const s = get();
+    // As it was when the stars were given, not when their turn to be written comes.
+    const { rawSidecar } = s.settings;
     const jobs: { item: Item; value: number; version: number }[] = [];
     const ratings = { ...s.ratings };
     const failedRatings = { ...s.failedRatings };
@@ -2029,7 +2034,7 @@ export const useStore = create<State>((set, get) => {
       const failed = new Map<string, number>();
       const changesById = new Map(deltas.map((d) => [d.id, d]));
       let sidecar = false;
-      const stored = await api.setRatings(jobs.map(({ item, value }) => ({ paths: item.paths, rating: value }))).catch(() => []);
+      const stored = await api.setRatings(jobs.map(({ item, value }) => ({ paths: item.paths, rating: value })), rawSidecar).catch(() => []);
       const missed = jobs.flatMap((job, i) => (stored[i] ? [] : [job.item.id]));
       const actual = missed.length ? await api.readBriefs(missed, true).catch(() => []) : [];
       const found = new Map(missed.map((id, i) => [id, actual[i]?.rating]));
@@ -2038,7 +2043,9 @@ export const useStore = create<State>((set, get) => {
         const delta = changesById.get(item.id);
         if (prior !== undefined && delta) delta.before = prior;
         if (stored[i]) {
-          if (stored[i] === "sidecar" && value) sidecar = true;
+          // A RAW rated beside itself by choice needs no notice each time.
+          const chosen = rawSidecar && !item.locked && item.paths.some(isRawPath);
+          if (stored[i] === "sidecar" && value && !chosen) sidecar = true;
           committed.set(item.id, value);
         } else {
           const current = found.get(item.id) ?? prior ?? 0;
@@ -2187,7 +2194,7 @@ export const useStore = create<State>((set, get) => {
       set({ pendingRatings: jobs.length });
       const write = metadataWrites.then(async () => {
         const left = { ...localRatings };
-        const stored = await api.setRatings(jobs.map(({ path, stars }) => ({ paths: [path], rating: stars }))).catch(() => []);
+        const stored = await api.setRatings(jobs.map(({ path, stars }) => ({ paths: [path], rating: stars })), settings.rawSidecar).catch(() => []);
         jobs.forEach(({ key }, i) => stored[i] && delete left[key]);
         const failed = jobs.filter((_, i) => !stored[i]).length;
         set({ localRatings: left, pendingRatings: 0 });

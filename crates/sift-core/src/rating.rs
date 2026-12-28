@@ -293,7 +293,7 @@ fn write_sidecar_op(path: &Path, op: XmpOp<'_>, usage: SidecarUse, seed: Option<
         fresh
     };
     // A sidecar explicitly clearing a rating must mask the old embedded value.
-    if usage != SidecarUse::Override && xmp::disposable_packet(&data) {
+    if usage != SidecarUse::Override && xmp::disposable_packet(&data) && !masks_raw_rating(path, &data) {
         if old.is_some() {
             fs::remove_file(side)?;
         }
@@ -303,6 +303,23 @@ fn write_sidecar_op(path: &Path, op: XmpOp<'_>, usage: SidecarUse, seed: Option<
         replace_file(&side, &[&data])?;
     }
     Ok(true)
+}
+
+/// Whether the zero in this sidecar is all that keeps the stars inside a RAW
+/// from showing. A pair shares one sidecar, so the RAW may be the other file.
+fn masks_raw_rating(path: &Path, sidecar: &[u8]) -> bool {
+    if xmp::read_rating(sidecar) != Some(0) {
+        return false;
+    }
+    let rated = |raw: &Path| match Src::open(raw) {
+        Ok(src) => read_beside(&src, &container::parse(&src), None) > 0,
+        // One that is there but cannot be read may well have stars.
+        Err(_) => raw.exists(),
+    };
+    if formats::is_raw(path) {
+        return rated(path);
+    }
+    formats::RAW_EXTS.iter().any(|ext| rated(&path.with_extension(ext)) || rated(&path.with_extension(ext.to_uppercase())))
 }
 
 /// `xmp` is the file's XMP packet, where it is and what it says, read before the file was closed.
@@ -363,8 +380,14 @@ fn busy(e: &Error) -> bool {
     }
 }
 
-fn run_with_mtime(path: &Path, mut op: impl FnMut() -> Result<Stored>) -> Result<Stored> {
+fn run_with_mtime(path: &Path, op: impl FnMut() -> Result<Stored>) -> Result<Stored> {
     let mtime = fs::metadata(path).map(|m| filetime::FileTime::from_last_modification_time(&m))?;
+    let stored = retry_busy(op);
+    let _ = filetime::set_file_mtime(path, mtime);
+    stored
+}
+
+fn retry_busy(mut op: impl FnMut() -> Result<Stored>) -> Result<Stored> {
     let mut stored = op();
     for wait in BUSY_WAITS {
         if !stored.as_ref().is_err_and(busy) {
@@ -373,16 +396,27 @@ fn run_with_mtime(path: &Path, mut op: impl FnMut() -> Result<Stored>) -> Result
         std::thread::sleep(Duration::from_millis(wait));
         stored = op();
     }
-    let _ = filetime::set_file_mtime(path, mtime);
     stored
 }
 
 /// Writes a 0..=5 rating for `path`, keeping the file's modification time.
 pub fn write(path: &Path, rating: u8) -> Result<Stored> {
+    write_to(path, rating, false)
+}
+
+/// [`write`], where `raw_sidecar` keeps the rating of a RAW out of the RAW: it
+/// goes to the `.xmp` beside it or fails, and the RAW is only ever read, its
+/// modification time included. Other files are written as always.
+pub fn write_to(path: &Path, rating: u8, raw_sidecar: bool) -> Result<Stored> {
     if rating > 5 {
         return Err(Error::Unsupported("rating must be 0-5"));
     }
-    let stored = run_with_mtime(path, || write_op_inner(path, XmpOp::Rating(rating)));
+    let op = XmpOp::Rating(rating);
+    let stored = if raw_sidecar && formats::is_raw(path) {
+        retry_busy(|| write_op_inner(path, op, true))
+    } else {
+        run_with_mtime(path, || write_op_inner(path, op, false))
+    };
     if stored.is_ok() {
         // The rating is in the photo by now; a third-party sidecar that cannot
         // be written is no reason to report the rating as failed.
@@ -396,23 +430,23 @@ pub fn write(path: &Path, rating: u8) -> Result<Stored> {
 /// `-1` -> `Red`, `0` -> cleared). RAW files are never modified; they
 /// write to a `.xmp` sidecar instead.
 pub fn write_flag(path: &Path, flag: i8) -> Result<Stored> {
-    run_with_mtime(path, || write_op_inner(path, XmpOp::Flag(flag)))
+    run_with_mtime(path, || write_op_inner(path, XmpOp::Flag(flag), false))
 }
 
 /// Writes tags as standard `dc:subject` keywords. RAW files are never modified;
 /// they write to a `.xmp` sidecar instead.
 pub fn write_subjects(path: &Path, subjects: &[String]) -> Result<Stored> {
-    run_with_mtime(path, || write_op_inner(path, XmpOp::Subjects(subjects)))
+    run_with_mtime(path, || write_op_inner(path, XmpOp::Subjects(subjects), false))
 }
 
 /// Writes Adobe Camera Raw `crs:Exposure2012` to the `.xmp` sidecar (never modifying RAW files).
 pub fn write_exposure(path: &Path, ev: f32) -> Result<Stored> {
-    run_with_mtime(path, || write_op_inner(path, XmpOp::Exposure(ev)))
+    run_with_mtime(path, || write_op_inner(path, XmpOp::Exposure(ev), false))
 }
 
 /// Writes Adobe Camera Raw `crs:ToneCurvePV2012` (none clears it) to the `.xmp` sidecar (never modifying RAW files).
 pub fn write_curve(path: &Path, curve: Option<&crate::curve::Curve>) -> Result<Stored> {
-    run_with_mtime(path, || write_op_inner(path, XmpOp::Curve(curve)))
+    run_with_mtime(path, || write_op_inner(path, XmpOp::Curve(curve), false))
 }
 
 /// What a photo with a sidecar says about itself: as it is read, or (`alone`) without the sidecar.
@@ -441,11 +475,12 @@ pub fn unlock(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn write_op_inner(path: &Path, op: XmpOp<'_>) -> Result<Stored> {
+/// `beside`: treat the photo as if it were locked, whatever its permissions say.
+fn write_op_inner(path: &Path, op: XmpOp<'_>, beside: bool) -> Result<Stored> {
     let src = Src::open(path)?;
     let p = container::parse(&src);
     let jpeg = p.format == Format::Jpeg;
-    let target = destination(formats::is_raw(path), jpeg, src.locked(), op);
+    let target = destination(formats::is_raw(path), jpeg, beside || src.locked(), op);
     if jpeg {
         let info = p.jpeg.clone().ok_or(Error::Malformed)?;
         let xmp = match info.xmp {
@@ -696,6 +731,123 @@ mod tests {
         assert_eq!(write_flag(&raw, 0).unwrap(), Stored::Sidecar);
         assert!(!sidecar_path(&raw).exists(), "empty Sift sidecar should be removed");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The least a RAW needs to carry stars: an XMP packet, Sony's own field, or both.
+    fn raw_in(name: &str, file: &str, xmp: Option<&str>, sony: Option<u32>) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sift-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let entry = |tag: u16, typ: u16, count: u32, value: u32| {
+            [&tag.to_le_bytes()[..], &typ.to_le_bytes(), &count.to_le_bytes(), &value.to_le_bytes()].concat()
+        };
+        let ifd = |entries: &[Vec<u8>]| [&(entries.len() as u16).to_le_bytes()[..], &entries.concat(), &[0; 4]].concat();
+        // Fixed places: IFD0 at 8, the make at 64, EXIF at 80, the MakerNote at 112, the packet at 144.
+        let mut ifd0 = vec![entry(0x010F, 2, 5, 64)];
+        if let Some(x) = xmp {
+            ifd0.push(entry(0x02BC, 1, x.len() as u32, 144));
+        }
+        ifd0.push(entry(0x8769, 4, 1, 80));
+        let mut bytes = b"II\x2A\x00\x08\x00\x00\x00".to_vec();
+        let mut put = |at: usize, part: &[u8]| {
+            bytes.resize(at, 0);
+            bytes.extend_from_slice(part);
+        };
+        put(8, &ifd(&ifd0));
+        put(64, if sony.is_some() { b"SONY\0" } else { b"TEST\0" });
+        put(80, &ifd(&[entry(0x927C, 7, 18, 112)]));
+        put(112, &ifd(&[entry(SONY_RATING, 4, 1, sony.unwrap_or(0))]));
+        put(144, xmp.unwrap_or("").as_bytes());
+        let path = dir.join(file);
+        fs::write(&path, bytes).unwrap();
+        let long_ago = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        fs::File::options().write(true).open(&path).unwrap().set_modified(long_ago).unwrap();
+        path
+    }
+
+    const PACKET: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="3"/></x:xmpmeta>"#;
+
+    /// Content, modification time and, where there is one, the time of the last change of any kind.
+    fn state_of(path: &Path) -> (Vec<u8>, std::time::SystemTime, i64) {
+        let m = fs::metadata(path).unwrap();
+        #[cfg(unix)]
+        let changed = { use std::os::unix::fs::MetadataExt; m.ctime() * 1_000_000_000 + m.ctime_nsec() };
+        #[cfg(not(unix))]
+        let changed = 0;
+        (fs::read(path).unwrap(), m.modified().unwrap(), changed)
+    }
+
+    #[test]
+    fn a_raw_rated_beside_itself_is_not_touched() {
+        for (name, file, xmp, sony) in [("beside-nef", "a.NEF", Some(PACKET), None), ("beside-arw", "a.ARW", None, Some(3)), ("beside-both", "b.ARW", Some(PACKET), Some(3))] {
+            let raw = raw_in(name, file, xmp, sony);
+            assert_eq!(rating_of(&raw), 3, "{name}");
+            let before = state_of(&raw);
+            for stars in [4, 0, 1, 2, 3, 5, 0] {
+                assert_eq!(write_to(&raw, stars, true).unwrap(), Stored::Sidecar);
+                assert_eq!(rating_of(&raw), stars, "{name}");
+                assert_eq!(state_of(&raw), before, "{name} at {stars}");
+            }
+            // Switched off again, the RAW takes it as before, and nothing old comes back.
+            assert_eq!(write_to(&raw, 2, false).unwrap(), Stored::Embedded);
+            assert_eq!(rating_of(&raw), 2);
+            assert_ne!(fs::read(&raw).unwrap(), before.0);
+            let before = state_of(&raw);
+            assert_eq!(write_to(&raw, 5, true).unwrap(), Stored::Sidecar);
+            assert_eq!((rating_of(&raw), state_of(&raw)), (5, before));
+            fs::remove_dir_all(raw.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_raw_whose_sidecar_cannot_be_written_fails_untouched() {
+        let raw = raw_in("beside-refused", "a.ARW", Some(PACKET), Some(3));
+        let before = state_of(&raw);
+        fs::write(raw.with_extension("xmp"), b"unrecognized sidecar").unwrap();
+        assert!(write_to(&raw, 5, true).is_err());
+        assert_eq!(state_of(&raw), before);
+        assert_eq!(fs::read(raw.with_extension("xmp")).unwrap(), b"unrecognized sidecar");
+        fs::remove_dir_all(raw.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_raw_rated_beside_itself_keeps_the_edits_in_its_sidecar() {
+        let raw = raw_in("beside-edits", "a.NEF", Some(PACKET), None);
+        let side = raw.with_extension("xmp");
+        let edits = PACKET.replace("xmp:Rating", r#"xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Contrast2012="22" xmp:Rating"#);
+        fs::write(&side, &edits).unwrap();
+        for stars in [5, 0] {
+            write_to(&raw, stars, true).unwrap();
+            assert_eq!(fs::read_to_string(&side).unwrap(), edits.replace("Rating=\"3\"", &format!("Rating=\"{stars}\"")));
+        }
+        fs::remove_dir_all(raw.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_cleared_rating_stays_cleared_while_the_raw_still_has_stars() {
+        // The JPEG of a pair shares the sidecar, whichever of the two is written first.
+        for raw_first in [true, false] {
+            let raw = raw_in("cleared-pair", "a.ARW", None, Some(3));
+            let jpeg = raw.with_extension("JPG");
+            fs::write(&jpeg, crate::preview::encode_jpeg(&image::RgbImage::new(64, 48), 90).unwrap()).unwrap();
+            let before = state_of(&raw);
+            for path in if raw_first { [&raw, &jpeg] } else { [&jpeg, &raw] } {
+                write_to(path, 0, true).unwrap();
+            }
+            assert_eq!((rating_of(&raw), rating_of(&jpeg)), (0, 0), "RAW first: {raw_first}");
+            assert_eq!(state_of(&raw), before);
+        }
+        // Nor does taking off the last flag bring them back.
+        let raw = raw_in("cleared-flag", "a.ARW", None, Some(3));
+        write_to(&raw, 0, true).unwrap();
+        write_flag(&raw, 1).unwrap();
+        write_flag(&raw, 0).unwrap();
+        assert_eq!(rating_of(&raw), 0);
+        // With nothing left to outweigh, the empty sidecar goes as it always did.
+        write_to(&raw, 0, false).unwrap();
+        assert!(!sidecar_path(&raw).exists());
+        fs::remove_dir_all(raw.parent().unwrap()).unwrap();
+        fs::remove_dir_all(raw_in("cleared-pair", "a.ARW", None, None).parent().unwrap()).unwrap();
     }
 
     #[cfg(windows)]

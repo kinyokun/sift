@@ -676,11 +676,14 @@ function StorageSettings() {
                 <Toggle label={t.folderResults} checked={settings.folderResults} onChange={(folderResults) => setSettings({ folderResults })} />
               </Row>
             )}
+            <Row label={t.rawSidecar} hint={t.rawSidecarHint}>
+              <Toggle label={t.rawSidecar} checked={settings.rawSidecar} onChange={(rawSidecar) => setSettings({ rawSidecar })} />
+            </Row>
             <Row label={t.xmpSync} hint={t.xmpSyncHint}>
               <Toggle label={t.xmpSync} checked={settings.xmpSync} onChange={(xmpSync) => setSettings({ xmpSync })} />
             </Row>
             {pending > 0 && (
-              <Row label={t.localStars(pending)} hint={t.writeStarsHint}>
+              <Row label={t.localStars(pending)} hint={settings.rawSidecar ? t.writeStarsSidecarHint : t.writeStarsHint}>
                 {confirm === "ratings" && <button className="button" onClick={() => setConfirm(null)}>{t.cancel}</button>}
                 <button className="button" disabled={busy} onClick={() => {
                   if (confirm !== "ratings") return setConfirm("ratings");

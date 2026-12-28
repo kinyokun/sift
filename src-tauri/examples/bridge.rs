@@ -67,7 +67,7 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
         "group_shots" => json(&commands::stacks_of(state, &arg::<Vec<String>>(args, "paths")?)),
         "live_photo_pace" => json(&commands::live_pace(state, &arg::<Vec<String>>(args, "frames")?)),
         "save_live_photo" => json(&commands::live_photo(state, &arg::<Vec<String>>(args, "frames")?, arg(args, "key")?, arg::<Option<u8>>(args, "turn")?.unwrap_or(0), arg::<Option<bool>>(args, "heif")?.unwrap_or(false), &arg::<Option<Vec<commands::LiveFrame>>>(args, "edits")?.unwrap_or_default(), arg::<Option<bool>>(args, "raw")?.unwrap_or(false), |_| {})?),
-        "set_ratings" => json(&commands::rate_all(state, &arg::<Vec<commands::Rated>>(args, "shots")?)),
+        "set_ratings" => json(&commands::rate_all(state, &arg::<Vec<commands::Rated>>(args, "shots")?, arg::<Option<bool>>(args, "rawSidecar")?.unwrap_or(false))),
         "sync_xmp" => json(&commands::write_edits(state, &arg::<Vec<commands::XmpEdit>>(args, "edits")?)),
         "unlock_photos" => json(&commands::unlock_shots(state, &arg::<Vec<Vec<String>>>(args, "shots")?)?),
         "delete_photos" => json(&commands::delete_shots(state, &arg::<Vec<Vec<String>>>(args, "shots")?, arg(args, "forGood")?)?),

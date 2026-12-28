@@ -423,7 +423,8 @@ export const api = {
   saveLivePhoto: (frames: string[], key: number, turn: number, heif: boolean, edits: LiveFrame[] = [], raw = false) =>
     invoke<string>("save_live_photo", { frames, key, turn, heif, edits, raw }),
   /** Rates shots, each given as its files; for each where the stars went, or null when it failed. */
-  setRatings: (shots: { paths: string[]; rating: number }[]) => invoke<("embedded" | "sidecar" | null)[]>("set_ratings", { shots }),
+  /** `rawSidecar`: the stars of a RAW go to its `.xmp` only, never into the RAW. */
+  setRatings: (shots: { paths: string[]; rating: number }[], rawSidecar = false) => invoke<("embedded" | "sidecar" | null)[]>("set_ratings", { shots, rawSidecar }),
   /** Writes edits as standard XMP (a RAW file always gets a `.xmp` sidecar); resolves to how many shots failed. */
   syncXmp: (edits: XmpEdit[]) => invoke<number>("sync_xmp", { edits }),
   /** Deletes shots, each given as its files: into the trash, or with `forGood` at once. `failed` are the shots,
