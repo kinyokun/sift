@@ -18,8 +18,9 @@ import { ThumbImg } from "../ui/ThumbImg";
 import { useWheelSize } from "../lib/wheelSize";
 import { chooseFolder, importPhotos, openFile } from "./Welcome";
 import { FolderTabs } from "./FolderTabs";
-import { FolderCards, FolderCrumbs, FolderTree, findFolders, folderMenu } from "./Folders";
-import { folderTree, parentDir } from "../lib/folders";
+import { FolderCards, folderPath, FolderTree, findFolders, folderMenu } from "./Folders";
+import { folderTree, hasFolder, parentDir } from "../lib/folders";
+import { NO_TRAIL, step } from "../lib/trail";
 import { MAX_PANES } from "./Compare";
 import { BatchInspector, PhotoInspector } from "./Inspector";
 import { lookSource } from "./Pane";
@@ -410,6 +411,8 @@ export function Library() {
       deep: st.deep,
       subfolder: st.subfolder,
       tree: st.tree,
+      trail: st.trails[st.folder ?? ""] ?? NO_TRAIL,
+      returned: st.returned,
       folderView: st.settings.folderView,
       renamed: st.renamed,
     })),
@@ -590,8 +593,21 @@ export function Library() {
   /** Where the grid was put back after a resize; scrolling there names no new photo for the
    * top, or going to full screen and back a few times would creep up the folder. */
   const placed = useRef<number | null>(null);
+  /** Where each folder of the tree was scrolled to: the photo at the top, how far down it, and the way in pixels
+   * for when that photo is gone or the folders above the photos were still in view. */
+  const spots = useRef(new Map<string, { id?: string; part: number; top: number }>());
+  /** The spot the grid was just put back to, for as long as nobody scrolls: the folders above the photos may still
+   * change their height. */
+  const landed = useRef<{ id?: string; part: number; top: number; at: number } | null>(null);
+  const spotKey = `${s.folder}\n${s.subfolder}`;
   const onScroll = (top: number) => {
     setRow(rowAt(top));
+    if (landed.current && Math.abs(top - landed.current.at) >= 1) landed.current = null;
+    if (s.tree && !landed.current) {
+      const at = (top - lead - pad) / pitch;
+      const first = at > 0 ? items[Math.floor(at) * cols] : undefined;
+      spots.current.set(spotKey, { id: first?.id, part: first ? at - Math.floor(at) : 0, top });
+    }
     if (placed.current !== null && Math.abs(top - placed.current) < 1) return;
     placed.current = null;
     const at = (top - lead - pad) / pitch;
@@ -930,10 +946,40 @@ export function Library() {
     if (!back && Math.max(above, below) <= pitch) el.scrollTop = above > 0 ? top - box.head : top + pitch + pad * 2 - el.clientHeight;
     else el.scrollTop = top + pad + size / 2 - box.head - view / 2;
   }, [s.cursor, s.viewing, indexOf]);
-  // A folder of the tree opens at its top, where the folders inside it are.
+  // The side buttons of a mouse go through the folders as they do in a browser, unless they are bound to
+  // something: `App.tsx` takes those presses first. The release only has to be kept from the webview.
   useEffect(() => {
-    if (s.tree && scroller.current) scroller.current.scrollTop = 0;
+    const onButton = (e: MouseEvent) => {
+      if (e.defaultPrevented || (e.button !== 3 && e.button !== 4)) return;
+      const st = useStore.getState();
+      if (st.viewer || st.sheet || st.paletteOpen || !st.tree) return;
+      e.preventDefault();
+      // Back goes no farther than the opened folder: closing it is meant to be asked for.
+      if (e.type === "mousedown" && (e.button === 4 || st.subfolder || st.trails[st.folder ?? ""]?.past.length)) st.stepFolder(e.button === 3 ? -1 : 1);
+    };
+    window.addEventListener("mousedown", onButton);
+    window.addEventListener("mouseup", onButton);
+    return () => {
+      window.removeEventListener("mousedown", onButton);
+      window.removeEventListener("mouseup", onButton);
+    };
+  }, []);
+  // A folder of the tree opens at its top, where the folders inside it are; one gone back to, where it was left.
+  const land = () => {
+    const el = scroller.current;
+    const to = landed.current;
+    if (!el || !to) return;
+    const i = indexOf(to.id ?? null);
+    el.scrollTop = i < 0 ? to.top : lead + pad + (Math.floor(i / cols) + to.part) * pitch;
+    to.at = el.scrollTop;
+    onScroll(el.scrollTop);
+  };
+  useEffect(() => {
+    if (!s.tree) return;
+    landed.current = { part: 0, top: 0, ...(s.returned ? spots.current.get(spotKey) : undefined), at: 0 };
+    land();
   }, [s.tree, s.subfolder]);
+  useEffect(land, [lead]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1125,6 +1171,11 @@ export function Library() {
   const innerFolders = shownFolder?.children ?? [];
   const hasLead = !!shownFolder && innerFolders.length > 0 && !s.loading;
   const openFolder = (dir: string) => act.setSubfolder(dir);
+  const folderLabel = (dir: string) => folderNodes?.byDir.get(dir)?.name ?? here;
+  // The same steps as `stepFolder`, for what the buttons say.
+  const wayTo = (by: -1 | 1) => (shownFolder ? step(s.trail, shownFolder.dir, by, (dir) => hasFolder(s.items, dir))?.dir : undefined);
+  const backTo = wayTo(-1) ?? (shownFolder ? parentDir(shownFolder.dir) : null);
+  const forwardTo = wayTo(1);
   const readingNote = s.reading ? t.readingPhotos(s.reading.done, s.reading.total) : t.readingFolder;
   const folderChoices = folders.map(([dir, n]) => ({ label: `${dir || here} · ${n}`, checked: s.subfolder === dir, onSelect: () => act.setSubfolder(dir) }));
   const folderItems: MenuItem[] = [
@@ -1560,12 +1611,12 @@ export function Library() {
           aria-busy={s.loading} inert={s.loading}>
           <SidebarContents loading={s.loading}>
           <div className="sb-top" data-tauri-drag-region>
-            <IconButton icon="back" size={17} label={t.back} onClick={act.closeFolder} />
             <div className="sb-folder-title" data-tauri-drag-region>
               <strong data-tauri-drag-region {...(s.folder ? tipProps(s.folder) : {})}>{here}</strong>
               <span data-tauri-drag-region>{s.loading ? readingNote : t.photos(s.tree ? s.items.length : counts.total)}</span>
             </div>
             <IconButton icon="folder" size={16} label={t.openFolder} onClick={switchFolder} />
+            <IconButton icon="x" size={15} label={t.closeFolder} onClick={act.closeFolder} />
           </div>
 
           {counts.total > 0 && (
@@ -1877,12 +1928,21 @@ export function Library() {
                   onClick={() => act.setSettings({ sidebar: !s.sidebar })}
                 />
               )}
-              {!showSidebar && <IconButton icon="back" label={t.back} onClick={act.closeFolder} />}
+              <IconButton icon="back" label={mobile ? t.back : backTo == null ? t.backToStart : t.backTo(folderLabel(backTo))} onClick={() => act.stepFolder(-1)} />
+              {shownFolder && (
+                <IconButton icon="forward" className="folder-forward" label={forwardTo == null ? t.forward : t.forwardTo(folderLabel(forwardTo))} disabled={forwardTo == null} onClick={() => act.stepFolder(1)} />
+              )}
               <div className="toolbar-title" data-tauri-drag-region>
-                <strong data-tauri-drag-region>
-                  {shownFolder ? (
-                    <FolderCrumbs current={shownFolder.dir} rootName={here} onOpen={openFolder} />
-                  ) : showSidebar
+                {shownFolder ? (
+                  <Menu
+                    className="folder-path"
+                    align="left"
+                    label={`${shownFolder.name}, ${t.folderPath}`}
+                    items={[...folderPath(shownFolder.dir, here, openFolder), "divider", { label: t.closeFolder, icon: "x", onSelect: act.closeFolder }]}
+                    button={<><strong>{shownFolder.name}</strong><Icon name="chevronDown" size={12} /></>}
+                  />
+                ) : <strong data-tauri-drag-region>
+                  {showSidebar
                     ? s.subfolder
                       ? s.subfolder
                       : s.filter === "unseen" ? t.passUnseen : s.filter === "later" ? t.passLater : s.filter === "picked"
@@ -1893,12 +1953,16 @@ export function Library() {
                             ? t.filterRejected
                             : t.allPhotos
                     : here}
-                </strong>
+                </strong>}
                 <span data-tauri-drag-region>
                   {s.loading
                     ? readingNote
                     : shownFolder
-                      ? `${t.photos(photoCount)}${anyFilter && photoCount !== shownFolder.own ? ` / ${shownFolder.own}` : ""}${innerFolders.length ? ` · ${t.folderCount(innerFolders.length)}` : ""}`
+                      ? [
+                          shownFolder.dir && t.folderIn(folderLabel(parentDir(shownFolder.dir) ?? "")),
+                          (shownFolder.own > 0 || !innerFolders.length) && `${t.photos(photoCount)}${anyFilter && photoCount !== shownFolder.own ? ` / ${shownFolder.own}` : ""}`,
+                          innerFolders.length > 0 && t.folderCount(innerFolders.length),
+                        ].filter(Boolean).join(" · ")
                       : `${!showSidebar && s.subfolder ? `${s.subfolder} · ` : ""}${t.photos(photoCount)}${anyFilter && photoCount !== s.items.length ? ` / ${s.items.length}` : ""}`}
                 </span>
               </div>

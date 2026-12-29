@@ -143,7 +143,7 @@ The [privacy notice](PRIVACY.en.md) describes storage, updates, maps and LAN sha
 
 **Organize a library**
 
-- On desktop, browse a folder tree by default. Uncheck **Browse as a folder tree** in **Sort & group** to see all subfolders together. Sort by filename, capture time, rating or file size, or drag photos into a custom order.
+- On desktop, browse a folder tree by default. Uncheck **Browse as a folder tree** in **Sort & group** to see all subfolders together. `‹` and `›` go back and forward through the folders, each at the place you left it. Click the folder’s name for the whole path. Sort by filename, capture time, rating or file size, or drag photos into a custom order.
 - On desktop, keep several folders open and switch with the tabs above the grid or `Ctrl+Tab`. The tabs are there again at the next launch.
 - When two cameras’ clocks disagree, put both sets in one folder (or under one parent folder), sort by capture time, select one photo from each taken at the same moment, and choose **Sort & group → Align two cameras’ clocks**. This only changes the order on this computer. The files stay as they are.
 - Click the count at the bottom right of a burst thumbnail to see each frame and its rating. To show every burst frame by default, uncheck **Stack bursts** in **Sort & group**. Brackets and pixel-shift series have a separate switch.

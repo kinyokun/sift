@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { imageUrl } from "../lib/api";
 import { ancestry, type FolderNode } from "../lib/folders";
 import { useT } from "../lib/i18n";
@@ -25,6 +25,16 @@ export function FolderTree(props: { root: FolderNode; current: string; onOpen: (
       if (!next.delete(dir)) next.add(dir);
       return next;
     });
+  // The row of the folder shown is brought into view once the folders above it are open.
+  const box = useRef<HTMLDivElement>(null);
+  const brought = useRef<string | null>(null);
+  useEffect(() => {
+    if (brought.current === props.current) return;
+    const row = box.current?.querySelector(".sb-item.on");
+    if (!row) return;
+    brought.current = props.current;
+    row.scrollIntoView({ block: "nearest" });
+  }, [props.current, open]);
   const branch = (node: FolderNode, depth: number): React.ReactNode => {
     const expanded = open.has(node.dir);
     const on = node.dir === props.current;
@@ -57,34 +67,21 @@ export function FolderTree(props: { root: FolderNode; current: string; onOpen: (
     );
   };
   return (
-    <div className="sb-tree" role="tree">
+    <div className="sb-tree" role="tree" ref={box}>
       {branch(props.root, 0)}
     </div>
   );
 }
 
-/** The way from the opened folder to the one shown, each folder above it a step back to it. */
-export function FolderCrumbs(props: { current: string; rootName: string; onOpen: (dir: string) => void }) {
-  const path = ancestry(props.current);
-  const nameOf = (dir: string) => (dir ? dir.slice(dir.lastIndexOf("/") + 1) : props.rootName);
-  return (
-    <span className="crumbs">
-      {path.map((dir, i) =>
-        i < path.length - 1 ? (
-          <span key={dir} className="crumb-step">
-            <button className="crumb" onClick={() => props.onOpen(dir)}>
-              {nameOf(dir)}
-            </button>
-            <Icon name="chevronRight" size={10} />
-          </span>
-        ) : (
-          <span key={dir} className="crumb here" data-tauri-drag-region>
-            {nameOf(dir)}
-          </span>
-        ),
-      )}
-    </span>
-  );
+/** The way from the opened folder down to the one shown, as a menu: every name in full, however deep it goes. */
+export function folderPath(current: string, rootName: string, onOpen: (dir: string) => void): MenuItem[] {
+  return ancestry(current).map((dir, depth) => ({
+    label: dir ? dir.slice(dir.lastIndexOf("/") + 1) : rootName,
+    icon: "folder",
+    depth,
+    checked: dir === current,
+    onSelect: () => onOpen(dir),
+  }));
 }
 
 /** The folders inside the one shown, above its photos: each with its first photo, opened by a click. */

@@ -125,7 +125,7 @@ export function previewSearchHit(id: string) {
     });
   }
   if (!cells.some((cell) => cell.members.some((m) => m.id === id))) {
-    if (s.tree && item.dir !== s.subfolder) s.setSubfolder(item.dir);
+    if (s.tree && item.dir !== s.subfolder) s.setSubfolder(item.dir, true);
     s.clearFilters();
   }
   s.openViewer(id);

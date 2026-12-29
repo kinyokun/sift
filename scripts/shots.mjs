@@ -1727,7 +1727,7 @@ if (!only || only.includes("folders")) {
           }),
         ),
       );
-    const crumbs = async (page) => (await page.locator(".toolbar-title .crumbs").innerText()).replace(/\s*\n\s*/g, " › ");
+    const crumbs = async (page) => page.locator(".toolbar-title strong").innerText();
     const cards = (page) => page.locator(".folder-card").evaluateAll((els) => els.map((e) => e.innerText.replace(/\s*\n\s*/g, " ")));
     const tree = (page) => page.locator(".sb-tree-row").evaluateAll((rows) => rows.map((r) => `${"  ".repeat(Number(r.style.getPropertyValue("--depth")))}${r.innerText.replace(/\s+/g, " ")}${r.querySelector(".sb-item.on") ? " *" : ""}`));
     await session("folders", { ...desktop, pick: root }, async (page, shot) => {
@@ -1781,7 +1781,8 @@ if (!only || only.includes("folders")) {
       await page.reload();
       await page.locator(".cell img").first().waitFor();
       console.log(`[folders] reopened: "${await crumbs(page)}" (want day 2), ${await photos(page)} photos (want 3), flags ${flagged()}`);
-      await page.locator(".crumb", { hasText: "sift-folders" }).click();
+      await page.locator(".toolbar-title strong").click();
+      await page.getByRole("menuitem", { name: "sift-folders" }).click();
       put(9, "top.jpg");
       console.log(`[folders] a photo in the folder itself: ${await until(page, 1)} (want 1), folders ${JSON.stringify(await cards(page))}`);
       await shot("top-with-photo");
