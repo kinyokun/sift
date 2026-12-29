@@ -25,7 +25,7 @@ rayon = "1"
 filetime = "0.2"
 tempfile = "=3.27.0"
 ab_glyph = { version = "0.2", features = ["variable-fonts"] }
-tract-onnx = { version = "=0.23.11", optional = true }
+tract-onnx = { version = "=0.23.12", optional = true }
 rawler = { version = "0.8", optional = true }
 heifer = { version = "=1.6.0", default-features = false, features = ["heic"], optional = true }
 # Use the same container and SPS readers as heifer to keep HDR in Sift's colour pipeline.
