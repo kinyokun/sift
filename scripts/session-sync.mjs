@@ -397,6 +397,108 @@ test("rapid ratings use the last committed value for undo, and a failed undo is 
   assert.deepEqual(state().failedRatings, {});
 });
 
+test("a failed batch keeps undo only for the primary rating confirmed changed on disk", async (t) => {
+  setup(t);
+  const [a, b, c] = [0, 1, 2].map(photo);
+  const disk = { [a.id]: 4, [b.id]: 2, [c.id]: 1 };
+  api.scanFolder = async () => [{ ...a, paths: [a.id, "/test/0.NEF"], paired: true }, b, c];
+  api.readBriefs = async (paths) => paths.map((path) => ({ rating: disk[path] }));
+  const calls = [];
+  api.setRatings = async (shots) => shots.map(({ paths: [id], rating }) => {
+    calls.push([id, rating]);
+    if (shots.length === 2) {
+      // The first JPEG changed before a companion failed. The second was never touched.
+      if (id === a.id) disk[id] = rating;
+      return null;
+    }
+    disk[id] = rating;
+    return "embedded";
+  });
+  await state().openFolder(folder);
+  await state().rate([c.id], 3);
+  await state().rate([a.id, b.id], 0);
+  assert.deepEqual(state().failedRatings, { [a.id]: 0, [b.id]: 0 });
+  assert.equal(state().alert.text, "ratingPartial:0,2");
+  assert.equal(state().ratings[a.id], 0);
+  state().undoEdit();
+  await state().flushEdits();
+  assert.deepEqual(disk, { [a.id]: 4, [b.id]: 2, [c.id]: 3 });
+  assert.deepEqual(state().failedRatings, { [b.id]: 0 });
+  state().redoEdit();
+  await state().flushEdits();
+  await state().retryRatings();
+  assert.deepEqual(calls.slice(3), [[a.id, 4], [a.id, 0], [b.id, 0]]);
+  assert.deepEqual(state().failedRatings, {});
+});
+
+test("retrying a partial write preserves its original undo value", async (t) => {
+  setup(t);
+  const id = photo(0).id;
+  let disk = 2;
+  let attempts = 0;
+  api.readBriefs = async () => [{ rating: disk }];
+  api.setRatings = async ([{ rating }]) => {
+    disk = rating;
+    return [++attempts === 1 ? null : "embedded"];
+  };
+  await state().openFolder(folder);
+  await state().rate([id], 5);
+  assert.equal(state().failedRatings[id], 5);
+  await state().retryRatings();
+  assert.deepEqual(state().failedRatings, {});
+  state().undoEdit();
+  await state().flushEdits();
+  assert.equal(disk, 2);
+});
+
+test("local write-back keeps an equally rated pair together on failure and retry", async (t) => {
+  setup(t);
+  const raw = "/test/0.NEF", jpg = photo(0), other = photo(1);
+  const pair = { ...jpg, id: raw, name: "0.NEF", paths: [raw, jpg.id], paired: true, locked: true };
+  api.scanFolder = async () => [pair, other];
+  await state().openFolder(folder);
+  state().setSettings({ localOnly: true, rawSidecar: true });
+  await state().rate([raw], 0);
+  await state().rate([other.id], 4);
+  state().setSettings({ localOnly: false });
+  const calls = [];
+  api.setRatings = async (shots, rawSidecar) => {
+    calls.push({ shots, rawSidecar, pending: state().pendingRatings });
+    return calls.length === 1 ? [null, "embedded"] : ["sidecar"];
+  };
+  await state().publishRatings();
+  const clear = { paths: [raw, jpg.id], rating: 0 };
+  assert.deepEqual(calls[0], { shots: [clear, { paths: [other.id], rating: 4 }], rawSidecar: true, pending: 3 });
+  assert.deepEqual(state().localRatings, { "0.NEF": 0, "0.jpg": 0 });
+  assert.equal(state().alert.text, "publishPartial:1,2");
+  await state().publishRatings();
+  assert.deepEqual(calls[1], { shots: [clear], rawSidecar: true, pending: 2 });
+  assert.deepEqual(state().localRatings, {});
+  state().setSettings({ rawSidecar: false });
+});
+
+test("local write-back retains only a failed file of a pair for the next attempt", async (t) => {
+  setup(t);
+  const jpg = photo(0), raw = "/test/0.NEF";
+  api.scanFolder = async () => [{ ...jpg, id: raw, name: "0.NEF", paths: [raw, jpg.id], paired: true }];
+  await state().openFolder(folder);
+  useStore.setState({ localRatings: { "0.NEF": 5, "0.jpg": 2 } });
+  const calls = [];
+  api.setRatings = async (shots) => {
+    calls.push(shots);
+    return calls.length === 1 ? [null, "embedded"] : ["sidecar"];
+  };
+  await state().publishRatings();
+  assert.deepEqual(state().localRatings, { "0.NEF": 5 });
+  assert.equal(state().alert.text, "publishPartial:1,1");
+  await state().publishRatings();
+  assert.deepEqual(calls, [
+    [{ paths: [raw], rating: 5 }, { paths: [jpg.id], rating: 2 }],
+    [{ paths: [raw], rating: 5 }],
+  ]);
+  assert.deepEqual(state().localRatings, {});
+});
+
 test("restoring one selected frame never selects a newly visible sibling in its burst", async (t) => {
   setup(t);
   const { framesOf, visibleEntries } = await import("../src/lib/store.ts");
@@ -888,4 +990,20 @@ test("bundled languages have a matching shape including export and native menus"
     for (const key of Object.keys(a)) check(a[key], b[key], path + "." + key);
   }
   for (const [id, pack] of Object.entries(locales)) check(stringsFor("en"), pack.messages, id);
+});
+
+test("RAW clipping uses the same localized percentages for totals and RGB channels", async () => {
+  const { stringsFor } = await import("../src/lib/locales/registry.ts");
+  for (const lang of ["de", "en", "zh"]) {
+    const t = stringsFor(lang);
+    const expected = lang === "de"
+      ? ["0,0 %", "0,04 %", "0,1 %", "1,2 %", "100,0 %"]
+      : ["0.0%", "0.04%", "0.1%", "1.2%", "100.0%"];
+    for (const [i, pct] of [0, 0.04, 0.1, 1.2, 100].entries()) {
+      assert.equal(t.rawPercent(pct), expected[i], lang);
+      if (pct > 0) assert.ok(t.rawClipped(pct).endsWith(expected[i]), lang);
+    }
+    assert.ok(t.rawClipped(0).endsWith(lang === "de" ? "0,00 %" : "0.00%"));
+    assert.ok(t.rawCrushed(1.2).endsWith(expected[3]));
+  }
 });

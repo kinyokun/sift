@@ -1383,7 +1383,7 @@ export const useStore = create<State>((set, get) => {
     for (let i = 0; i < unread.length; i += BRIEF_BATCH) {
       const part = unread.slice(i, i + BRIEF_BATCH);
       const ids = part.map((k) => items[k].id);
-      const read = api.readBriefs(ids, again, background, { pass, last: i + part.length === unread.length });
+      const read = api.readBriefs(ids, again, background, { pass, last: i + part.length === unread.length }, get().settings.pair);
       const got = await (again ? read.catch(() => []) : read);
       if (get().folder !== path) return null;
       part.forEach((k, j) => (values[k] = got[j]));
@@ -1553,7 +1553,7 @@ export const useStore = create<State>((set, get) => {
     const start = Date.now();
     const waited = setTimeout(early, patience);
     const run = (async () => {
-      const known = await api.keptBriefs(items.map((it) => it.id)).catch((): (Brief | null)[] => []);
+      const known = await api.keptBriefs(items.map((it) => it.id), get().settings.pair).catch((): (Brief | null)[] => []);
       if (!current()) return;
       const layout = await layoutOf(path, items, known, (done, total) => {
         if (shown || !current()) return;
@@ -2036,7 +2036,7 @@ export const useStore = create<State>((set, get) => {
       let sidecar = false;
       const stored = await api.setRatings(jobs.map(({ item, value }) => ({ paths: item.paths, rating: value })), rawSidecar).catch(() => []);
       const missed = jobs.flatMap((job, i) => (stored[i] ? [] : [job.item.id]));
-      const actual = missed.length ? await api.readBriefs(missed, true).catch(() => []) : [];
+      const actual = missed.length ? await api.readBriefs(missed, true, false, undefined, s.settings.pair).catch(() => []) : [];
       const found = new Map(missed.map((id, i) => [id, actual[i]?.rating]));
       jobs.forEach(({ item, value }, i) => {
         const prior = committed.get(item.id);
@@ -2063,7 +2063,11 @@ export const useStore = create<State>((set, get) => {
         if (stuck.length) (redo ? future : past).push({ ...prior, ratings: stuck });
         else cur.notify(redo ? "redone" : "undone");
       }
-      entry.ratings = entry.ratings.filter((d) => !failed.has(d.id) && (d.before !== d.after || d.pendingKeys?.length));
+      // A failed companion or sidecar still needs retrying. Keep undo for the
+      // primary photo only if a fresh read confirms the requested change.
+      entry.ratings = entry.ratings.filter((d) => failed.has(d.id)
+        ? d.before !== d.after && found.get(d.id) === d.after
+        : d.before !== d.after || d.pendingKeys?.length);
       if (!entry.ratings.length) {
         const index = past.indexOf(entry);
         if (index >= 0) past.splice(index, 1);
@@ -2186,20 +2190,35 @@ export const useStore = create<State>((set, get) => {
     publishRatings: async () => {
       const { items, localRatings, settings, pendingRatings } = get();
       if (settings.localOnly || pendingRatings) return;
-      const jobs = items.flatMap((item) => item.paths.flatMap((path) => {
-        const key = shotKey(item.dir, path);
-        return key in localRatings ? [{ path, key, stars: localRatings[key] }] : [];
-      }));
+      const jobs = items.flatMap((item) => {
+        const keys = item.paths.map((path) => shotKey(item.dir, path));
+        const rating = localRatings[keys[0]];
+        // A shared sidecar needs the complete pair. Grades made before pairing
+        // may differ or be missing for one file, so never infer its rating.
+        if (item.paired && keys.length > 1 && keys.every((key) => Object.hasOwn(localRatings, key) && localRatings[key] === rating)) {
+          return [{ paths: item.paths, keys, rating }];
+        }
+        return keys.flatMap((key, i) => Object.hasOwn(localRatings, key)
+          ? [{ paths: [item.paths[i]], keys: [key], rating: localRatings[key] }]
+          : []);
+      });
       if (!jobs.length) return;
-      set({ pendingRatings: jobs.length });
+      const files = jobs.reduce((n, job) => n + job.paths.length, 0);
+      set({ pendingRatings: files });
       const write = metadataWrites.then(async () => {
         const left = { ...localRatings };
-        const stored = await api.setRatings(jobs.map(({ path, stars }) => ({ paths: [path], rating: stars })), settings.rawSidecar).catch(() => []);
-        jobs.forEach(({ key }, i) => stored[i] && delete left[key]);
-        const failed = jobs.filter((_, i) => !stored[i]).length;
+        const stored = await api.setRatings(jobs.map(({ paths, rating }) => ({ paths, rating })), settings.rawSidecar).catch(() => []);
+        let failed = 0;
+        jobs.forEach(({ keys }, i) => {
+          if (stored[i]) {
+            for (const key of keys) delete left[key];
+          } else {
+            failed += keys.length;
+          }
+        });
         set({ localRatings: left, pendingRatings: 0 });
         saveNow();
-        if (failed) get().notify(`publishPartial:${jobs.length - failed},${failed}`);
+        if (failed) get().notify(`publishPartial:${files - failed},${failed}`);
         else get().notify("ratingsPublished");
       });
       metadataWrites = write.catch(() => {});

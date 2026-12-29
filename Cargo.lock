@@ -4458,7 +4458,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sift"
-version = "0.22.0"
+version = "0.22.1"
 dependencies = [
  "arboard",
  "axum",
@@ -4494,14 +4494,13 @@ dependencies = [
 
 [[package]]
 name = "sift-core"
-version = "0.22.0"
+version = "0.22.1"
 dependencies = [
  "ab_glyph",
  "cc",
  "core-foundation 0.10.1",
  "core-foundation-sys",
  "fast_image_resize",
- "filetime",
  "heifer",
  "heifer-hevc-dec",
  "heifer-isobmff",
@@ -4524,7 +4523,7 @@ dependencies = [
 
 [[package]]
 name = "sift-delta"
-version = "0.22.0"
+version = "0.22.1"
 dependencies = [
  "libc",
  "semver",

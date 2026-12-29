@@ -56,13 +56,14 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
             protocol::warm_thumbs(state, &arg::<Vec<String>>(args, "paths")?, arg(args, "edge")?, || state.warming.load(Ordering::Relaxed) != run);
             ok(Value::Null)
         }
-        "kept_briefs" => json(&commands::kept_of(state, &arg::<Vec<String>>(args, "paths")?)),
+        "kept_briefs" => json(&commands::kept_of_with(state, &arg::<Vec<String>>(args, "paths")?, arg::<Option<bool>>(args, "pair")?.unwrap_or(true))),
         "read_briefs" => json(&commands::briefs_of_with(
             state,
             &arg::<Vec<String>>(args, "paths")?,
             arg::<Option<bool>>(args, "fresh")?.unwrap_or(false),
             arg::<Option<bool>>(args, "background")?.unwrap_or(false),
             arg(args, "batch")?,
+            arg::<Option<bool>>(args, "pair")?.unwrap_or(true),
         )),
         "group_shots" => json(&commands::stacks_of(state, &arg::<Vec<String>>(args, "paths")?)),
         "live_photo_pace" => json(&commands::live_pace(state, &arg::<Vec<String>>(args, "frames")?)),

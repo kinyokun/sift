@@ -82,11 +82,19 @@ impl Sidecars {
     /// The stars `photo` was given in Nikon's software: in its own sidecar,
     /// else in that of the other file of its pair, which is rated with it there.
     pub fn rating(&self, photo: &Path) -> Option<u8> {
+        self.rating_for(photo, true)
+    }
+
+    /// With pairing off, do not even open a different photo's Nikon sidecar.
+    pub fn rating_for(&self, photo: &Path, pair: bool) -> Option<u8> {
         let name = photo.file_name()?.to_string_lossy().to_lowercase();
         let alike = self.by_stem.get(Path::new(&name).file_stem()?.to_str()?)?;
         let stars = |side: &PathBuf| fs::read(side).ok().and_then(|doc| rating(&doc));
         let own = alike.iter().find(|(photo, _)| *photo == name).and_then(|(_, side)| stars(side));
-        own.or_else(|| alike.iter().filter(|(photo, _)| *photo != name).find_map(|(_, side)| stars(side)))
+        if own.is_some() || !pair {
+            return own;
+        }
+        alike.iter().filter(|(photo, _)| *photo != name).find_map(|(_, side)| stars(side))
     }
 }
 
@@ -265,6 +273,8 @@ mod tests {
         let sides = Sidecars::of(&dir).unwrap();
         // The file's own sidecar first, then its pair's; names are matched without regard to case.
         assert_eq!(sides.rating(&dir.join("DSC_0001.JPG")), Some(5));
+        assert_eq!(sides.rating_for(&dir.join("DSC_0001.JPG"), false), None);
+        assert_eq!(sides.rating_for(&dir.join("dsc_0001.nef"), false), Some(5));
         assert_eq!(sides.rating(&dir.join("dsc_0002.jpg")), Some(3));
         assert_eq!(sides.rating(&dir.join("DSC_0002.NEF")), Some(2));
         assert_eq!(sides.rating(&dir.join("DSC_0003.NEF")), None);

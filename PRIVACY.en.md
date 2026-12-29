@@ -2,7 +2,7 @@
 
 [中文](PRIVACY.md)
 
-Updated December 28, 2026. This notice covers Sift 0.22.0.
+Updated December 28, 2026. This notice covers Sift 0.22.x.
 
 ## Culling on your device
 

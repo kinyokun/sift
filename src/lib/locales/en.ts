@@ -1,4 +1,5 @@
 import type { Dict } from "./zh";
+import { rawPercent } from "./rawPercent";
 
 export const en: Dict = {
   editorAdd: "Add editor…",
@@ -529,8 +530,9 @@ export const en: Dict = {
   rawUnsupported: "Sensor check not supported for this RAW",
   rawHeadroom: (ev) => `RAW safe · +${ev.toFixed(1)} EV headroom`,
   rawSafe: "RAW highlights safe",
-  rawClipped: (pct) => `RAW clipped ${pct < 0.1 ? pct.toFixed(2) : pct.toFixed(1)}%`,
-  rawCrushed: (pct) => `Crushed ${pct.toFixed(1)}%`,
+  rawPercent,
+  rawClipped: (pct) => `RAW clipped ${rawPercent(pct, "clipped")}`,
+  rawCrushed: (pct) => `Crushed ${rawPercent(pct, "crushed")}`,
   localizeCameraValue: (s) => s,
   equiv: (mm) => `${mm}mm equiv.`,
   cropped: "Cropped",

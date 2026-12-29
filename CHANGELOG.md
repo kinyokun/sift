@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+## [0.22.1] - 2026-12-29
+
+### 星级与旁车
+
+- 关闭 RAW 与 JPEG 配对后，给同名的可写 JPEG 打星或清零会保留 RAW 的 XMP 星级。无法独立保存的照片会提示写入失败。
+- 写回前检查同一组照片和旁车。遇到无法识别的 XMP、被占用的临时文件或检查期间被其他软件修改的旁车时，停止写入。若后续同步出错，已确认改变的主图星级仍可撤销。
+- 修复尼康配对旁车同步失败后刷新又显示旧星级的问题。两张照片有相同的本机星级时整组写回，单独标记的照片仍分别处理。
+- 德语界面的 RAW 高光、暗部和 RGB 通道统一使用小数逗号。更新了图像检测和平台依赖。
+
+### English
+
+- When RAW and JPEG files are shown separately, rating or clearing a writable JPEG preserves the matching RAW's XMP rating. Sift reports a failure if a separate grade cannot be stored safely.
+- Sift checks the shot and prepares sidecars before editing originals. Unrecognized XMP, busy staging files and concurrent sidecar edits can stop a write. If a later sync fails, a confirmed change to the primary rating remains undoable.
+- Failed Nikon sidecar updates on either member of a pair can be retried. Local ratings are written together when both files have the same grade, and separately when they differ.
+- German RAW clipping percentages now use decimal commas consistently. Updated image detection and platform dependencies.
+
 ## [0.22.0] - 2026-12-28
 
 ### 德语界面和 RAW 星级
@@ -764,7 +780,8 @@
 - 导出（复制 / 重命名 / 找回 RAW / 参数相框）、局域网传输、自定义快捷键
 - 中文 / 英文界面
 
-[Unreleased]: https://github.com/kinyokun/sift/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/kinyokun/sift/compare/v0.22.1...HEAD
+[0.22.1]: https://github.com/kinyokun/sift/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/kinyokun/sift/compare/v0.21.1...v0.22.0
 [0.7.0]: https://github.com/kinyokun/sift/compare/v0.6.8...v0.7.0
 [0.6.8]: https://github.com/kinyokun/sift/compare/v0.6.7...v0.6.8
