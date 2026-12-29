@@ -1,3 +1,5 @@
+import { rawPercent } from "./rawPercent";
+
 export const zh = {
   editorAdd: "添加编辑软件…",
   editorDefault: "默认",
@@ -527,8 +529,9 @@ export const zh = {
   rawUnsupported: "此 RAW 格式暂不支持传感器诊断",
   rawHeadroom: (ev: number) => `RAW 高光未裁切 · 余量 +${ev.toFixed(1)} EV`,
   rawSafe: "RAW 高光未裁切",
-  rawClipped: (pct: number) => `RAW 高光死白 ${pct < 0.1 ? pct.toFixed(2) : pct.toFixed(1)}%`,
-  rawCrushed: (pct: number) => `暗部死黑 ${pct.toFixed(1)}%`,
+  rawPercent,
+  rawClipped: (pct: number) => `RAW 高光死白 ${rawPercent(pct, "clipped")}`,
+  rawCrushed: (pct: number) => `暗部死黑 ${rawPercent(pct, "crushed")}`,
   localizeCameraValue: (s: string): string => {
     const exact: Record<string, string> = {
       Off: "关闭",

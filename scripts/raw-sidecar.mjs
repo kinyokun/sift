@@ -90,10 +90,38 @@ try {
   assert.equal(stars(), "5");
   await page.evaluate(async () => { s().redoEdit(); await s().flushEdits(); });
   assert.equal(stars(), "0");
+  // Separate ratings must survive a fresh scan and a cached reopen. A
+  // JPEG-only clear or undo must not mirror over the RAW's five stars.
+  await page.evaluate(async (folder) => {
+    s().setSheet(null);
+    s().setSettings({ pair: false });
+    await s().openFolder(folder);
+  }, dir);
+  await page.waitForFunction(() => s().items.length === 2 && !s().loading);
+  const [nef, jpg] = await page.evaluate(() => [".NEF", ".JPG"].map((ext) => s().items.find((it) => it.name.endsWith(ext)).id));
+  const onScreen = () => page.evaluate(([a, b]) => [s().ratings[a], s().ratings[b]], [nef, jpg]);
+  await page.evaluate(async ([a, b]) => {
+    await s().rate([a], 5);
+    await s().rate([b], 2);
+    await s().refresh(true);
+  }, [nef, jpg]);
+  assert.equal(stars(), "5");
+  assert.deepEqual(await onScreen(), [5, 2]);
+  await page.evaluate(async (id) => {
+    await s().rate([id], 0);
+    s().undoEdit();
+    await s().flushEdits();
+  }, jpg);
+  await page.reload();
+  await page.locator(".welcome button.primary").click();
+  await page.evaluate(async () => { window.s = (await import("/src/lib/store.ts")).useStore.getState; });
+  await page.waitForFunction(() => s().items.length === 2 && !s().loading);
+  assert.deepEqual(await onScreen(), [5, 2]);
+  assert.equal(stars(), "5");
   assert.deepEqual(readFileSync(raw), original);
   assert.equal(statSync(raw, { bigint: true }).mtimeNs, mtime);
   assert.deepEqual(errors, []);
-  console.log("German keyboard, menu, preferences and RAW+JPEG write-back with undo and redo passed.");
+  console.log("German keyboard, menu, paired write-back, independent ratings, undo and cached reopen passed.");
 } finally {
   await browser.close();
   rmSync(dir, { recursive: true, force: true });

@@ -51,10 +51,6 @@ function formatGps(gps: GpsInfo): string {
   return `${Math.abs(gps.lat).toFixed(4)}° ${ns}, ${Math.abs(gps.lon).toFixed(4)}° ${ew}`;
 }
 
-function formatPct(v: number): string {
-  return v < 0.1 && v > 0 ? `${v.toFixed(2)}%` : `${v.toFixed(1)}%`;
-}
-
 type InfoRow = {
   id: string;
   label: string;
@@ -438,9 +434,9 @@ export function PhotoInspector(props: PhotoInspectorProps) {
                   <div className="raw-clip-sub tabular">
                     {rawClip.hard_clipped && (
                       <span className="raw-clip-ch">
-                        <span className="ch-r">R {formatPct(rawClip.channel_clipped_pct[0])}</span>
-                        <span className="ch-g">G {formatPct(rawClip.channel_clipped_pct[1])}</span>
-                        <span className="ch-b">B {formatPct(rawClip.channel_clipped_pct[2])}</span>
+                        <span className="ch-r">R {t.rawPercent(rawClip.channel_clipped_pct[0])}</span>
+                        <span className="ch-g">G {t.rawPercent(rawClip.channel_clipped_pct[1])}</span>
+                        <span className="ch-b">B {t.rawPercent(rawClip.channel_clipped_pct[2])}</span>
                       </span>
                     )}
                     {rawClip.crushed_pct >= 0.5 && <span>{t.rawCrushed(rawClip.crushed_pct)}</span>}

@@ -1,10 +1,12 @@
 import type { Translation } from "./registry";
+import { rawPercentFormatter } from "./rawPercent";
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const photos = (n: number) => count(n, "Foto", "Fotos");
 const files = (n: number) => count(n, "Datei", "Dateien");
 const comma = (s: string) => s.replace(".", ",");
 const decimal = (n: number, digits = 1) => comma(n.toFixed(digits));
+const rawPercent = rawPercentFormatter((digits) => `${comma(digits)} %`);
 
 // What the camera wrote, as read from the file. Unknown values stay as they are.
 const cameraValues: Record<string, string> = {
@@ -611,8 +613,9 @@ export const de = {
   rawUnsupported: "Bei diesem RAW geht die Sensorprüfung nicht",
   rawHeadroom: (ev) => `Lichter im RAW in Ordnung · +${decimal(ev)} EV Reserve`,
   rawSafe: "Lichter im RAW in Ordnung",
-  rawClipped: (pct) => `RAW-Clipping ${decimal(pct, pct < 0.1 ? 2 : 1)} %`,
-  rawCrushed: (pct) => `Tiefen zugelaufen ${decimal(pct)} %`,
+  rawPercent,
+  rawClipped: (pct) => `RAW-Clipping ${rawPercent(pct, "clipped")}`,
+  rawCrushed: (pct) => `Tiefen zugelaufen ${rawPercent(pct, "crushed")}`,
   localizeCameraValue: (s) => Object.hasOwn(cameraValues, s) ? cameraValues[s] : s,
   equiv: (mm) => `${mm} mm KB-Äquiv.`,
   cropped: "Zugeschnitten",
