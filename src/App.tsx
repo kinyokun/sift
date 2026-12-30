@@ -14,7 +14,7 @@ import { api } from "./lib/api";
 import { listen } from "@tauri-apps/api/event";
 import { reasonOf } from "./lib/errors";
 import { stringsFor, useLocale, useT } from "./lib/i18n";
-import { APPLE, actionFor, heldTooLong, isTyping } from "./lib/shortcuts";
+import { APPLE, actionFor, comboOf, heldTooLong, isTyping, sideKey } from "./lib/shortcuts";
 import { folderName, framesOf, visibleEntries, useStore } from "./lib/store";
 import { PasteEdits } from "./sheets/PasteEdits";
 import { DeleteSheet } from "./sheets/Delete";
@@ -109,10 +109,12 @@ function useNotice(notice: { text: string } | null): string | null {
     copyingImage: t.copyingImage,
     copied: t.imageCopied,
     filesCopied: t.filesCopied(Number(detail)),
+    renderedFilesCopied: t.keyEditor.copied(Number(detail)),
+    originalUnavailable: t.keyEditor.unavailable,
     copyFilesFailed: `${t.copyFilesFailed}${why(detail)}`,
     copyTextFailed: t.copyTextFailed,
     copiedValue: t.valueCopied,
-    copyFailed: `${t.copyFailed}${why(detail)}`,
+    copyFailed: detail === "copyTooMany" || detail === "copyTooLarge" ? t.keyEditor.limit : `${t.copyFailed}${why(detail)}`,
     slideshow: t.slideshowStarted,
     orderHint: t.orderHint,
     clocksPick: t.clocksPick,
@@ -277,8 +279,10 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const st = useStore.getState();
+      if (e.isComposing || e.keyCode === 229) return;
+      const combo = comboOf(e);
       // Spotlight-style Command Palette: Cmd+K / Ctrl+K on desktop
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.code === "KeyK" || e.key.toLowerCase() === "k") && !st.info?.mobile) {
+      if ((combo === "Mod+K" || combo === "Ctrl+K") && !st.info?.mobile) {
         if (!st.sheet) {
           e.preventDefault();
           st.setPaletteOpen(!st.paletteOpen);
@@ -286,10 +290,11 @@ export function App() {
         }
       }
       if (st.paletteOpen || isTyping(e)) return;
-      if (!st.sheet && st.folder && !st.loading && !e.defaultPrevented && !e.altKey && (e.ctrlKey || e.metaKey)
-          && !document.querySelector(".viewer.reviewing") && (e.code === "KeyZ" || (e.ctrlKey && e.code === "KeyY"))) {
+      const undo = combo === "Mod+Z" || combo === "Ctrl+Z";
+      const redo = combo === "Mod+Shift+Z" || combo === "Ctrl+Shift+Z" || combo === (APPLE ? "Ctrl+Y" : "Mod+Y");
+      if ((undo || redo) && !st.sheet && st.folder && !st.loading && !e.defaultPrevented && !document.querySelector(".viewer.reviewing")) {
         e.preventDefault();
-        if (e.shiftKey || e.code === "KeyY") st.redoEdit();
+        if (redo) st.redoEdit();
         else st.undoEdit();
         return;
       }
@@ -301,19 +306,19 @@ export function App() {
         st.stepTab(e.shiftKey ? -1 : 1);
         return;
       }
-      if (e.code === "KeyW" && (APPLE ? e.metaKey : e.ctrlKey) && !e.shiftKey && !e.altKey && !st.sheet && st.folder && tabs.length > 1) {
+      if (combo === "Mod+W" && !st.sheet && st.folder && tabs.length > 1) {
         e.preventDefault();
         if (!e.repeat) st.closeTab(st.folder);
         return;
       }
       // Standard macOS / desktop Settings shortcut: Cmd+, / Ctrl+,
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.code === "Comma" || e.key === ",") && !st.info?.mobile) {
+      if ((combo === "Mod+," || combo === "Ctrl+,") && !st.info?.mobile) {
         e.preventDefault();
         if (st.sheet === "settings") st.setSheet(null);
         else st.openSettings("general");
         return;
       }
-      const action = actionFor(st.settings.keys, e);
+      const action = actionFor(st.settings.keys, e, st.settings.alternateKeys);
       // Only for what is handled here: a held Tab, say, still has to move through a sheet.
       if (action && ["copyEdits", "pasteEdits", "defer", "refresh", "openFile", "fullscreen", "help"].includes(action) && heldTooLong(action, e)) return e.preventDefault();
       if (!st.sheet && !st.viewer && st.folder && (action === "copyEdits" || action === "pasteEdits" || (action === "defer" && st.settings.twoPass))) {
@@ -335,7 +340,7 @@ export function App() {
         void openFile(stringsFor(st.settings.lang).photoFiles);
         return;
       }
-      if (action === "fullscreen" && !st.info?.mobile) {
+      if (action === "fullscreen" && !st.info?.mobile && !st.sheet) {
         e.preventDefault();
         const win = getCurrentWindow();
         void win
@@ -349,8 +354,27 @@ export function App() {
       e.preventDefault();
       st.setSheet(st.sheet === "keys" ? null : "keys");
     };
+    const mouse = (e: MouseEvent) => {
+      const key = sideKey(e);
+      if (!key || e.defaultPrevented) return;
+      const { settings, sheet, paletteOpen, info } = useStore.getState();
+      if (info?.mobile || !actionFor(settings.keys, key, settings.alternateKeys)) return;
+      e.preventDefault();
+      // A custom binding takes precedence over folder navigation, even while
+      // a text control or a dialog owns the keyboard. Dispatch only once.
+      e.stopPropagation();
+      if (e.type === "mousedown" && !sheet && !paletteOpen &&
+          !document.activeElement?.matches("input, textarea, select, [contenteditable=true]")) {
+        window.dispatchEvent(key);
+      }
+    };
+    const buttons = ["mousedown", "mouseup", "auxclick"] as const;
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    for (const type of buttons) window.addEventListener(type, mouse, true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      for (const type of buttons) window.removeEventListener(type, mouse, true);
+    };
   }, []);
 
   const close = () => setSheet(null);

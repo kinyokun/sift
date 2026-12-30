@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useT } from "../lib/i18n";
 import { ACTIONS, APPLE, keyCaps, type Action } from "../lib/shortcuts";
 import { useStore, wheelModeOf } from "../lib/store";
 import { Icon } from "../ui/Icon";
+import { useDialogFocus } from "../ui/useDialogFocus";
 
 export type Group = "nav" | "mark" | "inspect" | "look" | "compare" | "app";
 
@@ -13,7 +14,7 @@ export const GROUPS: Record<Group, Action[]> = {
   inspect: ["eye", "zoom", "zoomIn", "zoomOut", "af", "clipping", "level", "guides", "guidesPrev", "flip", "crop", "rotateLeft", "rotateRight", "info", "immersive", "fullscreen"],
   look: ["copyEdits", "pasteEdits", "original", "lookPrev", "lookNext", "wall"],
   compare: ["compare", "panes", "side", "link"],
-  app: ["openFile", "copy", "reveal", "editor", "refresh", "help"],
+  app: ["openFile", "copy", "copyOriginal", "reveal", "editor", "refresh", "help"],
 };
 const groupOf = (a: Action) => (Object.keys(GROUPS) as Group[]).find((g) => GROUPS[g].includes(a)) ?? "app";
 
@@ -50,10 +51,9 @@ function prefixOf(mods: string[]): string {
 }
 
 /** Every binding, filed under its key, the key alone first. */
-function linesByKey(keys: Record<Action, string>): Map<string, (Line & { rank: number })[]> {
+function linesByKey(bindings: [Action, string][]): Map<string, (Line & { rank: number })[]> {
   const out = new Map<string, (Line & { rank: number })[]>();
-  for (const action of ACTIONS) {
-    const binding = keys[action];
+  for (const [action, binding] of bindings) {
     if (!binding) continue;
     const parts = binding.split("+");
     const key = parts.pop()!;
@@ -71,23 +71,16 @@ export function KeysOverlay({ onClose }: { onClose: () => void }) {
   const t = useT();
   const bound = useStore((s) => s.settings.keys);
   const twoPass = useStore((s) => s.settings.twoPass);
-  const keys = twoPass ? bound : { ...bound, defer: "" };
+  const alternate = useStore((s) => s.settings.alternateKeys);
+  const bindings = ACTIONS.filter((a) => a !== "defer" || twoPass)
+    .flatMap((a) => [bound[a], alternate[a]].flatMap((b): [Action, string][] => b ? [[a, b]] : []));
   const wheel = useStore((s) => wheelModeOf(s.settings, s.info?.platform));
   const doubleClick = useStore((s) => s.settings.doubleClick);
   const [focusGroup, setFocusGroup] = useState<Group | null>(null);
   const [hoveredKey, setHoveredKey] = useState<{ label: string; items: { combo: string; desc: string; group: Group }[] } | null>(null);
-  const lines = linesByKey(keys);
+  const lines = linesByKey(bindings);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      e.stopPropagation();
-      onClose();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+  const dialog = useDialogFocus<HTMLDivElement>(onClose);
 
   const capOf = (cap: Cap, i: number) => {
     const on = (cap.key && lines.get(cap.key)) || [];
@@ -116,7 +109,7 @@ export function KeysOverlay({ onClose }: { onClose: () => void }) {
       >
         <b>{cap.glyph ?? keyCaps(cap.key ?? "")[0]}</b>
         {on.map((l) => (
-          <span key={l.action} className={`g-${groupOf(l.action)} ${l.prefix ? "chord" : "plain"} ${focusGroup && groupOf(l.action) !== focusGroup ? "dim-line" : ""}`}>
+          <span key={l.action + l.prefix} className={`g-${groupOf(l.action)} ${l.prefix ? "chord" : "plain"} ${focusGroup && groupOf(l.action) !== focusGroup ? "dim-line" : ""}`}>
             {l.prefix && <i>{l.prefix}</i>}
             {t.keyShort[l.action]}
           </span>
@@ -134,7 +127,7 @@ export function KeysOverlay({ onClose }: { onClose: () => void }) {
       <div key={a.key} className={`cap arrow ${a.key} g-${grp} ${muted ? "muted" : ""}`}>
         <b>{a.glyph}</b>
         {shown.map((l) => (
-          <span key={l.action} className={`g-${groupOf(l.action)} ${l.prefix ? "chord" : "plain"}`}>
+          <span key={l.action + l.prefix} className={`g-${groupOf(l.action)} ${l.prefix ? "chord" : "plain"}`}>
             {l.prefix && <i>{l.prefix}</i>}
             {t.keyShort[l.action]}
           </span>
@@ -143,7 +136,7 @@ export function KeysOverlay({ onClose }: { onClose: () => void }) {
     );
   });
 
-  const others = ACTIONS.filter((a) => keys[a] && !DRAWN.has(keys[a].split("+").pop()!));
+  const others = bindings.filter(([, binding]) => !DRAWN.has(binding.split("+").pop()!));
   const fixed: [string[], string][] = [
     [["↩"], t.keysEnter],
     [["Esc"], t.fixedKeys.esc],
@@ -162,7 +155,7 @@ export function KeysOverlay({ onClose }: { onClose: () => void }) {
   ];
 
   return (
-    <div className="keys-overlay" onClick={onClose} role="dialog" aria-label={t.keysTitle}>
+    <div ref={dialog} tabIndex={-1} className="keys-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-label={t.keysTitle}>
       <div className="keys-drag-bar" data-tauri-drag-region onClick={(e) => e.stopPropagation()} />
       <div className="keys-stage" onClick={(e) => e.stopPropagation()}>
         <header className="keys-head">
@@ -256,10 +249,10 @@ export function KeysOverlay({ onClose }: { onClose: () => void }) {
           {others.length > 0 && (
             <section className="keys-card">
               <h3>{t.keysOther}</h3>
-              {others.map((a) => (
-                <div key={a}>
+              {others.map(([a, binding]) => (
+                <div key={binding}>
                   <span>
-                    {keyCaps(keys[a]).map((c, i) => (
+                    {keyCaps(binding).map((c, i) => (
                       <kbd key={i}>{c}</kbd>
                     ))}
                   </span>

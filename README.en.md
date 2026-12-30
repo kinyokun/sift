@@ -89,7 +89,7 @@ Open a folder and use the arrow keys to flip through photos. Press `F` to pick, 
 
 Keep selections across filters. Export selected only includes visible photos. Save filter combinations and search for either file of a pair with `⌘K`. After opening a result in another folder, return to the previous filters and scroll position.
 
-Use **More → Library view** to customize the toolbar, file names and thumbnail details. **Settings → Shortcuts** offers Sift, Lightroom-style, Photo Mechanic-style and custom layouts.
+Use **More → Library view** to customize the toolbar, file names and thumbnail details. **Settings → Shortcuts** offers Sift, Lightroom-style and Photo Mechanic-style layouts. Each action has a primary and an alternate binding. Choose a single key, a combination with modifiers or a mouse side button (M4 / M5). Swap conflicting bindings or cancel. You can name, switch, import and export presets as JSON. Resetting to Sift keeps your custom layouts.
 
 Choose a default app in **Settings → Editors**. Enter extensions such as `.NEF, NRW` under an app and press Return. Press `⌘E` (`Ctrl+E` on Windows) to send a mixed selection to the assigned editors in batches. Other files open in the default app. For pairs, Sift chooses the RAW or JPEG before matching the extension. A manual choice in the context menu applies only once.
 
@@ -156,7 +156,9 @@ The [privacy notice](PRIVACY.en.md) describes storage, updates, maps and LAN sha
 
 - On desktop, use Open With or drag a photo or folder into the window. On macOS you can also drop it on Sift’s Dock icon, even when Sift is not running. Browse its folder in the filmstrip and press `Esc` to return to the grid. Customize the wheel and double-click, copy an image, reveal its file in Finder or Explorer, or start a full-screen slideshow.
 - In a window, press Space to hide the controls. When the photo fits, drag it or the margin to move the window. When zoomed in, drag the photo to pan or drag the top edge to move the window.
-- Press `Ctrl+C` (`⌘C` on macOS) to copy the current image with its confirmed crop and color adjustments. To paste original files into Windows File Explorer, right-click a photo and choose **File actions → Copy Original File**. For multiple photos, the menu shows the number of files to copy. You can also use the More menu in the viewer. Sift copies the primary file of each RAW + JPEG pair.
+- `Ctrl+C` (`⌘C` on macOS) copies the current picture with its confirmed crop and color adjustments. Even with multiple photos selected, the default never includes originals. Use `Ctrl+Shift+C` (`⌘⇧C`) to copy just the edits.
+- To paste into a folder, open **Settings → Shortcuts** and choose edited JPEG files only or include originals with edited pictures. Both modes use visible selected photos and one cover per folded stack. Copy up to 100 photos and 1 GiB of generated JPEGs per batch. Paired files, Live Photo videos and existing XMP sidecars are separate opt-ins. Originals may include location data and areas outside your crop.
+- On Windows, `Ctrl+Alt+C` copies original files only. You can also use **File actions → Copy Original File** or the More menu in the viewer. This action copies the primary file of each photo. On macOS and Linux, drag originals to a folder.
 - Check camera settings and the histogram, highlight clipped areas, zoom to 100%, jump to an eye or see the recorded focus area. Compare 2–4 photos, change each pane independently and link zoom and pan.
 - On macOS, grant Photos access to open albums and work on local copies. Sift can play Apple Live Photos. On macOS and Windows it can also turn a burst into one.
 

@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { api, isRawPath, type CropBox, type CopyReport, type ExportCounts, type ExportMode, type FrameOptions, type FrameStyle, type Item, type Output, type Progress, type Rename } from "../lib/api";
+import { copyExport } from "../lib/clipboard";
 import { useT } from "../lib/i18n";
 import { cropOf, curveOf, exposureOf, flagOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries } from "../lib/store";
 import { TagDot } from "../components/Tags";
@@ -99,7 +100,7 @@ function Report({ report, dest }: { report: DeliveryReport; dest: string }) {
     if (!report.receipt) return;
     try {
       if (copy) {
-        await api.exportClipboard(report.receipt);
+        await copyExport(report.receipt);
         setFeedback(text.copied(report.copied));
       } else {
         await api.openExportFolder(report.receipt);

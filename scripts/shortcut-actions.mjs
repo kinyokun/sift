@@ -1,0 +1,171 @@
+// Exercise the actual grid/viewer listeners. Intercept the native boundary so
+// no test can replace the host's clipboard, even with an original photo.
+import assert from "node:assert/strict";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium } from "playwright-core";
+
+const src = process.argv[2];
+assert.ok(src && /\.jpe?g$/i.test(src), "Provide a JPEG for the temporary folder");
+const dev = process.env.DEV ?? "http://localhost:1420";
+const bridge = process.env.BRIDGE ?? "http://127.0.0.1:4777";
+const browser = await chromium.launch({ channel: process.env.CHANNEL ?? "chrome" });
+const folder = mkdtempSync(join(tmpdir(), "sift-shortcuts-"));
+const errors = [];
+
+async function open(platform) {
+  const p = await browser.newPage({ viewport: { width: 1320, height: 860 }, locale: "de-DE" });
+  p.setDefaultTimeout(8000);
+  p.on("pageerror", (e) => errors.push(e.message));
+  await p.route(/\/invoke\/(last|load|save)_session$/, (r) =>
+    r.fulfill({ body: "null", contentType: "application/json", headers: { "Access-Control-Allow-Origin": "*" } }));
+  await p.addInitScript((platform) => {
+    Object.defineProperty(navigator, "platform", { value: platform });
+    Object.defineProperty(navigator, "clipboard", { value: undefined });
+    document.addEventListener("copy", (e) => e.preventDefault());
+    localStorage.setItem("sift.settings", JSON.stringify({ onboarded: true, localOnly: true, folderResults: false, stacks: false }));
+  }, { macos: "MacIntel", windows: "Win32", linux: "Linux x86_64" }[platform]);
+  await p.goto(`${dev}/?bridge=${bridge}&pick=${encodeURIComponent(folder)}&platform=${platform}`);
+  await p.locator(".welcome button.primary").click();
+  await p.locator(".cell img").first().waitFor();
+  await p.waitForFunction(() => document.querySelectorAll(".cell").length === 3);
+  await p.evaluate(async () => {
+    const { useStore } = await import("/src/lib/store.ts");
+    window.state = useStore.getState;
+    window.copies = [];
+    const native = window.__TAURI_INTERNALS__;
+    const invoke = native.invoke.bind(native);
+    native.invoke = async (cmd, args) => {
+      if (!cmd.startsWith("copy_")) return invoke(cmd, args);
+      copies.push({ cmd, args });
+      return cmd === "copy_rendered_files" ? args.shots.length + (args.originals?.items.length ?? 0) : null;
+    };
+  });
+  await p.waitForFunction(() => !state().loading);
+  await p.locator(".cell").first().click();
+  return p;
+}
+
+const drain = (p) => p.evaluate(() => copies.splice(0));
+const qwertz = (p, key, code, modifiers) => p.evaluate(([key, code, modifiers]) => {
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { key, code, ...modifiers, bubbles: true, cancelable: true }));
+  return Object.values(state().turns);
+}, [key, code, modifiers]);
+
+async function copy(p, cmd, action) {
+  if (typeof action === "string") await p.keyboard.press(action);
+  else await action();
+  const calls = await drain(p);
+  assert.deepEqual(calls.map((c) => c.cmd), [cmd]);
+  return calls[0].args;
+}
+
+try {
+  for (const name of ["keep-a", "keep-b", "other"]) copyFileSync(src, join(folder, name + ".jpg"));
+  const p = await open("windows");
+  const cells = p.locator(".cell");
+  const [a, b, hidden] = await cells.evaluateAll((cells) => cells.map((el) => el.dataset.id));
+  assert.equal((await copy(p, "copy_image", "Control+c")).path, a);
+  // On QWERTZ the printed Z is the physical KeyY and vice versa.
+  await p.evaluate(() => state().turn(state().selection, 1));
+  assert.deepEqual(await qwertz(p, "z", "KeyY", { ctrlKey: true }), []);
+  assert.deepEqual(await qwertz(p, "y", "KeyZ", { ctrlKey: true }), [1]);
+
+  await cells.nth(1).click({ modifiers: ["Shift"] });
+  const current = await copy(p, "copy_image", "Control+c");
+  assert.equal(current.path, b);
+  assert.equal(current.originals, undefined);
+  assert.deepEqual((await copy(p, "copy_files", "Control+Alt+c")).paths, [a, b]);
+
+  await p.evaluate(() => state().setSettings({ copyAsFiles: true, copyXmp: true }));
+  const batch = await copy(p, "copy_rendered_files", "Control+c");
+  assert.deepEqual(batch.shots.map((s) => s.path), [a, b]);
+  assert.equal(batch.originals, null);
+  await p.evaluate(() => state().setSettings({ copyAsFiles: false, copyXmp: false }));
+
+  await cells.nth(2).click({ modifiers: ["Shift"] });
+  await p.evaluate(() => {
+    state().setQuery("keep-");
+    state().setSettings({ copyIncludeOriginals: true });
+  });
+  await p.waitForFunction(() => document.querySelectorAll(".cell.selected").length === 2);
+  assert.deepEqual(await p.evaluate(() => state().hiddenSelection), [hidden]);
+  for (const option of ["", "Pair", "Live", "Xmp"]) {
+    await p.evaluate((option) => state().setSettings({
+      copyPair: option === "Pair", copyLive: option === "Live", copyXmp: option === "Xmp",
+    }), option);
+    const { shots, originals } = await copy(p, "copy_rendered_files", "Control+c");
+    assert.deepEqual(shots.map((s) => [s.path, s.turn]), [[a, 1], [b, 0]]);
+    assert.deepEqual(originals.items.map((s) => [s.id, s.paths]), [[a, [a]], [b, [b]]]);
+    assert.deepEqual([originals.pair, originals.live, originals.xmp], ["Pair", "Live", "Xmp"].map((o) => o === option));
+  }
+
+  // Deselecting B leaves the cursor there. Only A may be handed out as a file,
+  // while normal pixel copy still belongs to the image under the cursor.
+  await p.evaluate(([a, b]) => state().select([a], b), [a, b]);
+  const mixed = await copy(p, "copy_rendered_files", "Control+c");
+  assert.deepEqual(mixed.shots.map((s) => s.path), [a]);
+  assert.deepEqual(mixed.originals.items.map((s) => s.id), [a]);
+  assert.deepEqual((await copy(p, "copy_files", "Control+Alt+c")).paths, [a]);
+  // Disabling attachment must take effect even with the last companion option still on.
+  await p.evaluate(() => state().setSettings({ copyIncludeOriginals: false, alternateKeys: { copy: "SideBack", pick: "Mod+Shift+F" } }));
+  assert.deepEqual(await copy(p, "copy_image", "Control+c"), current);
+  await p.keyboard.press("Control+Shift+f");
+  assert.deepEqual(await p.evaluate(() => state().flags), { "keep-a.jpg": 1 }, "Modified F must not be intercepted by search");
+  const sideButton = () => cells.nth(1).evaluate((el) => {
+    for (const type of ["mousedown", "mouseup", "auxclick"]) {
+      el.dispatchEvent(new MouseEvent(type, { button: 3, bubbles: true, cancelable: true }));
+    }
+  });
+  assert.deepEqual(await copy(p, "copy_image", sideButton), current);
+  await p.evaluate(() => state().openSettings("general"));
+  await p.locator(".sheet").waitFor();
+  await sideButton();
+  assert.deepEqual(await drain(p), [], "A modal owns input until it closes");
+  await p.keyboard.press("Escape");
+  await p.locator(".sheet").waitFor({ state: "detached" });
+  await p.evaluate(() => state().setSettings({ alternateKeys: { copy: "F8" } }));
+  await sideButton();
+  assert.deepEqual(await drain(p), []);
+  await cells.nth(1).dblclick();
+  await p.locator(".viewer").waitFor();
+  assert.deepEqual(await copy(p, "copy_image", "F8"), current);
+  assert.deepEqual((await copy(p, "copy_files", "Control+Alt+c")).paths, [b]);
+  await p.close();
+
+  for (const [platform, mod] of [["macos", "Meta"], ["linux", "Control"]]) {
+    const page = await open(platform);
+    if (platform === "macos") {
+      await page.evaluate(() => state().turn(state().selection, 1));
+      assert.deepEqual(await qwertz(page, "z", "KeyY", { metaKey: true }), []);
+      assert.deepEqual(await qwertz(page, "Z", "KeyY", { metaKey: true, shiftKey: true }), [1]);
+    }
+    await page.keyboard.press(mod + "+Alt+c");
+    assert.deepEqual(await drain(page), [], "Unavailable original-file copy must not silently copy something else");
+    assert.equal((await copy(page, "copy_image", mod + "+c")).path, a);
+    // A slow render must not replace a later text copy, even on non-Windows desktops.
+    const order = await page.evaluate(async () => {
+      const { api } = await import("/src/lib/api.ts");
+      const { copyPicture, copyText } = await import("/src/lib/clipboard.ts");
+      const log = [];
+      let finish;
+      const gate = new Promise((resolve) => { finish = resolve; });
+      api.copyRenderedFiles = async () => { await gate; log.push("files"); return 2; };
+      api.copyText = async () => { log.push("text"); };
+      state().setSettings({ copyIncludeOriginals: true });
+      const pending = [copyPicture(state().items[0]), copyText("newer")];
+      await Promise.resolve();
+      finish();
+      await Promise.all(pending);
+      return log;
+    });
+    assert.deepEqual(order, ["files", "text"]);
+    await page.close();
+  }
+  assert.deepEqual(errors, []);
+  console.log("Grid and viewer copy shortcuts, companion opt-ins, side buttons and QWERTZ history passed.");
+} finally {
+  await browser.close();
+  rmSync(folder, { recursive: true, force: true });
+}

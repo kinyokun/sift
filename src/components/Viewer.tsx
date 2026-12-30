@@ -989,11 +989,11 @@ export function Viewer() {
   const onKeyRef = useRef<(e: KeyboardEvent) => void>(() => {});
   onKeyRef.current = (e: KeyboardEvent) => {
       const st = useStore.getState();
-      if (st.sheet || st.paletteOpen || isTyping(e) || !current) return;
+      if (st.sheet || st.paletteOpen || e.isComposing || isTyping(e) || !current) return;
       if (faceReview.inGrid) return;
       if (wall) {
         // The wall takes the keyboard: its own key or Escape closes it.
-        if (e.key === "Escape" || actionFor(st.settings.keys, e) === "wall") {
+        if (e.key === "Escape" || actionFor(st.settings.keys, e, st.settings.alternateKeys) === "wall") {
           e.preventDefault();
           setWall(false);
         }
@@ -1028,7 +1028,7 @@ export function Viewer() {
         else st.closeViewer();
         return;
       }
-      const action = actionFor(st.settings.keys, e);
+      const action = actionFor(st.settings.keys, e, st.settings.alternateKeys);
       if (!action && faceReview.faces.length > 1 && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
           (e.code === "BracketLeft" || e.code === "BracketRight")) {
         e.preventDefault();
@@ -1053,7 +1053,7 @@ export function Viewer() {
           return;
         }
         // Only the confirmation marks a photo. Edits, deletes and page turns stay outside a round.
-        if (action && !["eye", "zoom", "af", "clipping", "level", "guides", "guidesPrev", "flip", "compare", "side", "link", "info", "immersive", "zoomIn", "zoomOut", "copy", "reveal", "fullscreen"].includes(action)) {
+        if (action && !["eye", "zoom", "af", "clipping", "level", "guides", "guidesPrev", "flip", "compare", "side", "link", "info", "immersive", "zoomIn", "zoomOut", "copy", "copyOriginal", "reveal", "fullscreen"].includes(action)) {
           e.preventDefault();
           return;
         }
@@ -1081,7 +1081,7 @@ export function Viewer() {
         return;
       }
       // Text chosen in the info panel is what the key copies.
-      if (action === "copy" && getSelection()?.toString()) return;
+      if ((action === "copy" || action === "copyOriginal") && getSelection()?.toString()) return;
       e.preventDefault();
       if (heldTooLong(action, e)) return;
       // The slideshow goes on while photos are marked and turned past; anything else is looked at by hand.
@@ -1175,6 +1175,8 @@ export function Viewer() {
           return startSlideshow();
         case "copy":
           return copyImage();
+        case "copyOriginal":
+          return void copyOriginals([current.id]);
         case "reveal":
           return reveal();
       }
@@ -1360,8 +1362,8 @@ export function Viewer() {
   // Name the actual destination of the shortcut, keeping a manual override available.
   const editors = editorMenu([current], settings, t, true);
   const desktopItems: MenuItem[] = mobile ? [] : [
-    { label: t.copyImage, icon: "copy", hint: hintOf(keys.copy), onSelect: copyImage },
-    ...(info?.platform === "windows" ? [{ label: t.copyFiles(1), icon: "folder", onSelect: () => void copyOriginals([current.id]) }] : []),
+    { label: settings.copyIncludeOriginals ? t.keyEditor.mixed : settings.copyAsFiles ? t.keyEditor.jpeg : t.copyImage, icon: "copy", hint: hintOf(keys.copy), onSelect: copyImage },
+    ...(info?.platform === "windows" ? [{ label: t.copyFiles(1), icon: "folder", hint: hintOf(keys.copyOriginal), onSelect: () => void copyOriginals([current.id]) }] : []),
     "divider",
     { label: t.menuGroups.edit, icon: "sliders", items: editItems },
     ...(editors.automatic ? [{ label: editors.label, icon: "openIn", hint: hintOf(keys.editor), onSelect: () => void editIn([current]) }] : []),

@@ -55,6 +55,7 @@ export const ACTIONS = [
   "zoomOut",
   "slideshow",
   "copy",
+  "copyOriginal",
   "reveal",
   "openFile",
   "fullscreen",
@@ -136,6 +137,7 @@ export const DEFAULT_KEYS: Record<Action, string> = {
   zoomOut: "-",
   slideshow: "P",
   copy: "Mod+C",
+  copyOriginal: "Mod+Alt+C",
   reveal: "",
   openFile: "Mod+O",
   // macOS has Control-Command-F in the View menu.
@@ -166,7 +168,26 @@ export const OLD_DEFAULT_KEYS: Record<Action, string> = {
 /** No action bound, for where there is no keyboard. */
 export const NO_KEYS = Object.fromEntries(ACTIONS.map((a) => [a, ""])) as Record<Action, string>;
 
-const MODIFIER_KEYS = ["Shift", "Control", "Alt", "Meta"];
+const MODIFIER_KEYS = ["Shift", "Control", "Alt", "Meta", "AltGraph", "CapsLock", "Fn"];
+
+/** Only canonical combinations that can be produced by comboOf. The main
+ * modifier is portable; Ctrl on a Mac and Win elsewhere are extra keys. */
+export function isValidBinding(binding: string): boolean {
+  if (binding === "") return true;
+  const parts = binding.split("+");
+  const key = parts.pop()!;
+  const order = ["Mod", APPLE ? "Ctrl" : "Meta", "Alt", "Shift"];
+  if (parts.some((m, i) => !order.includes(m) || (i > 0 && order.indexOf(m) <= order.indexOf(parts[i - 1])))) return false;
+  return (/^[^\p{C}\p{Z}+a-z]$/u.test(key) && key === key.toUpperCase()) ||
+    /^(?:SideBack|SideForward|Plus|Arrow(?:Up|Down|Left|Right)|Enter|Space|Tab|Delete|Backspace|Home|End|PageUp|PageDown|Insert|Pause|ScrollLock|F(?:[1-9]|1\d|2[0-4]))$/.test(key);
+}
+
+/** Fixed window / history commands are handled before configurable shortcuts. */
+export function reservedBinding(binding: string): boolean {
+  return ["Mod+K", "Mod+W", "Mod+,", "Mod+Z", "Mod+Shift+Z",
+    ...(APPLE ? ["Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+Y", "Ctrl+Tab", "Ctrl+Shift+Tab", "Ctrl+K", "Ctrl+,"] :
+      ["Mod+Y", "Mod+Tab", "Mod+Shift+Tab"])].includes(binding);
+}
 
 /** Saved bindings win; a default that would collide with one of them is left
  * unassigned instead, so no key ever triggers two actions. */
@@ -190,10 +211,13 @@ export function resolveKeys(saved: Partial<Record<Action, string>>): Record<Acti
 
 /** The key a keyboard event stands for, independent of layout shifts. */
 export function keyOf(e: KeyboardEvent): string {
-  if (e.code.startsWith("Key")) return e.code.slice(3);
+  // QWERTZ / AZERTY send a different Latin letter than the physical key.
+  // Option symbols and non-Latin input sources still use the physical key.
+  if (e.code.startsWith("Key")) return /^[a-z]$/i.test(e.key) ? e.key.toUpperCase() : e.code.slice(3);
   if (e.code.startsWith("Digit")) return e.code.slice(5);
   if (e.code.startsWith("Numpad") && /\d$/.test(e.code)) return e.code.slice(-1);
   if (e.key === " ") return "Space";
+  if (e.key === "+") return "Plus";
   // The key left of 1 gives ` or ~ depending on Shift and layout.
   if (e.code === "Backquote") return "`";
   return e.key.length === 1 ? e.key.toUpperCase() : e.key;
@@ -201,7 +225,10 @@ export function keyOf(e: KeyboardEvent): string {
 
 /** The binding string for a keyboard event, or null for a lone modifier. */
 export function comboOf(e: KeyboardEvent): string | null {
-  if (MODIFIER_KEYS.includes(e.key)) return null;
+  // On Windows, typing AltGr can look like Ctrl+Alt. It must not disclose
+  // a file when the user is trying to enter a character.
+  if (e.isComposing || e.keyCode === 229 || MODIFIER_KEYS.includes(e.key)) return null;
+  if (!APPLE && e.ctrlKey && e.altKey && e.getModifierState?.("AltGraph")) return null;
   const mods = [
     (APPLE ? e.metaKey : e.ctrlKey) && "Mod",
     (APPLE ? e.ctrlKey : e.metaKey) && (APPLE ? "Ctrl" : "Meta"),
@@ -212,9 +239,18 @@ export function comboOf(e: KeyboardEvent): string | null {
   return [...mods, keyOf(e)].join("+");
 }
 
-export function actionFor(keys: Record<Action, string>, e: KeyboardEvent): Action | null {
+export function actionFor(keys: Record<Action, string>, e: KeyboardEvent, alternate?: Partial<Record<Action, string>>): Action | null {
   const combo = comboOf(e);
-  return (combo && ACTIONS.find((a) => keys[a] === combo)) || null;
+  return (combo && ACTIONS.find((a) => keys[a] === combo || alternate?.[a] === combo)) || null;
+}
+
+/** Reuse the keyboard handlers, including their sheet, selection and review guards. */
+export function sideKey(e: MouseEvent): KeyboardEvent | null {
+  const key = e.button === 3 ? "SideBack" : e.button === 4 ? "SideForward" : null;
+  return key && new KeyboardEvent("keydown", {
+    key, code: key, cancelable: true, bubbles: true,
+    altKey: e.altKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, metaKey: e.metaKey,
+  });
 }
 
 /** Actions that go on for as long as their key is held down. */
@@ -248,6 +284,9 @@ const SYMBOLS: Record<string, string> = {
   Alt: APPLE ? "⌥" : "Alt",
   Ctrl: APPLE ? "⌃" : "Ctrl",
   Meta: "Win",
+  Plus: "+",
+  SideBack: "M4",
+  SideForward: "M5",
   Enter: "↩",
   Backspace: "⌫",
   Delete: "⌦",
