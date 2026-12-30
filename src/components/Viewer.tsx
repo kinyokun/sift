@@ -1176,7 +1176,7 @@ export function Viewer() {
         case "copy":
           return copyImage();
         case "copyOriginal":
-          return void copyOriginals([current.id]);
+          return void copyOriginals([current]);
         case "reveal":
           return reveal();
       }
@@ -1363,7 +1363,7 @@ export function Viewer() {
   const editors = editorMenu([current], settings, t, true);
   const desktopItems: MenuItem[] = mobile ? [] : [
     { label: settings.copyIncludeOriginals ? t.keyEditor.mixed : settings.copyAsFiles ? t.keyEditor.jpeg : t.copyImage, icon: "copy", hint: hintOf(keys.copy), onSelect: copyImage },
-    ...(info?.platform === "windows" ? [{ label: t.copyFiles(1), icon: "folder", hint: hintOf(keys.copyOriginal), onSelect: () => void copyOriginals([current.id]) }] : []),
+    { label: t.copyFiles(1), icon: "folder", hint: hintOf(keys.copyOriginal), onSelect: () => void copyOriginals([current]) },
     "divider",
     { label: t.menuGroups.edit, icon: "sliders", items: editItems },
     ...(editors.automatic ? [{ label: editors.label, icon: "openIn", hint: hintOf(keys.editor), onSelect: () => void editIn([current]) }] : []),

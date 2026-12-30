@@ -172,15 +172,17 @@ pub async fn copy_text(window: tauri::WebviewWindow, text: String) -> Result<(),
 
 /// Only an explicit file copy may put the originals (including metadata)
 /// on the clipboard. Validate the entire selection before replacing it.
-#[cfg(windows)]
+#[cfg(desktop)]
 #[tauri::command]
-pub async fn copy_files(window: tauri::WebviewWindow, paths: Vec<String>) -> Result<(), String> {
+pub async fn copy_files(
+    window: tauri::WebviewWindow,
+    paths: Vec<String>,
+    originals: Option<companions::Request>,
+) -> Result<usize, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = window.state::<AppState>();
-        for path in &paths {
-            companions::checked_photo(&state, path)?;
-        }
-        put_files(&window, &paths)
+        let files = companions::originals(&window.state::<AppState>(), &paths, &originals)?;
+        put_files(&window, &files)?;
+        Ok(files.len())
     })
     .await
     .map_err(|e| e.to_string())?

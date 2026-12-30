@@ -120,6 +120,8 @@ try {
     return [s.copyIncludeOriginals, s.copyPair, s.copyLive, s.copyXmp];
   });
   assert.deepEqual(await copyOptions(), [false, false, false, false]);
+  // The companions count for original files on their own too, so they can be chosen without the first switch.
+  assert.equal(await prefs.count(), 5);
   await prefs.first().click();
   assert.deepEqual(await copyOptions(), [true, false, false, false]);
   await prefs.nth(1).click();
