@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useState } from "react";
 import { createPortal } from "react-dom";
 import type { Brief } from "../lib/api";
 import { type Dict, useT } from "../lib/i18n";
@@ -111,7 +111,7 @@ function Presets({ summary, close }: { summary: string; close: () => void }) {
           configure({ presets: [...presets, snapshot(trimmed, useStore.getState())] });
           close();
         }}>
-          <input className="text" autoFocus value={name} aria-label={l.name} maxLength={48} placeholder={l.name} onChange={(e) => setName(e.target.value)} />
+          <input className="text" data-dialog-focus="" value={name} aria-label={l.name} maxLength={48} placeholder={l.name} onChange={(e) => setName(e.target.value)} />
           <button className="primary" disabled={!trimmed || duplicate}>{l.save}</button>
         </form>
       )}
@@ -139,25 +139,8 @@ function Presets({ summary, close }: { summary: string; close: () => void }) {
 
 export function LibraryOptions({ panel, summary, close, mobile }: { panel: LibraryPanel; summary: string; close: () => void; mobile: boolean }) {
   const t = useT();
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const active = document.activeElement;
-    if (!box.current?.contains(active)) box.current?.querySelector<HTMLElement>("button")?.focus();
-    return () => { if (active instanceof HTMLElement && active.isConnected) active.focus(); };
-  }, []);
-  const onKey = (e: KeyboardEvent) => {
-    e.stopPropagation();
-    if (e.key !== "Tab") return;
-    const controls = box.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)");
-    if (!controls?.length) return;
-    const first = controls[0], last = controls[controls.length - 1];
-    if (document.activeElement === (e.shiftKey ? first : last)) {
-      e.preventDefault();
-      (e.shiftKey ? last : first).focus();
-    }
-  };
   return createPortal(
-    <div ref={box} onKeyDown={onKey}>
+    <div onKeyDown={(e) => e.stopPropagation()}>
       <Sheet className="library-options" title={t.libraryTools[panel]} onClose={close} footer={<button className="primary" onClick={close}>{t.done}</button>}>
         {panel === "toolbar" ? <Tools mobile={mobile} /> : panel === "captions" ? <Captions mobile={mobile} /> : <Presets summary={summary} close={close} />}
       </Sheet>

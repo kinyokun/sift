@@ -46,7 +46,9 @@ Clicking the map button in photo information opens an Apple Maps link containing
 
 Sift stores your default editor and file extension preferences on this device. When you use external editing, Sift passes each editor the paths of the files assigned to it.
 
-When you copy an image or exported files, drag files out or open a photo in an external editor, the system clipboard or receiving app gets the relevant content or paths. Exports may retain GPS and other metadata. Check the files and export options before sharing.
+When you copy pictures or files, drag files out or open a photo in an external editor, the system clipboard or receiving app gets the content or file paths. Copying defaults to the current picture. For JPEG file copies, Sift temporarily stores edited JPEGs in its local cache without the source camera metadata. It keeps the two most recent successful batches and cleans up copies older than 24 hours at startup or on the next successful JPEG file copy.
+
+If you include originals or copy original files separately, the receiving app can read those files. Originals, pairs, videos and XMP sidecars may contain location data, camera details and areas outside your crop. Check the files and export options before sharing.
 
 Share JPEG outputs a JPEG without camera metadata. File names and visible text, including watermarks, remain. Other export modes may include RAW files, videos and sidecars with location information.
 

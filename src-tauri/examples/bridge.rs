@@ -171,7 +171,9 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
         }
         "open_target" => json(&sift_lib::opened::target_of(Path::new(&arg::<String>(args, "path")?))?),
         // Nothing is opened, dragged or copied from here; what would have been is printed.
-        "copy_text" | "copy_files" => ok(Value::Null),
+        "copy_text" | "copy_files" | "import_key_profile" => ok(Value::Null),
+        "export_key_profile" => ok(json!(false)),
+        "copy_rendered_files" => ok(json!(0)),
         "open_with" | "drag_out" | "copy_image" => {
             println!("{cmd} {}", serde_json::to_string(args).unwrap_or_default());
             ok(Value::Null)

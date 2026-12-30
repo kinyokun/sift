@@ -8310,6 +8310,63 @@ body.insp-dragging * {
   font-size: 13px;
 }
 
+/* Keep both binding columns aligned in the fixed-width settings sheet. */
+.shortcut-settings { container-type: inline-size; }
+.key-profiles select { max-width: min(39cqw, 195px); text-overflow: ellipsis; }
+.key-tools, .key-conflict { flex-wrap: wrap; }
+.key-profile-edit > input { flex: 1; }
+.key-profile-edit > button { flex: none; }
+.shortcut-settings .key-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(2, minmax(0, 30%));
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+.shortcut-settings h4.key-columns { width: auto; text-align: center; }
+.key-columns > :first-child { text-align: left; overflow-wrap: anywhere; }
+.row.shortcut-row { display: block; padding-block: 6px; }
+.shortcut-row small { display: block; color: var(--text-2); margin-block: 4px; }
+.key-slot {
+  position: relative;
+  min-width: 0;
+  background: var(--fill);
+  border-radius: var(--r-md);
+}
+.key-bind {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  min-height: 32px;
+  width: 100%;
+  padding: 4px 10px;
+  border-radius: inherit;
+  font-size: 12px;
+}
+.key-bind:has(+ .key-clear) { padding-inline: 4px 20px; }
+.key-bind:hover, .key-slot:focus-within { background: var(--fill); }
+.key-bind[data-shortcut-capture] { background: var(--tint-soft); color: var(--tint); }
+.key-bind .capturing { height: auto; padding: 0; background: none; }
+.key-bind kbd { max-width: 100%; overflow-wrap: anywhere; }
+.key-clear {
+  position: absolute;
+  right: 0;
+  top: 0;
+  height: 100%;
+  width: 20px;
+  color: var(--text-2);
+}
+.key-clear:hover { color: var(--text); }
+.key-conflict { display: flex; align-items: center; gap: 12px; padding-block: 6px; }
+.key-conflict span { flex: 1 1 140px; }
+.keys ~ .keys-empty { display: none; }
+@container (max-width: 365px) {
+  .shortcut-settings .key-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .key-columns > :first-child { grid-column: 1 / -1; }
+}
+
 .capturing {
   display: inline-flex;
   align-items: center;

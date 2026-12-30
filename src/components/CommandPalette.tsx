@@ -7,6 +7,7 @@ import { keyCaps } from "../lib/shortcuts";
 import { settingsTabs } from "../lib/settingsTabs";
 import { framesOf, lookOf, useStore, visibleEntries, type ThemeMode } from "../lib/store";
 import { Icon } from "../ui/Icon";
+import { useDialogFocus } from "../ui/useDialogFocus";
 import { TagDot } from "./Tags";
 import { chooseFolder, openFile } from "./Welcome";
 
@@ -56,13 +57,13 @@ export function CommandPalette() {
   const [page, setPage] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const dialog = useDialogFocus<HTMLDivElement>(() => setOpen(false), open);
 
   useEffect(() => {
     if (!open) return;
     setQuery("");
     setPage(0);
     setIndex(0);
-    requestAnimationFrame(() => inputRef.current?.focus());
   }, [open]);
 
   const commands = useMemo<CmdItem[]>(() => {
@@ -626,40 +627,25 @@ export function CommandPalette() {
     activeEl?.scrollIntoView({ block: "nearest" });
   }, [index, results]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setOpen(false);
-        return;
-      }
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        e.stopPropagation();
-        setIndex((i) => (results.length ? (i + 1) % results.length : 0));
-        return;
-      }
-      if (e.key === "ArrowUp") {
-        e.preventDefault();
-        e.stopPropagation();
-        setIndex((i) => (results.length ? (i - 1 + results.length) % results.length : 0));
-        return;
-      }
-      if (e.key === "Enter" && results[index]) {
-        e.preventDefault();
-        e.stopPropagation();
-        const chosen = results[index];
-        if (!chosen.keepOpen) setOpen(false);
-        chosen.run();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, results, index, setOpen]);
-
   if (!open) return null;
+
+  const onKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      setIndex((i) => (results.length ? (i + step + results.length) % results.length : 0));
+      inputRef.current?.focus({ preventScroll: true });
+    } else if (e.key === "Enter" && e.target === inputRef.current && results[index]) {
+      // After Tab, Enter activates the focused button itself (including Clear).
+      e.preventDefault();
+      e.stopPropagation();
+      const chosen = results[index];
+      if (!chosen.keepOpen) setOpen(false);
+      chosen.run();
+    }
+  };
 
   // Group results preserving order
   const sections: { group: string; entries: { item: CmdItem; idx: number }[] }[] = [];
@@ -670,8 +656,12 @@ export function CommandPalette() {
   });
 
   return (
-    <div className="cmd-backdrop" onPointerDown={(e) => e.target === e.currentTarget && setOpen(false)}>
-      <div className="cmd-palette solid" role="dialog" aria-modal="true" aria-label={t.commandPalette}>
+    <div className="cmd-backdrop" onPointerDown={(e) => {
+      if (e.target !== e.currentTarget) return;
+      e.preventDefault();
+      setOpen(false);
+    }}>
+      <div ref={dialog} tabIndex={-1} onKeyDown={onKey} className="cmd-palette solid" role="dialog" aria-modal="true" aria-label={t.commandPalette}>
         <div className="cmd-input-row">
           <Icon name="search" size={18} className="cmd-search-icon" />
           <input
@@ -682,7 +672,6 @@ export function CommandPalette() {
             aria-label={t.commandPlaceholder}
             spellCheck={false}
             autoComplete="off"
-            data-own-escape=""
             onChange={(e) => {
               setQuery(e.target.value);
               setPage(0);
@@ -710,6 +699,7 @@ export function CommandPalette() {
                     role="option"
                     aria-selected={idx === index}
                     className={`cmd-item ${idx === index ? "selected" : ""} ${item.active ? "active" : ""}`}
+                    onFocus={() => setIndex(idx)}
                     onPointerMove={() => index !== idx && setIndex(idx)}
                     onClick={() => {
                       if (!item.keepOpen) setOpen(false);

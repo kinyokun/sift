@@ -33,7 +33,7 @@ import { rememberSummary, retainSummaries } from "./recent";
 import { between, clockText, shifted } from "./clocks";
 import { nearestFolder } from "./folders";
 import { normalizeEditors } from "./editorRules";
-import { DEFAULT_KEYS, OLD_DEFAULT_KEYS, resolveKeys, type Action } from "./shortcuts";
+import { loadKeySettings, type KeySettings } from "./keyProfiles";
 import { quarter, turnRect } from "./turn";
 
 export type Pass = "unseen" | "later";
@@ -183,7 +183,7 @@ export function wheelModeOf(settings: Settings, platform: string | undefined): W
  * the next such folder takes its place. */
 export type FolderTab = { path: string; peek?: boolean };
 
-export type Settings = {
+export type Settings = KeySettings & {
   lang: LanguageSetting;
   theme: ThemeMode;
   gridAspect: GridAspect;
@@ -245,9 +245,12 @@ export type Settings = {
   /** Order of the grid and of the viewer opened from it. */
   sortBy: SortBy;
   sortDesc: boolean;
-  keys: Record<Action, string>;
-  /** Bumped when the default bindings change, so old saved maps are replaced once. */
-  keysVersion: number;
+  copyAsFiles: boolean;
+  /** Originals and each kind of companion require an explicit opt-in. */
+  copyIncludeOriginals: boolean;
+  copyPair: boolean;
+  copyLive: boolean;
+  copyXmp: boolean;
   onboarded: boolean;
   recents: string[];
   /** The folders open as tabs, in the order shown, the one on screen among them (desktop). */
@@ -275,7 +278,6 @@ export type Settings = {
   editors: string[];
   /** Lowercase extension without the dot → previously selected application path. */
   editorByExtension: Record<string, string>;
-  customKeys?: Record<Action, string>;
   /** Hand the editor the RAW of a pair rather than its JPEG. */
   editorRaw: boolean;
   /** Custom card order & field visibility for the right-hand Photo Inspector. */
@@ -284,7 +286,6 @@ export type Settings = {
 
 const SETTINGS_KEY = "sift.settings";
 const MAX_RECENTS = 6;
-const KEYS_VERSION = 10;
 /** The colours a tag can have; a tag keeps its place in this list. */
 export const TAG_COLORS = ["#ff453a", "#ff9f0a", "#ffd60a", "#30d158", "#64d2ff", "#0a84ff", "#bf5af2", "#ff6eb4"];
 const MAX_TAG_NAME = 40;
@@ -348,8 +349,12 @@ const defaults: Settings = {
   lookSort: "name",
   sortBy: "name",
   sortDesc: false,
-  keys: { ...DEFAULT_KEYS },
-  keysVersion: KEYS_VERSION,
+  ...loadKeySettings({}),
+  copyAsFiles: false,
+  copyIncludeOriginals: false,
+  copyPair: false,
+  copyLive: false,
+  copyXmp: false,
   onboarded: false,
   recents: [],
   tabs: [],
@@ -371,23 +376,18 @@ const defaults: Settings = {
 function loadSettings(): Settings {
   try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
-    let keys = { ...DEFAULT_KEYS };
-    if (saved.keysVersion === KEYS_VERSION) keys = resolveKeys(saved.keys || {});
-    else if (saved.keysVersion >= 2 && saved.keysVersion < KEYS_VERSION) {
-      // Versions 4 to 9 only added actions. Version 10 laid the defaults out for the left hand:
-      // a binding still at its old default takes the new one, every one the user chose stays.
-      // Version 2 had "original" on the letter O, which reads like the 0 of "clear rating".
-      const old = saved.keysVersion === 2 ? { ...OLD_DEFAULT_KEYS, original: "O" } : OLD_DEFAULT_KEYS;
-      const kept = Object.entries(saved.keys || {}).filter(([a, k]) => old[a as Action] !== k);
-      keys = resolveKeys(Object.fromEntries(kept));
-    }
     // Up to 0.4.2 the wheel either zoomed or did not. Up to 0.13.1 the photos of subfolders were listed
     // with the folder's own or not at all (`subfolders`); every folder now opens as a tree.
     const { wheelZoom, subfolders: _subfolders, ...rest } = saved;
     const wheel = typeof wheelZoom === "boolean" ? (wheelZoom ? "zoom" : "pan") : null;
     const sidebarWidth = typeof rest.sidebarWidth === "number" ? Math.max(180, Math.min(360, Math.round(rest.sidebarWidth))) : defaults.sidebarWidth;
     const inspector = normalizeInspectorLayout(rest.inspector);
-    const loaded: Settings = { ...defaults, wheel, ...rest, lang: languageSetting(saved.lang), sidebarWidth, inspector, keys, keysVersion: KEYS_VERSION };
+    const loaded: Settings = {
+      ...defaults, wheel, ...rest, lang: languageSetting(saved.lang), sidebarWidth, inspector, ...loadKeySettings(saved),
+      copyAsFiles: saved.copyAsFiles === true,
+      copyIncludeOriginals: saved.copyIncludeOriginals === true, copyPair: saved.copyPair === true,
+      copyLive: saved.copyLive === true, copyXmp: saved.copyXmp === true,
+    };
     // Through 0.19.0 the same preference controlled all three kinds of sequence.
     if (typeof saved.stackSeries !== "boolean") loaded.stackSeries = loaded.stacks;
     Object.assign(loaded, normalizeEditors(loaded));

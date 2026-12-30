@@ -8,7 +8,7 @@ import { importLooks, lookName, lookPicker, saveCameraLooks } from "../lib/looks
 import { useLocale, useT } from "../lib/i18n";
 import { configure, libraryFilters, presetFilters, useLibraryTools, type Tool } from "../lib/libraryTools";
 import { availableTools, captionText, LibraryOptions, LibraryTips, toolLabels, type LibraryPanel } from "./LibraryOptions";
-import { actionFor, heldTooLong, isTyping, keyCaps, keyOf, ratingOf, tagOf } from "../lib/shortcuts";
+import { RATE_ACTIONS, TAG_ACTIONS, actionFor, heldTooLong, isTyping, keyCaps, keyOf, ratingOf, tagOf } from "../lib/shortcuts";
 import { useShallow } from "zustand/react/shallow";
 import { cropOf, curveOf, exposureOf, flagOf, matching, passOf, focalBandOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries, type Entry, type FlagFilter, type FocalBand, type SortBy, type TypeFilter } from "../lib/store";
 import { turnRect } from "../lib/turn";
@@ -364,6 +364,8 @@ export function Library() {
       lookGroups: st.settings.lookGroups,
       lookSort: st.settings.lookSort,
       keys: st.settings.keys,
+      copyIncludeOriginals: st.settings.copyIncludeOriginals,
+      copyAsFiles: st.settings.copyAsFiles,
       twoPass: st.settings.twoPass,
       editor: st.settings.editor,
       editors: st.settings.editors,
@@ -423,7 +425,15 @@ export function Library() {
   }, [s.viewing, s.items, s.subfolder, s.query, s.flags, s.ratings, s.viewed, s.later, s.starFilter, s.tagFilter,
     s.tagged, s.hdrOnly, s.hdr, s.typeFilter, s.cameraFilter, s.cameras, s.lensFilter, s.lenses, s.focalFilter, s.focals]);
   const photoCount = useMemo(() => items.reduce((n, e) => n + e.members.length, 0), [items]);
-  /** The photos an action on these cells reaches: every frame of a folded stack. */
+  // Like the picture on the grid, one folded cell contributes its cover.
+  // Never expand a hidden selection into a list of original files.
+  const copyCells = useCallback((item: Item, cells: string[]) => {
+    const { copyAsFiles, copyIncludeOriginals } = useStore.getState().settings;
+    if (!copyAsFiles && !copyIncludeOriginals) return copyPicture(item);
+    const selected = new Set(cells);
+    return copyPicture(item, items.filter((e) => selected.has(e.id)).map((e) => e.item));
+  }, [items]);
+  /** Most other actions reach every frame of a folded stack. */
   const frames = useCallback((ids: string[]) => framesOf(items, ids), [items]);
   const mobile = !!s.info?.mobile;
   const scroller = useRef<HTMLDivElement>(null);
@@ -928,19 +938,21 @@ export function Library() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const st = useStore.getState();
-      if (st.viewer || st.sheet || st.paletteOpen || isTyping(e)) return;
+      if (st.viewer || st.sheet || st.paletteOpen || e.isComposing || isTyping(e)) return;
       const mod = e.metaKey || e.ctrlKey;
-      if (e.key === "Tab" && !mod && !e.shiftKey && !e.altKey && !mobile && !narrowWin) {
+      const action = actionFor(st.settings.keys, e, st.settings.alternateKeys);
+      // Preserve grid defaults but let a deliberately reassigned key win.
+      if (action === "info" && e.key === "Tab" && !mod && !e.shiftKey && !e.altKey && !mobile && !narrowWin) {
         e.preventDefault();
         st.setSettings({ libInspector: !st.settings.libInspector });
         return;
       }
-      if (mod && !e.shiftKey && !e.altKey && (e.code === "Backslash" || e.key === "\\") && !mobile && !narrowWin) {
+      if (!action && mod && !e.shiftKey && !e.altKey && (e.code === "Backslash" || e.key === "\\") && !mobile && !narrowWin) {
         e.preventDefault();
         st.setSettings({ sidebar: !st.settings.sidebar });
         return;
       }
-      if (mod && keyOf(e) === "F" && !mobile) {
+      if (!action && mod && !e.altKey && !e.shiftKey && keyOf(e) === "F" && !mobile) {
         e.preventDefault();
         if (!st.settings.sidebar && !narrowWin) {
           st.setSettings({ sidebar: true });
@@ -954,11 +966,11 @@ export function Library() {
         }
         return;
       }
-      if (mod && keyOf(e) === "A") {
+      if ((!action || action === "lookPrev") && mod && !e.altKey && !e.shiftKey && keyOf(e) === "A") {
         e.preventDefault();
         return selectAll();
       }
-      if (mod && !e.shiftKey && !e.altKey && e.key === "ArrowUp" && st.tree && st.subfolder) {
+      if (!action && mod && !e.shiftKey && !e.altKey && e.key === "ArrowUp" && st.tree && st.subfolder) {
         e.preventDefault();
         return st.setSubfolder(parentDir(st.subfolder));
       }
@@ -968,7 +980,6 @@ export function Library() {
         anchor.current = { id: null, base: [] };
         return st.deselectAll();
       }
-      const action = actionFor(st.settings.keys, e);
       if (heldTooLong(action, e)) return e.preventDefault();
       if (action === "delete") {
         e.preventDefault();
@@ -984,14 +995,18 @@ export function Library() {
         return void editIn(frames(st.selection.length ? st.selection : st.cursor ? [st.cursor] : []));
       }
       // The photo the keys act on, as the viewer would show it.
-      if ((action === "copy" || action === "reveal") && !st.info?.mobile && !getSelection()?.toString()) {
+      if ((action === "copy" || action === "copyOriginal" || action === "reveal") && !st.info?.mobile && !getSelection()?.toString()) {
         const photo = items[indexOf(st.cursor ?? st.selection[0])]?.item;
         if (!photo) return;
         e.preventDefault();
         if (action === "reveal") return void revealItemInDir(photo.id).catch((why) => st.notify(String(why)));
-        return void copyPicture(photo);
+        const cells = st.selection.length ? st.selection : [st.cursor ?? photo.id];
+        if (action === "copyOriginal") return void copyOriginals(frames(cells).map((m) => m.id));
+        return void copyCells(photo, cells);
       }
-      if (mod || !items.length) return;
+      if (!items.length || (mod && !action)) return;
+      if (mod && action && ["pick", "reject", "unflag", "tags", "compare", "next", "prev", "stackNext", "stackPrev",
+        ...RATE_ACTIONS, ...TAG_ACTIONS].includes(action)) e.preventDefault();
       const at = indexOf(st.cursor);
       const move = (delta: number) => {
         e.preventDefault();
@@ -1004,7 +1019,7 @@ export function Library() {
       const cells = st.selection.length ? st.selection : st.cursor ? [st.cursor] : [];
       const members = frames(cells);
       const targets = members.map((m) => m.id);
-      switch (e.key) {
+      switch (action && e.key !== " " ? "" : e.key) {
         case "ArrowRight":
           return move(1);
         case "ArrowLeft":
@@ -1066,7 +1081,7 @@ export function Library() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [items, cols, indexOf, extendTo, selectAll, selecting, frames]);
+  }, [items, cols, indexOf, extendTo, selectAll, selecting, frames, copyCells]);
 
   const counts = useMemo(() => {
     let total = 0;
@@ -1342,8 +1357,8 @@ export function Library() {
       ] },
       { label: t.menuGroups.editors, icon: "openIn", items: editorMenu(members, s, t).choices },
       { label: t.menuGroups.files, icon: "folder", items: [
-        { label: t.copyImage, icon: "copy", hint: hint(s.keys.copy), onSelect: () => void copyPicture(first) },
-        ...(s.info?.platform === "windows" ? [{ label: t.copyFiles(ids.length), icon: "folder", onSelect: () => void copyOriginals(ids) } as MenuItem] : []),
+        { label: s.copyIncludeOriginals ? t.keyEditor.mixed : s.copyAsFiles ? t.keyEditor.jpeg : t.copyImage, icon: "copy", hint: hint(s.keys.copy), onSelect: () => void copyCells(first, cells) },
+        ...(s.info?.platform === "windows" ? [{ label: t.copyFiles(ids.length), icon: "folder", hint: hint(s.keys.copyOriginal), onSelect: () => void copyOriginals(ids) } as MenuItem] : []),
         { label: t.revealIn(s.info?.platform), icon: "folder", hint: hint(s.keys.reveal), onSelect: () => void revealItemInDir(first.id).catch((why) => act.notify(String(why))) },
         ...(lockedCount ? [{ label: t.unlockN(lockedCount), icon: "unlock", onSelect: () => act.unlockPhotos(ids) } as MenuItem] : []),
       ] },
@@ -1351,7 +1366,7 @@ export function Library() {
       "divider",
       { label: t.delete, icon: "trash", danger: true, hint: hint(s.keys.delete), onSelect: () => act.deletePhotos(ids) },
     ];
-  }, [ctxMenu, s.selection, s.flags, s.ratings, s.tags, s.tagged, s.keys, s.twoPass, s.info?.platform, frames, s.editor, s.editors, s.editorByExtension, s.editorRaw, t]);
+  }, [ctxMenu, s.selection, s.flags, s.ratings, s.tags, s.tagged, s.keys, s.twoPass, s.info?.platform, s.copyIncludeOriginals, s.copyAsFiles, frames, copyCells, s.editor, s.editors, s.editorByExtension, s.editorRaw, t]);
 
   const pickedPct = counts.total ? (counts.picked / counts.total) * 100 : 0;
   const rejectedPct = counts.total ? (counts.rejected / counts.total) * 100 : 0;

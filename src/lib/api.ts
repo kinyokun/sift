@@ -17,6 +17,13 @@ export type Item = {
   locked?: boolean;
 };
 
+export type ClipboardShot = {
+  path: string; turn: number; look: string | null; ev: number; curve: string | null; crop: CropBox | null;
+};
+export type ClipboardOriginals = {
+  items: Pick<Item, "id" | "paths" | "live">[]; pair: boolean; live: boolean; xmp: boolean;
+};
+
 /** Shots that belong together: a burst, a bracketing sequence, or a pixel-shift series. */
 export type StackKind = "burst" | "bracket" | "pixelshift";
 /** `copies` maps a member that is a second copy of an exposure to the member it repeats. */
@@ -493,6 +500,10 @@ export const api = {
   /** Copies the rendered picture. Original files are always a separate, explicit action. */
   copyImage: (path: string, turn: number, look: string | null, ev: number, curve: string | null, crop: CropBox | null) =>
     invoke<void>("copy_image", { path, turn, look, ev, curve, crop }),
+  copyRenderedFiles: (shots: ClipboardShot[], originals: ClipboardOriginals | null) =>
+    invoke<number>("copy_rendered_files", { shots, originals }),
+  importKeyProfile: () => invoke<string | null>("import_key_profile"),
+  exportKeyProfile: (text: string) => invoke<boolean>("export_key_profile", { text }),
   copyFiles: (paths: string[]) => invoke<void>("copy_files", { paths }),
   copyText: (text: string) => invoke<void>("copy_text", { text }),
   /** Files the system asked Sift to open (Open With, a double click, the command line) since the last call. */

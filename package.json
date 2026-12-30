@@ -9,7 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types --test scripts/session-sync.mjs",
+    "test": "node --experimental-strip-types --test scripts/session-sync.mjs scripts/key-profiles.test.mjs",
     "check:ui": "node scripts/ui-checks.mjs",
     "tauri": "tauri"
   },
