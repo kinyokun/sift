@@ -31,7 +31,8 @@ import { encodeCurve, isLinear, parseCurve } from "./curve";
 import { changesFor, restoreEdit, withLocalRatings, type Edit, type EditMaps, type RatingEdit } from "./history";
 import { rememberSummary, retainSummaries } from "./recent";
 import { between, clockText, shifted } from "./clocks";
-import { nearestFolder } from "./folders";
+import { ancestry, hasFolder, nearestFolder, parentDir } from "./folders";
+import { NO_TRAIL, leave, step, type Trail } from "./trail";
 import { normalizeEditors } from "./editorRules";
 import { loadKeySettings, type KeySettings } from "./keyProfiles";
 import { quarter, turnRect } from "./turn";
@@ -429,6 +430,10 @@ type State = {
   tree: boolean;
   /** Only the photos of this folder inside `folder` are shown ("" is `folder` itself); `null` shows all. */
   subfolder: string | null;
+  /** The way through the folders of each folder opened, for as long as it stays open. */
+  trails: Record<string, Trail>;
+  /** The folder shown was gone back to, or up to, so the grid is where it was left. */
+  returned: boolean;
   items: Item[];
   /** O(1) lookup index kept in lockstep with `items`. */
   itemById: Map<string, Item>;
@@ -550,7 +555,12 @@ type State = {
   /** Lists the folder again: photos that appeared are added, ones that are gone leave the grid and the
    * viewer, and everything else on screen stays as it is. `manual` says what was found even when nothing changed. */
   refresh: (manual?: boolean) => Promise<void>;
-  setSubfolder: (subfolder: string | null) => void;
+  /** Shows a folder of the tree, or in flat mode narrows the grid to one. `passing`: only for a look, which the way
+   * back does not go through. */
+  setSubfolder: (subfolder: string | null, passing?: boolean) => void;
+  /** Goes to the folder shown before (-1) or after (1) this one. Without one before, back goes up, and from the
+   * opened folder itself to the welcome screen. */
+  stepFolder: (by: -1 | 1) => void;
   /** Switches between the folder tree and every photo of the subfolders together. */
   setFolderView: (view: FolderView) => void;
   setFilter: (filter: FlagFilter) => void;
@@ -1308,7 +1318,11 @@ export const useStore = create<State>((set, get) => {
     tagTouched.clear();
   };
 
-  const setTabs = (tabs: FolderTab[]) => get().setSettings({ tabs });
+  const setTabs = (tabs: FolderTab[]) => {
+    get().setSettings({ tabs });
+    // A folder closed and opened again starts afresh.
+    set({ trails: Object.fromEntries(Object.entries(get().trails).filter(([path]) => tabs.some((tab) => tab.path === path))) });
+  };
   /** Gives folders a tab at the end of the row; one that has a tab keeps its place. */
   const addTabs = (paths: string[], peek = false) => {
     const { info, settings: { tabs } } = get();
@@ -2146,6 +2160,18 @@ export const useStore = create<State>((set, get) => {
     s.notify(redo ? "redone" : "undone");
   }
 
+  /** The photo that had the cursor in each folder of the tree when it was left. */
+  const cursors = new Map<string, string>();
+  const showFolder = (dir: string, returned: boolean, trails = get().trails) => {
+    const { folder, subfolder, cursor } = get();
+    if (cursor) cursors.set(`${folder}\n${subfolder}`, cursor);
+    const cells = visibleEntries({ ...get(), subfolder: dir });
+    const kept = returned ? cursors.get(`${folder}\n${dir}`) : undefined;
+    const at = cells.find((cell) => cell.id === kept) ?? cells[0];
+    set({ subfolder: dir, returned, trails, selection: [], hiddenSelection: [], cursor: at?.id ?? null });
+    save();
+  };
+
   /** After stacks fold or open, selection and cursor move to the cells their photos are in now. */
   const settle = () => {
     const { selection, cursor, viewer } = get();
@@ -2178,6 +2204,8 @@ export const useStore = create<State>((set, get) => {
     deep: false,
     tree: false,
     subfolder: null,
+    trails: {},
+    returned: false,
     items: [],
     itemById: new Map(),
     loading: false,
@@ -2671,15 +2699,28 @@ export const useStore = create<State>((set, get) => {
       return run;
     },
 
-    setSubfolder: (wanted) => {
-      const subfolder = get().tree ? wanted ?? "" : wanted;
+    setSubfolder: (wanted, passing) => {
+      const { tree, folder, subfolder: here, trails } = get();
       // In flat mode the sidebar narrows a single grid. Tree navigation opens a different folder.
-      if (!get().tree) filterGrid({ subfolder }, true);
-      else {
-        const first = visibleEntries({ ...get(), subfolder })[0];
-        set({ subfolder, selection: [], hiddenSelection: [], cursor: first?.id ?? null });
+      if (!tree) {
+        filterGrid({ subfolder: wanted }, true);
+        return save();
       }
-      save();
+      const dir = wanted ?? "";
+      if (dir === here) return;
+      const up = ancestry(here ?? "").includes(dir);
+      showFolder(dir, up, passing || !folder ? undefined : { ...trails, [folder]: leave(trails[folder] ?? NO_TRAIL, here ?? "") });
+    },
+
+    stepFolder: (by) => {
+      const { tree, folder, subfolder, items, trails } = get();
+      if (!folder) return;
+      const here = subfolder ?? "";
+      const next = tree ? step(trails[folder] ?? NO_TRAIL, here, by, (dir) => hasFolder(items, dir)) : null;
+      if (next) return showFolder(next.dir, true, { ...trails, [folder]: next.trail });
+      if (by > 0) return;
+      if (tree && here) return get().setSubfolder(parentDir(here));
+      get().closeFolder();
     },
 
     setFolderView: (folderView) => {

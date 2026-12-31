@@ -2550,13 +2550,33 @@ button.sb-twist:hover {
   overflow: hidden;
 }
 
+/* The name of the folder shown is what says where one is: the tools go to a line of their own before it is squeezed out. */
+.toolbar-side:has(.folder-path) {
+  min-width: 225px;
+}
+
+/* With both panels open the search gives way first; the command palette is in the sidebar too. */
 @media (max-width: 1460px) {
-  .library.with-sidebar.with-inspector .toolbar-title {
+  .library.with-sidebar.with-inspector .toolbar-side:not(.end) {
+    flex: 1 1 225px;
+  }
+
+  .library.with-sidebar.with-inspector .toolbar-center {
+    flex: 1 1 110px;
+    max-width: 224px;
+  }
+
+  .library.with-sidebar.with-inspector .lib-search {
+    flex: 1;
+  }
+
+  .library.with-sidebar.with-inspector .cmd-trigger,
+  .library.with-sidebar.with-inspector .lib-search-hint {
     display: none;
   }
 
-  .library.with-sidebar.with-inspector .toolbar-side:not(.end) {
-    flex: 0 0 auto;
+  .library.with-sidebar.with-inspector .toolbar .size-slider {
+    width: 60px;
   }
 }
 
@@ -2812,57 +2832,27 @@ button.sb-twist:hover {
   font-variant-numeric: tabular-nums;
 }
 
-/* In a folder tree the title is the way from the opened folder down, each step a way back. */
-.toolbar-title .crumbs {
+/* In a folder tree the title is a button: it opens the way from the opened folder down to this one. */
+.toolbar-title .folder-path {
   display: flex;
-  align-items: center;
   min-width: 0;
 }
 
-/* The folders above the one shown give way first, down to a hint of their names. */
-.crumb-step {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 1000 auto;
-  min-width: 2.6em;
-  color: var(--text-2);
-}
-
-.crumb-step svg {
-  flex: none;
-  opacity: 0.6;
-}
-
-.crumb {
+.toolbar-title .folder-path > .icon-button {
+  width: auto;
   min-width: 0;
-  max-width: 160px;
-  padding: 1px 4px;
+  max-width: calc(100% + 5px);
+  height: 19px;
+  margin-left: -5px;
+  padding: 0 5px;
+  gap: 3px;
   border-radius: var(--r-xs);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font: inherit;
-  font-weight: 550;
+  color: var(--text);
+}
+
+.toolbar-title .folder-path > .icon-button svg {
+  flex: none;
   color: var(--text-2);
-  transition: background 0.12s, color 0.12s;
-}
-
-button.crumb:hover {
-  background: var(--fill);
-  color: var(--text);
-}
-
-.crumbs > .crumb:first-child,
-.crumbs > .crumb-step:first-child .crumb {
-  margin-left: -4px;
-}
-
-.crumb.here {
-  flex: 0 1 auto;
-  min-width: 3em;
-  max-width: none;
-  font-weight: 650;
-  color: var(--text);
 }
 
 .toolbar-reset {

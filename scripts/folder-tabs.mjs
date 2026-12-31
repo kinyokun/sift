@@ -142,8 +142,8 @@ try {
   await p.evaluate(() => s().closeViewer());
   assert.equal(await tabs(), "one two two");
 
-  // Back leaves the other tabs on the welcome screen, and they are still there after a restart.
-  await p.locator(".sb-top button").first().click();
+  // Closing the folder leaves the other tabs on the welcome screen, and they are still there after a restart.
+  await p.locator(".sb-top button").last().click();
   await p.locator(".welcome").waitFor();
   assert.equal(await tabs(), "one two");
   await start();

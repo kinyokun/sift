@@ -280,7 +280,7 @@ export function useInsideWindow(menu: RefObject<HTMLElement | null>, open: boole
 }
 
 export type MenuItem =
-  | { label: string; onSelect: () => void; checked?: boolean | "mixed"; toggle?: boolean; icon?: string; badge?: ReactNode; danger?: boolean; hint?: string; disabled?: boolean; keepOpen?: boolean }
+  | { label: string; onSelect: () => void; checked?: boolean | "mixed"; toggle?: boolean; icon?: string; badge?: ReactNode; danger?: boolean; hint?: string; disabled?: boolean; keepOpen?: boolean; depth?: number }
   | { label: string; items: MenuItem[]; search?: MenuSearch; checked?: boolean; icon?: string; badge?: ReactNode; hint?: string; disabled?: boolean }
   | { section: string }
   | { custom: ReactNode }
@@ -331,6 +331,8 @@ function MenuEntries(props: { items: MenuItem[]; close: () => void; down: (index
             aria-haspopup={deeper ? "menu" : undefined}
             disabled={item.disabled}
             className={deeper ? "menu-level" : item.danger ? "danger" : undefined}
+            // Deep folders stop moving in, so the names keep their room.
+            style={!deeper && item.depth ? { paddingInlineStart: 8 + Math.min(item.depth, 6) * 14 } : undefined}
             onClick={() => {
               if (deeper) return props.down(i, item.label);
               if (!item.keepOpen) props.close();
