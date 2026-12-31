@@ -25,8 +25,9 @@ pub(super) fn files(owner: HWND, paths: &[String]) -> Result<(), String> {
     if paths.is_empty() {
         return Err("No files selected".into());
     }
-    let _clipboard = open(owner)?;
-    raw::set_file_list(paths).map_err(|e| e.to_string())
+    // Let the library build CF_HDROP before emptying the clipboard.
+    let _clipboard = Clipboard::new_attempts_for(owner, 30).map_err(|e| e.to_string())?;
+    raw::set_file_list_with(paths, clipboard_win::options::DoClear).map_err(|e| e.to_string())
 }
 
 // CF_DIB starts at BITMAPINFOHEADER, after the 14-byte BITMAPFILEHEADER.

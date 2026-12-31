@@ -19,8 +19,8 @@ import { useWheelSize } from "../lib/wheelSize";
 import { chooseFolder, importPhotos, openFile } from "./Welcome";
 import { FolderTabs } from "./FolderTabs";
 import { FolderCards, folderPath, FolderTree, findFolders, folderMenu } from "./Folders";
-import { folderTree, hasFolder, parentDir } from "../lib/folders";
-import { NO_TRAIL, step } from "../lib/trail";
+import { folderTree, parentDir } from "../lib/folders";
+import { NO_TRAIL, destination } from "../lib/trail";
 import { MAX_PANES } from "./Compare";
 import { BatchInspector, PhotoInspector } from "./Inspector";
 import { lookSource } from "./Pane";
@@ -365,6 +365,8 @@ export function Library() {
       lookGroups: st.settings.lookGroups,
       lookSort: st.settings.lookSort,
       keys: st.settings.keys,
+      alternateKeys: st.settings.alternateKeys,
+      tabs: st.settings.tabs,
       copyIncludeOriginals: st.settings.copyIncludeOriginals,
       copyAsFiles: st.settings.copyAsFiles,
       twoPass: st.settings.twoPass,
@@ -595,18 +597,24 @@ export function Library() {
   const placed = useRef<number | null>(null);
   /** Where each folder of the tree was scrolled to: the photo at the top, how far down it, and the way in pixels
    * for when that photo is gone or the folders above the photos were still in view. */
-  const spots = useRef(new Map<string, { id?: string; part: number; top: number }>());
+  type Spot = { id?: string; part: number; top: number };
+  const spots = useRef(new Map<string, Map<string, Spot>>());
+  useEffect(() => {
+    const open = new Set(s.tabs.map((tab) => tab.path));
+    for (const root of spots.current.keys()) if (!open.has(root)) spots.current.delete(root);
+  }, [s.tabs]);
   /** The spot the grid was just put back to, for as long as nobody scrolls: the folders above the photos may still
    * change their height. */
-  const landed = useRef<{ id?: string; part: number; top: number; at: number } | null>(null);
-  const spotKey = `${s.folder}\n${s.subfolder}`;
+  const landed = useRef<(Spot & { at: number }) | null>(null);
   const onScroll = (top: number) => {
     setRow(rowAt(top));
     if (landed.current && Math.abs(top - landed.current.at) >= 1) landed.current = null;
-    if (s.tree && !landed.current) {
+    if (s.tree && s.folder && !s.loading && !landed.current) {
       const at = (top - lead - pad) / pitch;
       const first = at > 0 ? items[Math.floor(at) * cols] : undefined;
-      spots.current.set(spotKey, { id: first?.id, part: first ? at - Math.floor(at) : 0, top });
+      let folder = spots.current.get(s.folder);
+      if (!folder) spots.current.set(s.folder, folder = new Map());
+      folder.set(s.subfolder ?? "", { id: first?.id, part: first ? at - Math.floor(at) : 0, top });
     }
     if (placed.current !== null && Math.abs(top - placed.current) < 1) return;
     placed.current = null;
@@ -946,24 +954,6 @@ export function Library() {
     if (!back && Math.max(above, below) <= pitch) el.scrollTop = above > 0 ? top - box.head : top + pitch + pad * 2 - el.clientHeight;
     else el.scrollTop = top + pad + size / 2 - box.head - view / 2;
   }, [s.cursor, s.viewing, indexOf]);
-  // The side buttons of a mouse go through the folders as they do in a browser, unless they are bound to
-  // something: `App.tsx` takes those presses first. The release only has to be kept from the webview.
-  useEffect(() => {
-    const onButton = (e: MouseEvent) => {
-      if (e.defaultPrevented || (e.button !== 3 && e.button !== 4)) return;
-      const st = useStore.getState();
-      if (st.viewer || st.sheet || st.paletteOpen || !st.tree) return;
-      e.preventDefault();
-      // Back goes no farther than the opened folder: closing it is meant to be asked for.
-      if (e.type === "mousedown" && (e.button === 4 || st.subfolder || st.trails[st.folder ?? ""]?.past.length)) st.stepFolder(e.button === 3 ? -1 : 1);
-    };
-    window.addEventListener("mousedown", onButton);
-    window.addEventListener("mouseup", onButton);
-    return () => {
-      window.removeEventListener("mousedown", onButton);
-      window.removeEventListener("mouseup", onButton);
-    };
-  }, []);
   // A folder of the tree opens at its top, where the folders inside it are; one gone back to, where it was left.
   const land = () => {
     const el = scroller.current;
@@ -975,11 +965,16 @@ export function Library() {
     onScroll(el.scrollTop);
   };
   useEffect(() => {
-    if (!s.tree) return;
-    landed.current = { part: 0, top: 0, ...(s.returned ? spots.current.get(spotKey) : undefined), at: 0 };
+    landed.current = null;
+    if (!s.tree || !s.folder || s.loading) return;
+    const saved = s.returned && spots.current.get(s.folder)?.get(s.subfolder ?? "");
+    // On relaunch we have a saved cursor but no scroll history. Let the
+    // normal cursor-following effect above put the photo in view.
+    if (s.returned && !saved) return;
+    landed.current = { ...(saved || { part: 0, top: 0 }), at: 0 };
     land();
-  }, [s.tree, s.subfolder]);
-  useEffect(land, [lead]);
+  }, [s.tree, s.folder, s.subfolder, s.loading]);
+  useLayoutEffect(land, [lead, box.head]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -988,9 +983,9 @@ export function Library() {
       const mod = e.metaKey || e.ctrlKey;
       const action = actionFor(st.settings.keys, e, st.settings.alternateKeys);
       // Preserve grid defaults but let a deliberately reassigned key win.
-      if (action === "info" && e.key === "Tab" && !mod && !e.shiftKey && !e.altKey && !mobile && !narrowWin) {
+      if (action === "info" && !mobile && !narrowWin) {
         e.preventDefault();
-        st.setSettings({ libInspector: !st.settings.libInspector });
+        if (!e.repeat) st.setSettings({ libInspector: !st.settings.libInspector });
         return;
       }
       if (!action && mod && !e.shiftKey && !e.altKey && (e.code === "Backslash" || e.key === "\\") && !mobile && !narrowWin) {
@@ -1127,7 +1122,7 @@ export function Library() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [items, cols, indexOf, extendTo, selectAll, selecting, frames, copyCells]);
+  }, [items, cols, indexOf, extendTo, selectAll, selecting, frames, copyCells, mobile, narrowWin]);
 
   const counts = useMemo(() => {
     let total = 0;
@@ -1173,8 +1168,9 @@ export function Library() {
   const openFolder = (dir: string) => act.setSubfolder(dir);
   const folderLabel = (dir: string) => folderNodes?.byDir.get(dir)?.name ?? here;
   // The same steps as `stepFolder`, for what the buttons say.
-  const wayTo = (by: -1 | 1) => (shownFolder ? step(s.trail, shownFolder.dir, by, (dir) => hasFolder(s.items, dir))?.dir : undefined);
-  const backTo = wayTo(-1) ?? (shownFolder ? parentDir(shownFolder.dir) : null);
+  const wayTo = (by: -1 | 1) => shownFolder && folderNodes
+    ? destination(s.trail, shownFolder.dir, by, (dir) => folderNodes.byDir.has(dir)) : undefined;
+  const backTo = wayTo(-1);
   const forwardTo = wayTo(1);
   const readingNote = s.reading ? t.readingPhotos(s.reading.done, s.reading.total) : t.readingFolder;
   const folderChoices = folders.map(([dir, n]) => ({ label: `${dir || here} · ${n}`, checked: s.subfolder === dir, onSelect: () => act.setSubfolder(dir) }));
@@ -1511,7 +1507,7 @@ export function Library() {
     looks: <Menu label={t.lookApply} items={lookMenu.items} search={lookMenu.search} button={<Icon name="look" />} />,
     tags: <TagMenu ref={tagMenu} label={t.tagApply} targets={targets} />,
     presets: <Menu label={t.libraryTools.presets} items={presetItems} search={presetSearch} button={<Icon name="pin" size={17} />} />,
-    inspector: <IconButton icon="inspector" size={17} label={showInspector ? t.libInspectorHide : t.libInspectorShow} active={showInspector} keys={["Tab"]} onClick={toggleInspector} />,
+    inspector: <IconButton icon="inspector" size={17} label={showInspector ? t.libInspectorHide : t.libInspectorShow} active={showInspector} keys={[s.keys.info, s.alternateKeys.info ?? ""]} onClick={toggleInspector} />,
     export: mobile || box.width < 510 ? <IconButton icon="export" label={t.export} onClick={showExport} /> : (
       <button className="toolbar-export" aria-label={t.export} {...tipProps(t.export)} onClick={showExport}>
         <Icon name="export" size={14} /><span>{t.export}</span>

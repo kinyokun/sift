@@ -354,20 +354,32 @@ export function App() {
       st.setSheet(st.sheet === "keys" ? null : "keys");
     };
     const mouse = (e: MouseEvent) => {
-      const key = sideKey(e);
-      if (!key || e.defaultPrevented) return;
-      const { settings, sheet, paletteOpen, info } = useStore.getState();
-      if (info?.mobile || !actionFor(settings.keys, key, settings.alternateKeys)) return;
+      if (e.button !== 3 && e.button !== 4) return;
+      const st = useStore.getState();
+      if (st.info?.mobile) return;
+      // An outside pointerdown could dismiss a menu or backdrop before the
+      // matching mousedown. Keep it open, without suppressing that mouse event.
+      if (e.type === "pointerdown") {
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (e.defaultPrevented) return;
+      // Consume the webview's own history gesture including the release. A
+      // shortcut recorder on this same window still gets the mousedown.
       e.preventDefault();
-      // A custom binding takes precedence over folder navigation, even while
-      // a text control or a dialog owns the keyboard. Dispatch only once.
       e.stopPropagation();
-      if (e.type === "mousedown" && !sheet && !paletteOpen &&
-          !document.activeElement?.matches("input, textarea, select, [contenteditable=true]")) {
-        window.dispatchEvent(key);
+      if (e.type !== "mousedown" || st.sheet || st.paletteOpen || document.querySelector('[role="dialog"], [role="menu"]')) return;
+      const active = document.activeElement;
+      if (active?.matches("input, textarea, select") || (active instanceof HTMLElement && active.isContentEditable)) return;
+      const key = sideKey(e);
+      if (key && actionFor(st.settings.keys, key, st.settings.alternateKeys)) {
+        // Let the focused control handle the key before global handlers.
+        (active ?? document.body).dispatchEvent(key);
+      } else if (st.folder && st.tree && !st.viewer && !st.loading) {
+        st.stepFolder(e.button === 3 ? -1 : 1, false);
       }
     };
-    const buttons = ["mousedown", "mouseup", "auxclick"] as const;
+    const buttons = ["pointerdown", "mousedown", "mouseup", "auxclick"] as const;
     window.addEventListener("keydown", onKey);
     for (const type of buttons) window.addEventListener(type, mouse, true);
     return () => {
