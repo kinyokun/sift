@@ -227,7 +227,7 @@ export function CommandPalette() {
             group: t.commandGroupView,
             label: settings.libInspector ? t.libInspectorHide : t.libInspectorShow,
             icon: "inspector",
-            keys: "Tab",
+            keys: keys.info || settings.alternateKeys.info,
             active: settings.libInspector,
             keywords: "inspector info exif histogram 检查器 信息栏 直方图",
             run: () => st.setSettings({ libInspector: !settings.libInspector }),

@@ -4,6 +4,34 @@
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-31
+
+### 文件夹导航
+
+- 用工具栏的前进、后退按钮或鼠标侧键切换最近浏览的文件夹。每个标签页单独保留浏览历史，返回时恢复光标和滚动位置。点击文件夹名称可以查看完整路径、跳转到上级或关闭文件夹。
+- 从上次打开的子目录继续浏览时，可以逐级后退，再沿原路前进。已移动或改名的目录会被跳过，鼠标侧键不会关闭标签页。
+
+### 复制照片
+
+- `⌘C` / `Ctrl+C` 默认仍只复制当前画面，保留已确认的裁剪和调色。要粘贴到文件夹，可以在「设置 → 快捷键」中选择复制处理后的 JPEG 文件，或同时附带原片。
+- 在 macOS 用 `⌘⌥C`，在 Windows 和 Linux 用 `Ctrl+Alt+C` 单独复制原文件。也可以使用网格右键菜单或大图的「更多」菜单。配对文件、实况视频和 XMP 旁车分别开启，默认都不附带。原片可能含位置信息和裁剪外的画面。
+- 检查发现文件缺失或变化时会中止整批复制。配对照片的文件名大小写不一致时，也会查找各自的 XMP。
+
+### 快捷键
+
+- 每个操作可设主键和备用键，支持单键、组合键和鼠标侧键。遇到冲突时可交换或取消。自定义方案可命名、导入、导出，恢复默认时仍会保留。
+- 修复德语键盘撤销和重做、检查器快捷键以及弹窗焦点问题。弹窗或菜单打开时，鼠标侧键不会对背后的照片执行操作。
+
+感谢 @Sangt-Lucifer 贡献文件夹导航与跨平台原文件复制。
+
+### English
+
+- Go back and forward with the toolbar or mouse side buttons. Each tab keeps its own folder history and restores your grid position. Click the folder name to jump to a parent or close the folder.
+- `Cmd+C` / `Ctrl+C` still copies the current edited picture by default. In Settings → Shortcuts, choose edited JPEG files or include originals for pasting into a folder.
+- Copy original files separately with `Cmd+Option+C` on macOS or `Ctrl+Alt+C` on Windows and Linux. Paired files, Live Photo videos and XMP sidecars are separate opt-ins. Originals may include location data and areas outside your crop.
+- Assign primary and alternate keys, combinations and mouse buttons. Save and share named presets as JSON. Resetting to defaults keeps your custom presets.
+- Fixed QWERTZ undo and redo, inspector shortcuts, focus in dialogs, mouse buttons affecting photos behind menus, and XMP lookup for pairs with different filename case.
+
 ## [0.22.1] - 2026-12-29
 
 ### 星级与旁车

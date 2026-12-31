@@ -71,18 +71,55 @@ fn same_shot(primary: &Path, candidate: &Path) -> bool {
     candidate.parent() == primary.parent() && formats::stem_key(candidate) == formats::stem_key(primary)
 }
 
-/// Match the sidecar spelling and precedence in sift_core::rating. Absence
-/// is normal; a link, directory or unreadable entry is not.
-fn sidecar(photo: &Path) -> Result<Option<PathBuf>, String> {
-    for ext in ["xmp", "XMP"] {
-        let side = photo.with_extension(ext);
-        match side.symlink_metadata() {
-            Ok(m) if m.is_file() => return Ok(Some(side)),
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            _ => return Err(format!("Not an available sidecar: {}", side.display())),
+/// Pairing ignores case but the volume may distinguish A.xmp from a.xmp.
+/// Check each exact stem once and collapse aliases of the same file.
+#[derive(Default)]
+struct Sidecars {
+    checked: HashSet<PathBuf>,
+    #[cfg(unix)]
+    seen: HashSet<(PathBuf, u64, u64)>,
+    #[cfg(windows)]
+    seen: std::collections::HashMap<PathBuf, Vec<PathBuf>>,
+}
+
+impl Sidecars {
+    // Match the spelling and precedence of sift_core::rating. A missing
+    // sidecar is normal, a link, directory or unreadable entry is not.
+    fn take(&mut self, photo: &Path) -> Result<Option<PathBuf>, String> {
+        if !self.checked.insert(photo.with_extension("")) {
+            return Ok(None);
         }
+        for ext in ["xmp", "XMP"] {
+            let side = photo.with_extension(ext);
+            match side.symlink_metadata() {
+                Ok(meta) if meta.is_file() => {
+                    let key = photo.with_file_name(format!("{}.xmp", formats::stem_key(photo)));
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        if !self.seen.insert((key, meta.dev(), meta.ino())) {
+                            return Ok(None);
+                        }
+                    }
+                    #[cfg(windows)]
+                    {
+                        // Open handles only for ambiguous spellings in the same folder.
+                        let candidates = self.seen.entry(key).or_default();
+                        for previous in candidates.iter() {
+                            if same_file::is_same_file(previous, &side).map_err(|e| e.to_string())? {
+                                return Ok(None);
+                            }
+                        }
+                        candidates.push(side.clone());
+                    }
+                    return Ok(Some(side));
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                _ => return Err(format!("Not an available sidecar: {}", side.display())),
+            }
+        }
+        Ok(None)
     }
-    Ok(None)
 }
 
 pub(super) fn collect(state: &AppState, shots: &[Shot], originals: &Option<Request>) -> Result<Vec<String>, String> {
@@ -105,6 +142,9 @@ pub(super) fn collect(state: &AppState, shots: &[Shot], originals: &Option<Reque
 /// The original files on their own: the photo of each selected row, and its
 /// companions only when they were asked for. All of them, or none.
 pub(super) fn originals(state: &AppState, paths: &[String], request: &Option<Request>) -> Result<Vec<String>, String> {
+    if paths.is_empty() {
+        return Err("No photos selected".into());
+    }
     if let Some(request) = request {
         if !request.items.iter().map(|item| &item.id).eq(paths) {
             return Err("Originals do not match the selection".into());
@@ -118,6 +158,9 @@ pub(super) fn originals(state: &AppState, paths: &[String], request: &Option<Req
 }
 
 fn files_of(state: &AppState, request: &Request) -> Result<Vec<String>, String> {
+    if request.items.is_empty() {
+        return Err("No photos selected".into());
+    }
     let mut names = Vec::new();
     let mut seen = HashSet::new();
     let mut add = |file: &Path| {
@@ -125,13 +168,15 @@ fn files_of(state: &AppState, request: &Request) -> Result<Vec<String>, String> 
             names.push(file.to_string_lossy().into_owned());
         }
     };
-    let mut checked_sides = HashSet::new();
+    let mut sides = Sidecars::default();
+    let mut paired = Vec::new();
     for item in &request.items {
         let primary = checked_photo(state, &item.id)?;
         if item.paths.first() != Some(&item.id) {
             return Err(format!("Not the primary file of its photo: {}", item.id));
         }
         add(&primary);
+        paired.clear();
         if request.pair {
             for name in item.paths.iter().skip(1) {
                 let p = Path::new(name);
@@ -142,7 +187,11 @@ fn files_of(state: &AppState, request: &Request) -> Result<Vec<String>, String> 
                 // of a RAW + camera still is a requested companion.
                 let still = |p: &Path| formats::is_jpeg(p) || formats::is_heif(p);
                 if (formats::is_raw(&primary) && still(p)) || (still(&primary) && formats::is_raw(p)) {
-                    add(&checked_photo(state, name)?);
+                    let path = checked_photo(state, name)?;
+                    add(&path);
+                    if request.xmp {
+                        paired.push(path);
+                    }
                 }
             }
         }
@@ -158,9 +207,11 @@ fn files_of(state: &AppState, request: &Request) -> Result<Vec<String>, String> 
             }
             add(&movie);
         }
-        if request.xmp && checked_sides.insert(primary.with_extension("")) {
-            if let Some(side) = sidecar(&primary)? {
-                add(&side);
+        if request.xmp {
+            for photo in std::iter::once(&primary).chain(&paired) {
+                if let Some(side) = sides.take(photo)? {
+                    add(&side);
+                }
             }
         }
     }
@@ -185,6 +236,31 @@ mod tests {
     fn copy(state: &AppState, sources: &[&Path], request: Value) -> Result<Vec<String>, String> {
         let shots = sources.iter().map(|path| serde_json::from_value(json!({ "path": path })).unwrap()).collect::<Vec<_>>();
         collect(state, &shots, &serde_json::from_value(request).unwrap())
+    }
+
+    #[test]
+    fn a_late_missing_or_replaced_file_leaves_the_clipboard_alone() {
+        folder(|state, dir| {
+            let paths = [dir.join("a.jpg"), dir.join("b.jpg")];
+            for path in &paths {
+                fs::write(path, b"data").unwrap();
+            }
+            let request = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>();
+            let files = originals(state, &request, &None).unwrap();
+            let before = snapshot(state, &files).unwrap();
+            let published = std::cell::Cell::new(false);
+            let publish = || {
+                super::super::publish_originals(state, &files, &before, || {
+                    published.set(true);
+                    Ok(())
+                })
+            };
+            fs::remove_file(&paths[0]).unwrap();
+            assert!(publish().is_err());
+            fs::write(&paths[0], b"another photo").unwrap();
+            assert!(publish().is_err());
+            assert!(!published.get());
+        });
     }
 
     #[test]
@@ -227,6 +303,65 @@ mod tests {
             fs::remove_file(&other).unwrap();
             assert!(copy(Value::Null).is_err());
             assert!(copy(json!({ "items": items })).is_err());
+        });
+    }
+
+    #[test]
+    fn sidecars_follow_only_the_included_pair_members_with_their_actual_case() {
+        folder(|state, dir| {
+            let (jpg, raw, side) = (dir.join("IMG.JPG"), dir.join("img.NEF"), dir.join("img.XMP"));
+            for path in [&jpg, &raw, &side] {
+                fs::write(path, b"data").unwrap();
+            }
+            let paths = [jpg.to_string_lossy().into_owned()];
+            let items = json!([{ "id": jpg, "paths": [jpg, raw] }]);
+            let request = json!({ "items": items, "pair": true, "xmp": true });
+            let files = originals(state, &paths, &serde_json::from_value(request.clone()).unwrap()).unwrap();
+            assert_eq!(files, copy(state, &[&raw], request.clone()).unwrap());
+            assert_eq!(files.len(), 3);
+            assert_eq!(files[0], jpg.to_string_lossy());
+            assert_eq!(files[1], raw.to_string_lossy());
+            assert!(files[2].eq_ignore_ascii_case(&side.to_string_lossy()));
+            assert_eq!(copy(state, &[&raw], json!({ "items": items, "pair": true })).unwrap(), files[..2]);
+
+            let primary_side = dir.join("IMG.xmp");
+            if !primary_side.exists() {
+                // On a case-sensitive volume the RAW's sidecar stays private
+                // when it was only used for rendering.
+                assert_eq!(copy(state, &[&raw], json!({ "items": items, "xmp": true })).unwrap(), paths);
+                assert_eq!(files[2], side.to_string_lossy());
+                fs::write(&primary_side, b"data").unwrap();
+                let both = copy(state, &[&raw], request).unwrap();
+                assert_eq!(both, [jpg, raw, primary_side, side].map(|p| p.to_string_lossy().into_owned()));
+            }
+        });
+    }
+
+    #[test]
+    fn aliases_are_deduplicated_and_unselected_siblings_do_not_add_sidecars() {
+        folder(|state, dir| {
+            let (raw, jpg, png) = (dir.join("Ab.NEF"), dir.join("ab.JPG"), dir.join("AB.png"));
+            let (side, alias, unrelated) = (dir.join("Ab.xmp"), dir.join("ab.xmp"), dir.join("AB.xmp"));
+            for path in [&raw, &jpg, &png, &side] {
+                fs::write(path, b"data").unwrap();
+            }
+            if !alias.exists() {
+                fs::hard_link(&side, &alias).unwrap();
+                fs::write(&unrelated, b"private").unwrap();
+            }
+            let items = json!([{ "id": raw, "paths": [raw, jpg, png] }]);
+            let files = copy(state, &[&raw], json!({ "items": items, "pair": true, "xmp": true })).unwrap();
+            assert_eq!(files, [raw, jpg, side].map(|p| p.to_string_lossy().into_owned()));
+        });
+    }
+
+    #[test]
+    fn empty_file_selections_are_rejected_before_publication() {
+        folder(|state, _| {
+            assert!(originals(state, &[], &None).is_err());
+            let request = json!({ "items": [], "xmp": true });
+            assert!(originals(state, &[], &serde_json::from_value(request.clone()).unwrap()).is_err());
+            assert!(copy(state, &[], request).is_err());
         });
     }
 
@@ -292,6 +427,11 @@ mod tests {
             std::os::unix::fs::symlink(dir, dir.join("alias")).unwrap();
             assert!(copy(state, &[&jpg], json!({ "items": [{ "id": jpg, "paths": [jpg] }], "xmp": true })).is_err());
             assert!(checked_photo(state, &dir.join("alias/a.jpg").to_string_lossy()).is_err());
+            let other = dir.join("A.NEF");
+            fs::write(&other, b"data").unwrap();
+            let items = json!([{ "id": other, "paths": [other, jpg] }]);
+            assert!(copy(state, &[&other], json!({ "items": items, "pair": true })).is_ok());
+            assert!(copy(state, &[&other], json!({ "items": items, "pair": true, "xmp": true })).is_err());
         });
     }
 

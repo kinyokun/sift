@@ -10,6 +10,8 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=src/quit.m");
     if target_os == "macos" {
+        println!("cargo:rerun-if-changed=src/handoff/file_clipboard.m");
+        cc::Build::new().file("src/handoff/file_clipboard.m").flag("-fobjc-arc").compile("siftclipboard");
         cc::Build::new().file("src/quit.m").flag("-fobjc-arc").compile("siftquit");
         println!("cargo:rustc-link-lib=framework=AppKit");
     }

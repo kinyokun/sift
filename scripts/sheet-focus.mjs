@@ -123,6 +123,62 @@ try {
     await focused(".preset-name button");
     await key("Escape");
     await focused(".preset-save");
+
+    // Library options and context menus own input without setting store.sheet.
+    // Spy at the store boundary so even a regression cannot delete anything.
+    const cell = p.locator(".cell").first();
+    await cell.click();
+    await p.evaluate(() => {
+      window.calls = [];
+      store.setState({
+        tree: true, subfolder: "",
+        deletePhotos: () => calls.push("delete"),
+        flag: () => calls.push("pick"),
+        stepFolder: (by, close) => calls.push(["navigate", by, close]),
+      });
+      const native = window.__TAURI_INTERNALS__;
+      const invoke = native.invoke.bind(native);
+      native.invoke = async (cmd, args) => {
+        if (!cmd.startsWith("copy_")) return invoke(cmd, args);
+        calls.push(cmd);
+        return 1;
+      };
+      store.getState().setSettings({ alternateKeys: { delete: "SideBack", pick: "SideForward", copyOriginal: "Alt+SideBack" } });
+    });
+    const side = (button, altKey = false) => p.evaluate(async ([button, altKey]) => {
+      // An outside press must not dismiss the popup before mousedown arrives.
+      const target = document.querySelector(".sheet-backdrop") ?? document.body;
+      const init = { button, altKey, bubbles: true, cancelable: true };
+      target.dispatchEvent(new PointerEvent("pointerdown", { ...init, pointerType: "mouse" }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return ["mousedown", "mouseup", "auxclick"].map((type) => {
+        const e = new MouseEvent(type, { ...init, altKey: type === "mousedown" && altKey });
+        (target.isConnected ? target : document.body).dispatchEvent(e);
+        return e.defaultPrevented;
+      });
+    }, [button, altKey]);
+    const protectedPopup = async (selector) => {
+      const popup = p.locator(selector);
+      await popup.waitFor();
+      assert.equal(await p.evaluate(() => store.getState().sheet), null);
+      for (const button of [3, 4]) for (const alt of [false, true]) {
+        assert.deepEqual(await side(button, alt), [true, true, true]);
+        assert.ok(await popup.isVisible());
+      }
+      assert.deepEqual(await p.evaluate(() => calls), []);
+      await key("Escape");
+      await popup.waitFor({ state: "detached" });
+    };
+    await p.locator('.toolbar [aria-label="More"]').click();
+    await p.getByRole("menuitem", { name: "Library view" }).click();
+    await p.getByRole("menuitem", { name: "Customize toolbar" }).click();
+    await protectedPopup(".library-options");
+    await cell.click({ button: "right" });
+    await protectedPopup(".context-menu");
+    // The same events must once again be handled exactly once in the grid.
+    await side(3);
+    await side(4, true);
+    assert.deepEqual(await p.evaluate(() => calls), ["delete", ["navigate", 1, false]]);
   }
   assert.deepEqual(errors, []);
   console.log("Sheet, palette, shortcut editor and keyboard map focus passed.");

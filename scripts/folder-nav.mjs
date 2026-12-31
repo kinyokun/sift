@@ -28,8 +28,14 @@ try {
   const p = await browser.newPage({ viewport: { width: 1320, height: 800 }, locale: "en-US" });
   p.setDefaultTimeout(7000);
   p.on("pageerror", (e) => errors.push(e.message));
-  await p.route(/\/invoke\/(last|load|save)_session$/, (r) =>
-    r.fulfill({ body: "null", contentType: "application/json", headers: { "Access-Control-Allow-Origin": "*" } }));
+  // Sessions contain the folder and its current photo. Navigation history lives only in the tab.
+  const sessions = new Map();
+  await p.route(/\/invoke\/(last|load|save)_session$/, (r) => {
+    const { folder, session } = r.request().postDataJSON() ?? {};
+    if (r.request().url().endsWith("save_session")) sessions.set(folder, session);
+    const data = r.request().url().endsWith("load_session") ? sessions.get(folder) : null;
+    return r.fulfill({ body: JSON.stringify(data ?? null), contentType: "application/json", headers: { "Access-Control-Allow-Origin": "*" } });
+  });
   await p.addInitScript(() => localStorage.setItem("sift.settings", JSON.stringify({ onboarded: true, lang: "en", folderResults: false, stacks: false })));
   await p.goto(dev + "/?bridge=" + bridge + "&platform=macos&pick=" + encodeURIComponent(root));
   await p.locator(".welcome button.primary").click();
@@ -78,6 +84,21 @@ try {
   assert.equal(await here(), trip);
   assert.ok(Math.abs((await top()) - left) <= 1, `back at ${left}, not ${await top()}`);
   assert.equal(await p.evaluate(() => st().cursor), cursor);
+
+  // Restoring a tab keeps its scroll offset, cursor and both directions of history.
+  const openTab = async (dir) => {
+    await p.evaluate((d) => st().openFolder(d), dir);
+    await p.waitForFunction((d) => st().folder === d && !st().loading, dir);
+    await settle();
+  };
+  await openTab(other);
+  assert.equal(await back.getAttribute("aria-label"), "Back to the start page");
+  await openTab(root);
+  assert.equal(await here(), trip);
+  assert.equal(await p.evaluate(() => st().cursor), cursor);
+  assert.ok(Math.abs((await top()) - left) <= 1, "returning to a tab restores the previous scroll offset");
+  assert.ok(await p.evaluate((d) => st().trails[d].past.length > 0, root));
+  await p.evaluate((d) => st().closeTab(d), other);
 
   // Forward again, back twice, and a new way forgets what lay ahead.
   await forward.click();
@@ -179,25 +200,49 @@ try {
   const most = await p.locator(".grid-scroller").evaluate((el) => el.scrollHeight - el.clientHeight);
   assert.ok(Math.abs((await top()) - Math.min(height, most)) <= 2, "at the same height when the photo is gone");
 
-  // Every opened folder has a way of its own, for as long as it is open.
-  await p.evaluate((dir) => st().openFolder(dir), other);
-  await p.waitForFunction((d) => st().folder === d && !st().loading, other);
-  assert.equal(await back.getAttribute("aria-label"), "Back to the start page");
-  await p.evaluate((dir) => st().openFolder(dir), root);
-  await p.waitForFunction((d) => st().folder === d && !st().loading, root);
-  assert.ok(await p.evaluate((d) => st().trails[d].past.length > 0, root));
-  await p.evaluate((d) => st().closeTab(d), other);
-
-  // Without a step before, back goes up, and closes the opened folder at the end.
-  await p.evaluate((d) => { st().closeTab(d); }, root);
-  await p.locator(".welcome").waitFor();
-  assert.deepEqual(await p.evaluate(() => st().trails), {});
-  await p.locator(".welcome button.primary").click();
-  await p.locator(".folder-card").first().waitFor();
-  await p.evaluate(() => st().setSubfolder("2025", true));
-  await back.click();
-  assert.equal(await here(), "");
+  // Closing a background tab discards its navigation caches while the grid stays mounted.
+  const [firstId, lastId] = await p.evaluate(() => {
+    const photos = st().items.filter((i) => i.dir === st().subfolder);
+    return [photos[0].id, photos.at(-1).id];
+  });
+  assert.notEqual(firstId, lastId);
+  await p.evaluate((id) => st().select([], id), lastId);
+  await settle();
+  await p.evaluate((dir) => st().setSubfolder(dir), deep);
+  await openTab(other);
   await p.evaluate((d) => st().closeTab(d), root);
+  assert.deepEqual(await p.evaluate(() => st().trails), {});
+  await openTab(root);
+  await p.evaluate((d) => st().closeTab(d), other);
+  assert.equal(await here(), deep, "the saved session restores the folder but has no history");
+  const parents = ["", "2025", trip, `${trip}/Selects`, `${trip}/Selects/For the family album`, deep];
+  for (const dir of parents.slice(0, -1).reverse()) {
+    await back.click();
+    assert.equal(await here(), dir, "each Back without history goes up another level");
+    if (dir === trip) {
+      assert.equal(await p.evaluate(() => st().cursor), firstId, "closed tab leaves no old cursor behind");
+      await settle();
+      assert.equal(await top(), 0, "closed tab leaves no old scroll offset behind");
+    }
+  }
+  for (const dir of parents.slice(1)) {
+    await forward.click();
+    assert.equal(await here(), dir, "implicit upward steps preserve the full forward chain");
+  }
+
+  // Even if the previous folder disappears, a mouse side button never closes the tab.
+  for (let i = 1; i < parents.length; i++) await back.click();
+  await card("2024");
+  await p.keyboard.press("Meta+ArrowUp");
+  renameSync(join(root, "2024"), join(root, "2024-renamed"));
+  await p.evaluate(() => st().refresh(true));
+  await p.waitForFunction(() => !st().items.some((item) => item.dir.startsWith("2024/")));
+  await side(3);
+  assert.equal(await here(), "");
+  assert.equal(await p.evaluate(() => st().folder), root);
+  assert.deepEqual(await p.evaluate((d) => st().trails[d].past, root), []);
+  await back.click();
+  await p.locator(".welcome").waitFor();
   assert.deepEqual(errors, []);
   console.log("Folder navigation passed");
 } finally {

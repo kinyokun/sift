@@ -4458,7 +4458,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sift"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "arboard",
  "axum",
@@ -4469,10 +4469,12 @@ dependencies = [
  "drag",
  "flate2",
  "futures-util",
+ "gtk",
  "image",
  "percent-encoding",
  "qrcode",
  "rand",
+ "same-file",
  "semver",
  "serde",
  "serde_json",
@@ -4494,7 +4496,7 @@ dependencies = [
 
 [[package]]
 name = "sift-core"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "ab_glyph",
  "cc",
@@ -4523,7 +4525,7 @@ dependencies = [
 
 [[package]]
 name = "sift-delta"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "libc",
  "semver",

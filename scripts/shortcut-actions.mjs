@@ -94,6 +94,33 @@ try {
   const cells = p.locator(".cell");
   const [a, b, hidden] = await cells.evaluateAll((cells) => cells.map((el) => el.dataset.id));
   assert.equal((await copy(p, "copy_image", "Control+c")).path, a);
+  // Both presets move the inspector off Tab. Any bound slot can toggle
+  // it once, even when the operating system repeats a held key.
+  const inspector = () => p.evaluate(() => state().settings.libInspector);
+  const initial = await inspector();
+  for (const id of ["lightroom", "mechanic"]) {
+    await p.evaluate(async (id) => {
+      const { switchKeyProfile } = await import("/src/lib/keyProfiles.ts");
+      state().setSettings(switchKeyProfile(state().settings, id));
+    }, id);
+    await p.keyboard.down("i");
+    await p.keyboard.down("i");
+    await p.keyboard.up("i");
+    assert.equal(await inspector(), !initial);
+    await p.keyboard.press("i");
+    assert.equal(await inspector(), initial);
+  }
+  await p.evaluate(async () => {
+    const { switchKeyProfile } = await import("/src/lib/keyProfiles.ts");
+    state().setSettings({ ...switchKeyProfile(state().settings, "sift"), alternateKeys: { info: "F8" } });
+  });
+  await p.keyboard.press("F8");
+  assert.equal(await inspector(), !initial);
+  await p.evaluate(() => state().setSettings({ alternateKeys: { info: "SideForward" } }));
+  await cells.first().evaluate((cell) => cell.dispatchEvent(new MouseEvent("mousedown", { button: 4, bubbles: true, cancelable: true })));
+  assert.equal(await inspector(), initial);
+  await p.evaluate(() => state().setSettings({ alternateKeys: {} }));
+
   // On QWERTZ the printed Z is the physical KeyY and vice versa.
   await p.evaluate(() => state().turn(state().selection, 1));
   assert.deepEqual(await qwertz(p, "z", "KeyY", { ctrlKey: true }), []);

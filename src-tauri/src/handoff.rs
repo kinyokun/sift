@@ -94,6 +94,8 @@ pub async fn drag_out() -> Result<(), String> {
 
 #[cfg(any(windows, test))]
 mod win_clipboard;
+#[cfg(all(desktop, any(target_os = "linux", test)))]
+mod linux_clipboard;
 #[cfg(desktop)]
 mod companions;
 #[cfg(desktop)]
@@ -180,19 +182,64 @@ pub async fn copy_files(
     originals: Option<companions::Request>,
 ) -> Result<usize, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let files = companions::originals(&window.state::<AppState>(), &paths, &originals)?;
-        put_files(&window, &files)?;
+        let state = window.state::<AppState>();
+        let files = companions::originals(&state, &paths, &originals)?;
+        let before = companions::snapshot(&state, &files)?;
+        publish_originals(&state, &files, &before, || put_files(&window, &files))?;
         Ok(files.len())
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
+/// A disconnected volume, changed sidecar or newly introduced link must
+/// abort the whole batch while the previous clipboard still belongs to its owner.
+#[cfg(desktop)]
+fn publish_originals(
+    state: &AppState,
+    originals: &[String],
+    expected: &[crate::delivery::Identity],
+    publish: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if companions::snapshot(state, originals)? != expected {
+        return Err("Original files changed while copying".into());
+    }
+    publish()
+}
+
+#[cfg(target_os = "macos")]
+fn mac_files(files: &[String]) -> Result<(), String> {
+    use std::ffi::{c_char, CString};
+    extern "C" {
+        fn sift_copy_file_urls(paths: *const *const c_char, count: usize) -> i32;
+    }
+    let names = files.iter().map(|name| CString::new(name.as_str()).map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>()?;
+    let paths: Vec<_> = names.iter().map(|s| s.as_ptr()).collect();
+    // SAFETY: both the array and its NUL-terminated strings live until
+    // the synchronous call returns. AppKit only keeps the NSURL objects.
+    match unsafe { sift_copy_file_urls(paths.as_ptr(), paths.len()) } {
+        1 => Ok(()),
+        _ => Err("Could not copy the file list".into()),
+    }
+}
+
+/// Never use a lossy list conversion. Check even temporary renditions before
+/// publishing, then pass already-absolute paths to the OS in selection order.
 #[cfg(desktop)]
 fn put_files(window: &tauri::WebviewWindow, files: &[String]) -> Result<(), String> {
+    if files.is_empty() || files.iter().any(|p| !Path::new(p).is_absolute() || p.contains('\0')) {
+        return Err("Invalid clipboard file list".into());
+    }
     #[cfg(windows)]
     return win_clipboard::files(window.hwnd().map_err(|e| e.to_string())?.0, files);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    return linux_clipboard::files(window, files);
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window;
+        mac_files(files)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         let _ = window;
         with_clipboard(|clip| clip.set().file_list(files))
@@ -213,15 +260,14 @@ pub async fn copy_rendered_files(
         let originals = companions::collect(&state, &shots, &originals)?;
         let before = companions::snapshot(&state, &originals)?;
         let batch = rendered::prepare(&state, &shots, &originals)?;
-        // A RAW render can take long enough for a removable drive to go away.
-        if companions::snapshot(&state, &originals)? != before {
-            return Err("Original files changed during rendering".into());
-        }
-        let mut files = batch.files().to_vec();
-        files.extend(originals);
-        put_files(&window, &files)?;
+        let count = batch.files().len() + originals.len();
+        publish_originals(&state, &originals, &before, || {
+            let mut files = batch.files().to_vec();
+            files.extend_from_slice(&originals);
+            put_files(&window, &files)
+        })?;
         batch.keep();
-        Ok(files.len())
+        Ok(count)
     })
     .await
     .map_err(|e| e.to_string())?

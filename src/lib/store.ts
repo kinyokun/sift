@@ -31,7 +31,7 @@ import { encodeCurve, isLinear, parseCurve } from "./curve";
 import { changesFor, restoreEdit, withLocalRatings, type Edit, type EditMaps, type RatingEdit } from "./history";
 import { rememberSummary, retainSummaries } from "./recent";
 import { between, clockText, shifted } from "./clocks";
-import { ancestry, hasFolder, nearestFolder, parentDir } from "./folders";
+import { ancestry, hasFolder, nearestFolder } from "./folders";
 import { NO_TRAIL, leave, step, type Trail } from "./trail";
 import { normalizeEditors } from "./editorRules";
 import { loadKeySettings, type KeySettings } from "./keyProfiles";
@@ -432,7 +432,7 @@ type State = {
   subfolder: string | null;
   /** The way through the folders of each folder opened, for as long as it stays open. */
   trails: Record<string, Trail>;
-  /** The folder shown was gone back to, or up to, so the grid is where it was left. */
+  /** Returning to a folder or tab restores the position where the grid was left. */
   returned: boolean;
   items: Item[];
   /** O(1) lookup index kept in lockstep with `items`. */
@@ -559,8 +559,8 @@ type State = {
    * back does not go through. */
   setSubfolder: (subfolder: string | null, passing?: boolean) => void;
   /** Goes to the folder shown before (-1) or after (1) this one. Without one before, back goes up, and from the
-   * opened folder itself to the welcome screen. */
-  stepFolder: (by: -1 | 1) => void;
+   * opened folder itself to the welcome screen unless the input (e.g. a mouse side button) forbids closing. */
+  stepFolder: (by: -1 | 1, allowClose?: boolean) => void;
   /** Switches between the folder tree and every photo of the subfolders together. */
   setFolderView: (view: FolderView) => void;
   setFilter: (filter: FlagFilter) => void;
@@ -1318,10 +1318,14 @@ export const useStore = create<State>((set, get) => {
     tagTouched.clear();
   };
 
+  /** Grid cursors are scoped to each open tab and the folders within it. */
+  const cursors = new Map<string, Map<string, string>>();
   const setTabs = (tabs: FolderTab[]) => {
     get().setSettings({ tabs });
     // A folder closed and opened again starts afresh.
-    set({ trails: Object.fromEntries(Object.entries(get().trails).filter(([path]) => tabs.some((tab) => tab.path === path))) });
+    const open = new Set(tabs.map((tab) => tab.path));
+    for (const path of cursors.keys()) if (!open.has(path)) cursors.delete(path);
+    set({ trails: Object.fromEntries(Object.entries(get().trails).filter(([path]) => open.has(path))) });
   };
   /** Gives folders a tab at the end of the row; one that has a tab keeps its place. */
   const addTabs = (paths: string[], peek = false) => {
@@ -2160,13 +2164,15 @@ export const useStore = create<State>((set, get) => {
     s.notify(redo ? "redone" : "undone");
   }
 
-  /** The photo that had the cursor in each folder of the tree when it was left. */
-  const cursors = new Map<string, string>();
   const showFolder = (dir: string, returned: boolean, trails = get().trails) => {
     const { folder, subfolder, cursor } = get();
-    if (cursor) cursors.set(`${folder}\n${subfolder}`, cursor);
+    if (!folder) return;
+    let positions = cursors.get(folder);
+    if (!positions) cursors.set(folder, positions = new Map());
+    if (cursor) positions.set(subfolder ?? "", cursor);
+    else positions.delete(subfolder ?? "");
     const cells = visibleEntries({ ...get(), subfolder: dir });
-    const kept = returned ? cursors.get(`${folder}\n${dir}`) : undefined;
+    const kept = returned ? positions.get(dir) : undefined;
     const at = cells.find((cell) => cell.id === kept) ?? cells[0];
     set({ subfolder: dir, returned, trails, selection: [], hiddenSelection: [], cursor: at?.id ?? null });
     save();
@@ -2398,6 +2404,7 @@ export const useStore = create<State>((set, get) => {
         folder: path,
         deep: false,
         tree: false,
+        returned: false,
         subfolder: null,
         query: "",
         items: [],
@@ -2480,6 +2487,7 @@ export const useStore = create<State>((set, get) => {
             deep,
             tree,
             subfolder,
+            returned: tree && !file && tabsBefore.some((tab) => tab.path === path),
             flags: baseFlags,
             looks: saved?.looks ?? {},
             exposures: saved?.exposures ?? {},
@@ -2624,6 +2632,7 @@ export const useStore = create<State>((set, get) => {
         localRatings: {},
         deep: false,
         tree: false,
+        returned: false,
         subfolder: null,
         items: [],
         itemById: new Map(),
@@ -2712,15 +2721,17 @@ export const useStore = create<State>((set, get) => {
       showFolder(dir, up, passing || !folder ? undefined : { ...trails, [folder]: leave(trails[folder] ?? NO_TRAIL, here ?? "") });
     },
 
-    stepFolder: (by) => {
+    stepFolder: (by, allowClose = true) => {
       const { tree, folder, subfolder, items, trails } = get();
       if (!folder) return;
       const here = subfolder ?? "";
-      const next = tree ? step(trails[folder] ?? NO_TRAIL, here, by, (dir) => hasFolder(items, dir)) : null;
+      const trail = trails[folder] ?? NO_TRAIL;
+      const next = tree ? step(trail, here, by, (dir) => hasFolder(items, dir)) : null;
       if (next) return showFolder(next.dir, true, { ...trails, [folder]: next.trail });
-      if (by > 0) return;
-      if (tree && here) return get().setSubfolder(parentDir(here));
-      get().closeFolder();
+      // A stale history may be nonempty even though every destination is gone.
+      const branch = by < 0 ? "past" : "future";
+      if (tree && trail[branch].length) set({ trails: { ...trails, [folder]: { ...trail, [branch]: [] } } });
+      if (by < 0 && allowClose) get().closeFolder();
     },
 
     setFolderView: (folderView) => {
@@ -2729,7 +2740,7 @@ export const useStore = create<State>((set, get) => {
       if (!folder || !deep) return;
       const tree = treeFor(deep);
       // Into the tree a folder narrowed to stays the one shown; out of it every photo is.
-      set({ tree, subfolder: tree ? nearestFolder(items, subfolder ?? "") : null, selection: [], hiddenSelection: [], cursor: null });
+      set({ tree, subfolder: tree ? nearestFolder(items, subfolder ?? "") : null, returned: false, selection: [], hiddenSelection: [], cursor: null });
       const first = visibleEntries(get())[0];
       if (first) set({ cursor: first.id });
       save();
