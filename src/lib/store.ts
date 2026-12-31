@@ -32,7 +32,7 @@ import { changesFor, restoreEdit, withLocalRatings, type Edit, type EditMaps, ty
 import { rememberSummary, retainSummaries } from "./recent";
 import { between, clockText, shifted } from "./clocks";
 import { ancestry, hasFolder, nearestFolder } from "./folders";
-import { NO_TRAIL, leave, step, type Trail } from "./trail";
+import { NO_TRAIL, leave, step, type GridSpot, type Trail } from "./trail";
 import { normalizeEditors } from "./editorRules";
 import { loadKeySettings, type KeySettings } from "./keyProfiles";
 import { quarter, turnRect } from "./turn";
@@ -434,6 +434,8 @@ type State = {
   trails: Record<string, Trail>;
   /** Returning to a folder or tab restores the position where the grid was left. */
   returned: boolean;
+  gridSpot: () => GridSpot | undefined;
+  rememberGridSpot: (spot: GridSpot) => void;
   items: Item[];
   /** O(1) lookup index kept in lockstep with `items`. */
   itemById: Map<string, Item>;
@@ -1318,13 +1320,22 @@ export const useStore = create<State>((set, get) => {
     tagTouched.clear();
   };
 
-  /** Grid cursors are scoped to each open tab and the folders within it. */
-  const cursors = new Map<string, Map<string, string>>();
+  // A tab outlives the grid component when another tab closes to the welcome
+  // screen. Keep both positions with the tab, without rendering on each scroll.
+  type Position = { cursor?: string | null; spot?: GridSpot };
+  const positions = new Map<string, Map<string, Position>>();
+  const positionIn = (folder: string, dir: string) => {
+    let tab = positions.get(folder);
+    if (!tab) positions.set(folder, tab = new Map());
+    let entry = tab.get(dir);
+    if (!entry) tab.set(dir, entry = {});
+    return entry;
+  };
   const setTabs = (tabs: FolderTab[]) => {
     get().setSettings({ tabs });
     // A folder closed and opened again starts afresh.
     const open = new Set(tabs.map((tab) => tab.path));
-    for (const path of cursors.keys()) if (!open.has(path)) cursors.delete(path);
+    for (const path of positions.keys()) if (!open.has(path)) positions.delete(path);
     set({ trails: Object.fromEntries(Object.entries(get().trails).filter(([path]) => open.has(path))) });
   };
   /** Gives folders a tab at the end of the row; one that has a tab keeps its place. */
@@ -2167,12 +2178,9 @@ export const useStore = create<State>((set, get) => {
   const showFolder = (dir: string, returned: boolean, trails = get().trails) => {
     const { folder, subfolder, cursor } = get();
     if (!folder) return;
-    let positions = cursors.get(folder);
-    if (!positions) cursors.set(folder, positions = new Map());
-    if (cursor) positions.set(subfolder ?? "", cursor);
-    else positions.delete(subfolder ?? "");
+    positionIn(folder, subfolder ?? "").cursor = cursor;
     const cells = visibleEntries({ ...get(), subfolder: dir });
-    const kept = returned ? positions.get(dir) : undefined;
+    const kept = returned ? positions.get(folder)?.get(dir)?.cursor : undefined;
     const at = cells.find((cell) => cell.id === kept) ?? cells[0];
     set({ subfolder: dir, returned, trails, selection: [], hiddenSelection: [], cursor: at?.id ?? null });
     save();
@@ -2708,6 +2716,15 @@ export const useStore = create<State>((set, get) => {
       return run;
     },
 
+    gridSpot: () => {
+      const { folder, subfolder } = get();
+      return folder ? positions.get(folder)?.get(subfolder ?? "")?.spot : undefined;
+    },
+    rememberGridSpot: (spot) => {
+      const { tree, folder, subfolder, loading } = get();
+      if (tree && folder && !loading) positionIn(folder, subfolder ?? "").spot = spot;
+    },
+
     setSubfolder: (wanted, passing) => {
       const { tree, folder, subfolder: here, trails } = get();
       // In flat mode the sidebar narrows a single grid. Tree navigation opens a different folder.
@@ -2718,6 +2735,7 @@ export const useStore = create<State>((set, get) => {
       const dir = wanted ?? "";
       if (dir === here) return;
       const up = ancestry(here ?? "").includes(dir);
+      if (folder && !up && !passing) delete positionIn(folder, dir).spot;
       showFolder(dir, up, passing || !folder ? undefined : { ...trails, [folder]: leave(trails[folder] ?? NO_TRAIL, here ?? "") });
     },
 

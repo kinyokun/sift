@@ -20,7 +20,7 @@ import { chooseFolder, importPhotos, openFile } from "./Welcome";
 import { FolderTabs } from "./FolderTabs";
 import { FolderCards, folderPath, FolderTree, findFolders, folderMenu } from "./Folders";
 import { folderTree, parentDir } from "../lib/folders";
-import { NO_TRAIL, destination } from "../lib/trail";
+import { NO_TRAIL, destination, type GridSpot } from "../lib/trail";
 import { MAX_PANES } from "./Compare";
 import { BatchInspector, PhotoInspector } from "./Inspector";
 import { lookSource } from "./Pane";
@@ -366,7 +366,6 @@ export function Library() {
       lookSort: st.settings.lookSort,
       keys: st.settings.keys,
       alternateKeys: st.settings.alternateKeys,
-      tabs: st.settings.tabs,
       copyIncludeOriginals: st.settings.copyIncludeOriginals,
       copyAsFiles: st.settings.copyAsFiles,
       twoPass: st.settings.twoPass,
@@ -595,26 +594,16 @@ export function Library() {
   /** Where the grid was put back after a resize; scrolling there names no new photo for the
    * top, or going to full screen and back a few times would creep up the folder. */
   const placed = useRef<number | null>(null);
-  /** Where each folder of the tree was scrolled to: the photo at the top, how far down it, and the way in pixels
-   * for when that photo is gone or the folders above the photos were still in view. */
-  type Spot = { id?: string; part: number; top: number };
-  const spots = useRef(new Map<string, Map<string, Spot>>());
-  useEffect(() => {
-    const open = new Set(s.tabs.map((tab) => tab.path));
-    for (const root of spots.current.keys()) if (!open.has(root)) spots.current.delete(root);
-  }, [s.tabs]);
   /** The spot the grid was just put back to, for as long as nobody scrolls: the folders above the photos may still
    * change their height. */
-  const landed = useRef<(Spot & { at: number }) | null>(null);
+  const landed = useRef<(GridSpot & { at: number }) | null>(null);
   const onScroll = (top: number) => {
     setRow(rowAt(top));
     if (landed.current && Math.abs(top - landed.current.at) >= 1) landed.current = null;
     if (s.tree && s.folder && !s.loading && !landed.current) {
       const at = (top - lead - pad) / pitch;
       const first = at > 0 ? items[Math.floor(at) * cols] : undefined;
-      let folder = spots.current.get(s.folder);
-      if (!folder) spots.current.set(s.folder, folder = new Map());
-      folder.set(s.subfolder ?? "", { id: first?.id, part: first ? at - Math.floor(at) : 0, top });
+      act.rememberGridSpot({ id: first?.id, part: first ? at - Math.floor(at) : 0, top });
     }
     if (placed.current !== null && Math.abs(top - placed.current) < 1) return;
     placed.current = null;
@@ -967,7 +956,7 @@ export function Library() {
   useEffect(() => {
     landed.current = null;
     if (!s.tree || !s.folder || s.loading) return;
-    const saved = s.returned && spots.current.get(s.folder)?.get(s.subfolder ?? "");
+    const saved = s.returned && act.gridSpot();
     // On relaunch we have a saved cursor but no scroll history. Let the
     // normal cursor-following effect above put the photo in view.
     if (s.returned && !saved) return;

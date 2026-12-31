@@ -98,7 +98,21 @@ try {
   assert.equal(await p.evaluate(() => st().cursor), cursor);
   assert.ok(Math.abs((await top()) - left) <= 1, "returning to a tab restores the previous scroll offset");
   assert.ok(await p.evaluate((d) => st().trails[d].past.length > 0, root));
-  await p.evaluate((d) => st().closeTab(d), other);
+  // Going to the welcome screen unmounts the grid, but the other tab is
+  // still open. Keep even a scroll position well away from its cursor.
+  await scroll(1350);
+  await settle();
+  const beforeWelcome = await top();
+  assert.ok(beforeWelcome > 300, "the tab must be scrolled before the grid unmounts");
+  await openTab(other);
+  await back.click();
+  await p.locator(".welcome").waitFor();
+  await p.locator(".folder-tab-name").click();
+  await p.waitForFunction((d) => st().folder === d && !st().loading, root);
+  await settle();
+  assert.equal(await here(), trip);
+  assert.equal(await p.evaluate(() => st().cursor), cursor);
+  assert.ok(Math.abs((await top()) - beforeWelcome) <= 1, `the open tab kept its scroll offset of ${beforeWelcome}, got ${await top()}`);
 
   // Forward again, back twice, and a new way forgets what lay ahead.
   await forward.click();

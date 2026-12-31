@@ -4,6 +4,10 @@ import { parentDir } from "./folders";
  * the folder on screen, `future` starts with the one after it. */
 export type Trail = { past: string[]; future: string[] };
 
+/** The photo at the top and how far down it, or the pixel offset when
+ * there are only folder cards there or that photo has since disappeared. */
+export type GridSpot = { id?: string; part: number; top: number };
+
 const MAX_STEPS = 100;
 export const NO_TRAIL: Trail = { past: [], future: [] };
 
