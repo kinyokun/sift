@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+### 修复
+
+- 复制处理后的 JPEG 文件时，发现渲染所用的原片或生成的文件有变化会中止整批复制。裁剪范围越界时也会停止复制，避免带出裁剪区外的画面。
+- 在区分大小写的磁盘上，修复了目录名仅大小写不同导致的 RAW、JPEG 和实况视频跨目录误配。
+- 从欢迎页返回仍打开的标签页时，网格会恢复到原来的滚动位置。
+- 设置快捷键不会打断删除确认。把 Tab、回车或空格绑定到标记操作后，按键不会同时移动焦点或触发按钮。输入法选字时，方向键和 Esc 留给输入法处理。
+
+### English
+
+- Copying edited JPEG files stops if Sift detects a change to a source photo or a generated file. Copying also stops on an out-of-bounds crop.
+- Fixed RAW, JPEG and Live Photo files being paired across folders whose names differ only in case.
+- Returning to an open tab from the welcome screen restores the grid's scroll position.
+- The Settings shortcut leaves confirmation dialogs open. Reassigned marking keys no longer move focus or activate buttons. Arrow keys and Escape stay with the input method during composition.
+
 ## [0.23.0] - 2026-12-31
 
 ### 文件夹导航
