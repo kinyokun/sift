@@ -1,4 +1,4 @@
-//! Shots that belong together: the frames of one burst, and the frames of a
+//! Shots that belong together: the frames of a burst, a time-lapse, or a
 //! pixel-shift series (with the file merged from them, when it sits beside
 //! them). Each file gives a [`Hint`]; [`group`] turns the hints of a folder
 //! into [`Stack`]s.
@@ -35,11 +35,15 @@ const NUMBER_WRAP: u32 = 10_000;
 /// Largest pause between frames of an AEB or focus-bracketing sequence
 /// (slow tripod HDR exposures can take several seconds per frame).
 const BRACKET_GAP_MS: i64 = 10_000;
+/// Below one second, timing alone is too close to ordinary continuous drive.
+const TIMELAPSE_MIN_MS: i64 = 1_000;
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Burst,
+    /// Consecutive files shot at a regular interval.
+    Timelapse,
     /// Auto exposure, focus, white-balance or aperture bracketing sequence.
     Bracket,
     /// Frames shot with the sensor moved between them, to be merged later.
@@ -53,6 +57,9 @@ pub struct Hint {
     pub camera: Option<String>,
     /// Capture time in milliseconds (an arbitrary but common origin).
     pub time_ms: Option<i64>,
+    /// A recorded fraction, including .000, makes a sub-second comparison possible.
+    #[serde(default)]
+    pub has_subsec: bool,
     /// Series id given by the camera; `None` when it gave none.
     pub series: Option<u32>,
     /// Position inside the series, from 1.
@@ -68,6 +75,9 @@ pub struct Hint {
     /// The number in the file's name ([`file_number`]).
     #[serde(default)]
     pub number: Option<u32>,
+    /// Filename on either side of the counter, including the extension.
+    #[serde(default)]
+    pub pattern: Option<String>,
 }
 
 /// A group of shots, as indices into the list of hints, in shooting order.
@@ -82,6 +92,10 @@ pub struct Stack {
 /// `P1011991.JPG` give 1991, 1991 and 1011991. The longest run of digits counts (the last
 /// of equally long ones), and only one of 3 to 7 digits: longer ones are dates and times.
 pub fn file_number(path: &Path) -> Option<u32> {
+    file_digits(path)?.parse().ok()
+}
+
+fn file_digits(path: &Path) -> Option<&str> {
     let stem = path.file_stem()?.to_str()?;
     let mut best: Option<&str> = None;
     for run in stem.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()) {
@@ -89,7 +103,16 @@ pub fn file_number(path: &Path) -> Option<u32> {
             best = Some(run);
         }
     }
-    best.filter(|b| (3..=7).contains(&b.len()))?.parse().ok()
+    best.filter(|b| (3..=7).contains(&b.len()))
+}
+
+/// A NUL separates the two parts unambiguously (it cannot occur in a filename).
+/// Derive this from the filename again when reloading a folder's cached hints.
+pub fn file_pattern(path: &Path) -> Option<String> {
+    let digits = file_digits(path)?;
+    let (before, after) = path.file_stem()?.to_str()?.rsplit_once(digits)?;
+    let ext = formats::ext_of(path);
+    Some(format!("{before}\0{after}.{ext}"))
 }
 
 /// One burst is a run of file numbers. Frames that interleave in time
@@ -103,12 +126,22 @@ fn lanes(run: Vec<usize>, hints: &[Hint]) -> Vec<Vec<usize>> {
     let mut lanes: Vec<Vec<usize>> = Vec::new();
     for i in run {
         let n = hints[i].number.unwrap_or(0);
-        let step = |lane: &Vec<usize>| {
-            let last = lane.last().and_then(|&j| hints[j].number).unwrap_or(0);
-            if n >= last { n - last } else { n + NUMBER_WRAP - last }
-        };
-        match lanes.iter_mut().filter(|lane| step(lane) <= NUMBER_STEP).min_by_key(|lane| step(lane)) {
-            Some(lane) => lane.push(i),
+        // A different run can fill a long pause in the time-sorted input.
+        // Check the actual neighbours again, including the frame counter.
+        let best = lanes.iter_mut().filter_map(|lane| {
+            let prev = &hints[*lane.last()?];
+            let last = prev.number?;
+            let step = if n >= last {
+                n - last
+            } else if last < NUMBER_WRAP {
+                n + NUMBER_WRAP - last
+            } else {
+                return None;
+            };
+            (step <= NUMBER_STEP && follows(prev, &hints[i])).then_some((step, lane))
+        }).min_by_key(|(step, _)| *step);
+        match best {
+            Some((_, lane)) => lane.push(i),
             None => lanes.push(vec![i]),
         }
     }
@@ -124,19 +157,21 @@ fn days(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
 }
 
-/// Milliseconds of an EXIF date (`YYYY:MM:DD HH:MM:SS`) and its sub-second digits.
-fn time_ms(date: &str, subsec: Option<&str>) -> Option<i64> {
+/// Milliseconds of an EXIF date (`YYYY:MM:DD HH:MM:SS`) and whether it includes a fraction.
+fn capture_time(date: &str, subsec: Option<&str>) -> Option<(i64, bool)> {
     let n: Vec<i64> = date.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).map(|s| s.parse().ok()).collect::<Option<_>>()?;
     let [y, mo, d, h, mi, s] = n[..] else { return None };
-    if y < 1970 || !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
+    if !(1970..=9999).contains(&y) || !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
         return None;
     }
     // "5", "50" and "500" all mean half a second.
-    let frac = subsec.map(str::trim).filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).map_or(0, |s| {
+    let fraction = subsec.map(str::trim).filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+    let frac = fraction.map_or(0, |s| {
         let digits: String = s.chars().chain("000".chars()).take(3).collect();
         digits.parse().unwrap_or(0)
     });
-    Some(((days(y, mo, d) * 24 + h) * 60 + mi) * 60_000 + s * 1000 + frac)
+    let ms = ((days(y, mo, d) * 24 + h) * 60 + mi) * 60_000 + s * 1000 + frac;
+    Some((ms, fraction.is_some()))
 }
 
 /// Nikon: drive mode, series id, frame number and the pixel-shift record.
@@ -314,10 +349,15 @@ fn apple(mn: &MakerNote, hint: &mut Hint) -> Option<()> {
 pub fn hint(p: &Parsed, path: &Path) -> Hint {
     let text = |tag: u16| [&p.exif, &p.ifd0].into_iter().flatten().find_map(|(t, i)| i.get(tag).and_then(|e| t.ascii(e)));
     let (make, model) = (text(0x010F), text(0x0110));
+    // DateTime and SubSecTime describe the last edit. A batch export can
+    // give unrelated photos identical values for both.
+    let capture = text(0x9003).and_then(|d| capture_time(&d, text(0x9291).as_deref()));
     let mut hint = Hint {
-        time_ms: text(0x9003).or_else(|| text(0x0132)).and_then(|d| time_ms(&d, text(0x9291).or_else(|| text(0x9290)).as_deref())),
+        time_ms: capture.map(|(ms, _)| ms),
+        has_subsec: capture.is_some_and(|(_, precise)| precise),
         merged: formats::ext_of(path) == "nefx",
         number: file_number(path),
+        pattern: file_pattern(path),
         ..Hint::default()
     };
     let mn = p.maker.as_ref();
@@ -365,7 +405,7 @@ pub fn hint(p: &Parsed, path: &Path) -> Hint {
     let serial = text(0xA431)
         .map(|s| s.trim().to_string())
         .filter(|s| s.chars().any(|c| c != '0' && c != '-' && c != ' '))
-        .or_else(|| crate::camera::fast_fallbacks(p, make.as_deref()).body_serial);
+        .or_else(|| crate::camera::stack_body_id(p, make.as_deref()?, model.as_deref().unwrap_or_default()));
     hint.camera = match (make, model) {
         (None, None) => None,
         (make, model) => Some(match serial {
@@ -382,10 +422,12 @@ pub fn read(path: &Path) -> Result<Hint> {
 }
 
 /// Whether `b`, the next frame the same camera took after `a`, continues its series.
-fn follows(a: &Hint, b: &Hint, gap: i64) -> bool {
+fn follows(a: &Hint, b: &Hint) -> bool {
     if a.pixel_shift != b.pixel_shift || a.bracket != b.bracket {
         return false;
     }
+    let (Some(start), Some(end)) = (a.time_ms, b.time_ms) else { return false };
+    let gap = end.saturating_sub(start);
     match (a.series, b.series) {
         (Some(x), Some(y)) => x == y && gap <= SERIES_GAP_MS,
         // A camera that numbers its series left this frame out of every one.
@@ -397,14 +439,97 @@ fn follows(a: &Hint, b: &Hint, gap: i64) -> bool {
                 gap <= BRACKET_GAP_MS
             }
         }
-        (None, None) => match (a.continuous, b.continuous) {
-            (Some(false), _) | (_, Some(false)) => false,
-            // Frame numbers start again at 1 with every burst; frames culled
-            // from the middle of one leave gaps in them.
-            _ if a.seq.is_some() && b.seq.is_some() => b.seq > a.seq && gap <= SERIES_GAP_MS,
-            (Some(true), Some(true)) => gap <= CONTINUOUS_GAP_MS,
-            _ => gap <= UNKNOWN_GAP_MS,
+        (None, None) if a.continuous == Some(false) || b.continuous == Some(false) => false,
+        (None, None) => match (a.seq, b.seq) {
+            // Keep slow sequences and culled gaps. A frame with no counter
+            // must not hide a reset between two numbered bursts.
+            (Some(x), Some(y)) => y > x && gap <= SERIES_GAP_MS,
+            (Some(_), None) | (None, Some(_)) if !a.pixel_shift => false,
+            _ if a.continuous == Some(true) && b.continuous == Some(true) => gap <= CONTINUOUS_GAP_MS,
+            _ => a.has_subsec && b.has_subsec && gap <= UNKNOWN_GAP_MS,
         },
+    }
+}
+
+/// Only a consecutive camera counter can support a timing inference. Do
+/// not bridge a change of series, a frame reset, or a missing exposure.
+fn interval_step(a: &Hint, b: &Hint) -> Option<i64> {
+    if a.camera != b.camera || a.pattern != b.pattern || a.series != b.series {
+        return None;
+    }
+    let (n, m) = (a.number?, b.number?);
+    if n.checked_add(1) != Some(m) && !(n == NUMBER_WRAP - 1 && m <= 1) {
+        return None;
+    }
+    match (a.seq, b.seq) {
+        (None, None) => {}
+        (Some(x), Some(y)) if x.checked_add(1) == Some(y) => {}
+        _ => return None,
+    }
+    let gap = b.time_ms?.checked_sub(a.time_ms?)?;
+    (gap >= TIMELAPSE_MIN_MS).then_some(gap)
+}
+
+/// Like digiKam's time-lapse grouping, predict the next exposure from the
+/// mean interval so far. Limit drift to one second, tighter at short intervals
+/// because we apply this automatically even to ordinary single shots.
+fn interval_run(hints: &[Hint], indices: &[usize]) -> usize {
+    if indices.len() < 3 {
+        return 0;
+    }
+    let first = &hints[indices[0]];
+    let Some(start) = first.time_ms else { return 0 };
+    let mut precise = first.has_subsec;
+    let mut count = 1;
+    let mut mean = 0;
+    for &i in &indices[1..] {
+        let frame = &hints[i];
+        let prev = &hints[indices[count - 1]];
+        let Some(gap) = interval_step(prev, frame) else { break };
+        if gap <= CONTINUOUS_GAP_MS && follows(prev, frame) {
+            break;
+        }
+        if count > 1 && (gap - mean).abs() > (mean / 10).min(1_000) {
+            break;
+        }
+        precise &= frame.has_subsec;
+        mean = frame.time_ms.unwrap().saturating_sub(start) / count as i64;
+        count += 1;
+    }
+    // Rounding to whole seconds can easily make three ordinary shots look
+    // equally spaced. Require a longer run for these short, coarse intervals.
+    let minimum = if !precise && mean < 5_000 { 5 } else { 3 };
+    if count >= minimum { count } else { 0 }
+}
+
+fn add_timelapses(hints: &[Hint], mut order: Vec<usize>, stacks: &mut Vec<Stack>) {
+    let mut assigned = vec![false; hints.len()];
+    for stack in stacks.iter_mut() {
+        // Only reclassify a whole camera sequence. Never take just the
+        // regular part, or peel frames off a burst at either end.
+        if stack.kind == Kind::Burst && interval_run(hints, &stack.members) == stack.members.len() {
+            stack.kind = Kind::Timelapse;
+        }
+        for &i in &stack.members {
+            assigned[i] = true;
+        }
+    }
+    order.retain(|&i| {
+        let h = &hints[i];
+        !assigned[i] && h.number.is_some() && !h.bracket && !h.pixel_shift && !h.merged
+    });
+    // Stable sort retains capture order within each camera and naming pattern.
+    order.sort_by_key(|&i| (hints[i].camera.as_deref(), hints[i].pattern.as_deref()));
+    let mut rest = order.as_slice();
+    while rest.len() >= 3 {
+        let count = interval_run(hints, rest);
+        if count > 0 {
+            stacks.push(Stack { kind: Kind::Timelapse, members: rest[..count].to_vec() });
+            rest = &rest[count..];
+        } else {
+            // An unrelated photo may immediately precede the first real frame.
+            rest = &rest[1..];
+        }
     }
 }
 
@@ -427,10 +552,10 @@ pub fn group(hints: &[Hint]) -> Vec<Stack> {
             stacks.push(Stack { kind, members });
         }
     };
-    for i in order {
+    for &i in &order {
         let joins = run.last().is_some_and(|&last| {
             let (a, b) = (&hints[last], &hints[i]);
-            a.camera == b.camera && follows(a, b, b.time_ms.unwrap_or(0) - a.time_ms.unwrap_or(0))
+            a.camera == b.camera && follows(a, b)
         });
         if !joins {
             close(&mut run);
@@ -438,6 +563,7 @@ pub fn group(hints: &[Hint]) -> Vec<Stack> {
         run.push(i);
     }
     close(&mut run);
+    add_timelapses(hints, order, &mut stacks);
     stacks.sort_by_key(|s| s.members.iter().copied().min());
     stacks
 }
@@ -448,7 +574,7 @@ mod tests {
     use crate::af::tests::{bytes, file, ifd, long, shorts, text, Entry};
 
     fn shot(ms: i64) -> Hint {
-        Hint { camera: Some("NIKON Z f".into()), time_ms: Some(ms), ..Hint::default() }
+        Hint { camera: Some("NIKON Z f".into()), time_ms: Some(ms), has_subsec: true, ..Hint::default() }
     }
 
     fn numbered(ms: i64, series: u32, seq: u32) -> Hint {
@@ -457,14 +583,14 @@ mod tests {
 
     #[test]
     fn exif_times_become_milliseconds() {
-        let at = |d, s| time_ms(d, s).unwrap();
+        let at = |d, s| capture_time(d, s).unwrap().0;
         assert_eq!(at("2026:10:27 20:49:39", Some("15")) - at("2026:10:27 20:49:39", Some("03")), 120);
         assert_eq!(at("2026:10:27 20:49:40", Some("5")) - at("2026:10:27 20:49:39", None), 1500);
         assert_eq!(at("2026:03:01 00:00:00", None) - at("2026:02:28 23:59:59", None), 1000);
         assert_eq!(at("2024:03:01 00:00:00", None) - at("2024:02:28 00:00:00", None), 2 * 86_400_000);
         assert_eq!(at("1970:01:01 00:00:01", Some("250")), 1250);
-        assert!(time_ms("0000:00:00 00:00:00", None).is_none());
-        assert!(time_ms("not a date", None).is_none());
+        assert!(capture_time("0000:00:00 00:00:00", None).is_none());
+        assert!(capture_time("not a date", None).is_none());
     }
 
     #[test]
@@ -508,6 +634,36 @@ mod tests {
     }
 
     #[test]
+    fn a_timestamp_alone_needs_original_subseconds_on_both_frames() {
+        let date = "2026:12:01 10:00:00";
+        let photo = |tags: &[Entry]| hint_of(file("Canon", tags, |_| Vec::new()));
+        let at = |ss: &str| photo(&[text(0x9003, date), text(0x9291, ss)]);
+        let whole = photo(&[text(0x9003, date)]);
+        assert!(group(&[whole.clone(), whole.clone()]).is_empty());
+        assert!(group(&[whole.clone(), at("20")]).is_empty());
+        assert!(group(&[at("bad"), at("10")]).is_empty());
+        // A recorded .000 is different from missing precision.
+        assert_eq!(group(&[at("000"), at("20")]).len(), 1);
+        // Whole seconds are still useful when the drive mode is known.
+        let drive = Hint { continuous: Some(true), ..whole };
+        assert_eq!(group(&[drive.clone(), drive]).len(), 1);
+    }
+
+    #[test]
+    fn editing_times_do_not_turn_exports_into_a_burst() {
+        let exported = |capture: bool| {
+            let mut tags = vec![text(0x0132, "2026:12:01 10:00:00"), text(0x9290, "30")];
+            if capture {
+                tags.push(text(0x9003, "2026:11:01 10:00:00"));
+            }
+            hint_of(file("Canon", &tags, |_| Vec::new()))
+        };
+        for capture in [false, true] {
+            assert!(group(&[exported(capture), exported(capture)]).is_empty());
+        }
+    }
+
+    #[test]
     fn two_cameras_shooting_at_once_are_kept_apart() {
         let other = |ms| Hint { camera: Some("Canon EOS R5".into()), ..shot(ms) };
         let stacks = group(&[shot(0), other(50), shot(100), other(150), Hint::default()]);
@@ -526,6 +682,40 @@ mod tests {
         let hints = [frame(&a, 0), frame(&a, 100), frame(&a, 200), frame(&b, 50), frame(&b, 150), frame(&b, 250)];
         let members: Vec<Vec<usize>> = group(&hints).into_iter().map(|s| s.members).collect();
         assert_eq!(members, vec![vec![0, 1, 2], vec![3, 4, 5]]);
+    }
+
+    #[test]
+    fn missing_serial_numbers_do_not_inherit_a_nearby_camera() {
+        let photo = |body: &str, lens: &str| hint_of(file("Canon", &[
+            text(0x0110, "EOS R5"), text(0xA431, body), text(0xA435, lens),
+            text(0x9003, "2026:12:01 10:00:00"), text(0x9291, "20"),
+        ], |_| Vec::new()));
+        let a = photo("001", "ABC");
+        let b = photo("002", "ABC");
+        let unknown = photo("000", "ABC");
+        assert!(group(&[a.clone(), unknown, b.clone()]).is_empty());
+        assert_eq!(group(&[a, b, photo("001", "DEF")]), vec![Stack { kind: Kind::Burst, members: vec![0, 2] }]);
+    }
+
+    #[test]
+    fn internal_body_numbers_are_only_a_fallback() {
+        let panasonic = |id: &str, body: &str| hint_of(file("Panasonic", &[text(0xA431, body)], |at| {
+            let tags = [text(0x0025, id), text(0x0052, "SAME-LENS")];
+            [b"Panasonic\0\0\0".as_slice(), &ifd(&tags, at + 12)].concat()
+        }));
+        assert_ne!(panasonic("ABC123", "000").camera, panasonic("ABC124", "000").camera);
+        assert_eq!(panasonic("ABC123", "123").camera, panasonic("ABC124", "123").camera);
+        assert_eq!(panasonic("000", "000").camera.as_deref(), Some("Panasonic "));
+        let fuji = |id| hint_of(noted("FUJIFILM", b"FUJIFILM\x0C\0\0\0", &[text(0x0010, id)]));
+        assert_ne!(fuji("A1201").camera, fuji("A1202").camera);
+        let sony = |model, value| {
+            let mut record = [0; 160];
+            record[0x88] = value;
+            hint_of(file("SONY", &[text(0x0110, model)], |at| ifd(&[bytes(0x9050, &record)], at)))
+        };
+        assert_ne!(sony("ILCE-7M3", 1).camera, sony("ILCE-7M3", 2).camera);
+        assert_eq!(sony("ILCE-7M3", 0).camera.as_deref(), Some("SONY ILCE-7M3"));
+        assert_eq!(sony("Unknown", 1).camera, sony("Unknown", 2).camera);
     }
 
     #[test]
@@ -557,6 +747,101 @@ mod tests {
         // A frame without a number leaves the run as the clock made it.
         let hints = [frame(0, 1991), frame(30, 2248), Hint { continuous: Some(true), ..shot(60) }];
         assert_eq!(group(&hints).len(), 1);
+    }
+
+    #[test]
+    fn another_run_of_file_numbers_cannot_bridge_a_long_pause() {
+        let frame = |ms, number| Hint { number: Some(number), ..shot(ms) };
+        let hints = [frame(0, 1), frame(370, 5001), frame(710, 2), frame(790, 5002)];
+        assert_eq!(group(&hints), vec![Stack { kind: Kind::Burst, members: vec![1, 3] }]);
+    }
+
+    #[test]
+    fn long_file_numbers_do_not_wrap_like_four_digit_counters() {
+        let frame = |ms, number| Hint { number: Some(number), ..shot(ms) };
+        assert!(group(&[frame(0, 1_011_991), frame(100, 100)]).is_empty());
+        assert!(group(&[frame(0, 1_011_991), frame(100, 1_001_992)]).is_empty());
+        assert_eq!(group(&[frame(0, 1_011_991), frame(100, 1_011_992)]).len(), 1);
+    }
+
+    fn interval_frame(ms: i64, name: &str) -> Hint {
+        let path = Path::new(name);
+        Hint {
+            number: file_number(path),
+            pattern: file_pattern(path),
+            continuous: Some(false),
+            ..shot(ms)
+        }
+    }
+
+    #[test]
+    fn timelapse_needs_three_regular_exposures_and_has_no_short_timeout() {
+        let frame = |ms, n| interval_frame(ms, &format!("IMG_{n:04}.JPG"));
+        let hints = [frame(600_600, 3), frame(0, 1), frame(300_000, 2), frame(900_000, 4)];
+        assert!(group(&hints[1..3]).is_empty());
+        assert_eq!(group(&hints), vec![Stack { kind: Kind::Timelapse, members: vec![1, 2, 0, 3] }]);
+        // Consecutive files alone are not a sequence.
+        assert!(group(&[frame(0, 1), frame(2_000, 2), frame(4_900, 3)]).is_empty());
+        assert!(group(&[frame(0, 1), frame(30_000, 2), frame(61_001, 3)]).is_empty());
+        assert!(group(&[frame(0, 1), frame(30_000, 2), frame(60_000, 4)]).is_empty());
+        assert!(group(&[frame(0, 1), frame(30_000, 2), interval_frame(60_000, "DSC_0003.JPG")]).is_empty());
+        assert!(group(&[frame(0, 1), frame(30_000, 2), interval_frame(60_000, "IMG_0003-1.JPG")]).is_empty());
+        assert!(group(&[frame(0, 1), frame(30_000, 2), interval_frame(60_000, "IMG_0003.CR3")]).is_empty());
+        assert_eq!(group(&[frame(0, 9999), frame(30_000, 1), frame(60_000, 2)])[0].kind, Kind::Timelapse);
+    }
+
+    #[test]
+    fn short_intervals_with_only_second_precision_need_more_evidence() {
+        let frames = [0, 1, 2, 3, 4].map(|s| Hint {
+            has_subsec: false,
+            ..interval_frame(s * 1000, &format!("DSC_{s:04}.jpg"))
+        });
+        assert!(group(&frames[..3]).is_empty());
+        assert_eq!(group(&frames), vec![Stack { kind: Kind::Timelapse, members: (0..5).collect() }]);
+    }
+
+    #[test]
+    fn timelapses_restart_after_an_outlier_or_change_of_cadence() {
+        let times = [0, 5, 35, 65, 95, 315, 435, 555];
+        let hints: Vec<_> = times.iter().enumerate().map(|(i, s)| interval_frame(s * 1_000, &format!("IMG_{i:04}.jpg"))).collect();
+        assert_eq!(group(&hints), vec![
+            Stack { kind: Kind::Timelapse, members: vec![1, 2, 3, 4] },
+            Stack { kind: Kind::Timelapse, members: vec![5, 6, 7] },
+        ]);
+    }
+
+    #[test]
+    fn time_lapses_keep_interleaved_bodies_and_naming_patterns_apart() {
+        let mut hints = Vec::new();
+        for i in 0..3 {
+            let frame = interval_frame(i * 30_000, &format!("IMG_{i:04}.jpg"));
+            hints.push(frame.clone());
+            hints.push(Hint { camera: Some("NIKON Z f #2".into()), ..frame });
+            hints.push(interval_frame(i * 30_000, &format!("DSC_{i:04}.jpg")));
+        }
+        let stacks = group(&hints);
+        assert_eq!(stacks.len(), 3);
+        for (i, s) in stacks.iter().enumerate() {
+            assert_eq!(s.kind, Kind::Timelapse);
+            assert_eq!(s.members, [i, i + 3, i + 6]);
+        }
+    }
+
+    #[test]
+    fn a_timelapse_never_steals_frames_from_a_burst_or_special_series() {
+        let frame = |ms, n| Hint { continuous: Some(true), ..interval_frame(ms, &format!("IMG_{n:04}.JPG")) };
+        let hints = [frame(0, 1), frame(100, 2), frame(30_100, 3), frame(60_100, 4), frame(90_100, 5), frame(120_100, 6), frame(120_200, 7)];
+        assert_eq!(group(&hints), vec![
+            Stack { kind: Kind::Burst, members: vec![0, 1] },
+            Stack { kind: Kind::Timelapse, members: vec![2, 3, 4] },
+            Stack { kind: Kind::Burst, members: vec![5, 6] },
+        ]);
+        let regular = [frame(0, 1), frame(4000, 2), frame(8000, 3)];
+        assert_eq!(group(&regular.clone().map(|h| Hint { bracket: true, ..h }))[0].kind, Kind::Bracket);
+        assert_eq!(group(&regular.map(|h| Hint { pixel_shift: true, series: Some(9), ..h }))[0].kind, Kind::PixelShift);
+        let numbered = |ms, n, id| Hint { seq: Some(n), series: Some(id), ..frame(ms, ms / 30_000) };
+        assert_eq!(group(&[numbered(0, 1, 7), numbered(30_000, 2, 7), numbered(60_000, 3, 7)])[0].kind, Kind::Timelapse);
+        assert_eq!(group(&[numbered(0, 1, 7), numbered(30_000, 2, 7), numbered(60_000, 1, 8)])[0].members, [0, 1]);
     }
 
     fn hint_of(file: Vec<u8>) -> Hint {
@@ -640,6 +925,27 @@ mod tests {
         // Pixel-shift frames shot seconds apart in single-frame mode.
         let shift = |ms, seq| Hint { pixel_shift: true, ..frame(ms, seq) };
         assert_eq!(group(&[shift(0, 1), shift(4000, 2), shift(8000, 3), frame(8300, 1)]), vec![Stack { kind: Kind::PixelShift, members: vec![0, 1, 2] }]);
+    }
+
+    #[test]
+    fn a_missing_frame_counter_cannot_hide_a_restart() {
+        let frame = |ms, seq| Hint { continuous: Some(true), seq, ..shot(ms) };
+        let hints = [frame(0, Some(2)), frame(100, None), frame(200, Some(1)), frame(300, Some(2))];
+        assert_eq!(group(&hints), vec![Stack { kind: Kind::Burst, members: vec![2, 3] }]);
+    }
+
+    #[test]
+    fn slow_numbered_sequences_keep_their_original_interval() {
+        // No fractional timestamp is needed for a camera-numbered sequence.
+        // The limit applies between neighbours, not to the whole sequence.
+        for series in [None, Some(42)] {
+            let frame = |ms, seq| Hint {
+                series, continuous: Some(true), seq: Some(seq), has_subsec: false,
+                ..interval_frame(ms, &format!("DSC_{seq:04}.jpg"))
+            };
+            let hints = [frame(0, 1), frame(50_000, 2), frame(100_000, 3), frame(160_000, 4)];
+            assert_eq!(group(&hints), vec![Stack { kind: Kind::Burst, members: vec![0, 1, 2, 3] }]);
+        }
     }
 
     #[test]

@@ -6,6 +6,7 @@ import { PassPanel, SaveStatus, useSaveStatus } from "./PassPanel";
 import { editIn, editorMenu } from "../lib/editor";
 import { importLooks, lookName, lookPicker, saveCameraLooks } from "../lib/looks";
 import { useLocale, useT } from "../lib/i18n";
+import { stackDisplay } from "../lib/stackDisplay";
 import { configure, libraryFilters, presetFilters, useLibraryTools, type Tool } from "../lib/libraryTools";
 import { availableTools, captionText, LibraryOptions, LibraryTips, toolLabels, type LibraryPanel } from "./LibraryOptions";
 import { RATE_ACTIONS, TAG_ACTIONS, actionFor, heldTooLong, isComposing, isTyping, keyCaps, keyOf, ratingOf, tagOf } from "../lib/shortcuts";
@@ -264,7 +265,7 @@ const Cell = memo(function Cell(props: {
             }}
             onDoubleClick={(e) => e.stopPropagation()}
           >
-            <Icon name={props.stack === "pixelshift" ? "shift" : "stack"} size={12} />
+            <Icon name={stackDisplay[props.stack].icon} size={12} />
             {folded ? props.stackTotal : `${props.stackIndex}/${props.stackTotal}`}
           </button>
         )}
@@ -397,6 +398,7 @@ export function Library() {
       stackOf: st.stackOf,
       expanded: st.expanded,
       stacking: st.settings.stacks,
+      stackTimelapse: st.settings.stackTimelapse,
       stackSeries: st.settings.stackSeries,
       sidebar: st.settings.sidebar,
       sidebarWidth: st.settings.sidebarWidth,
@@ -421,7 +423,7 @@ export function Library() {
   );
   const act = useStore.getState();
   // The cells of the grid; a folded stack is one of them.
-  const items: Entry[] = visibleEntries({ ...s, settings: { sortBy: s.sortBy, sortDesc: s.sortDesc, stacks: s.stacking, stackSeries: s.stackSeries } });
+  const items: Entry[] = visibleEntries({ ...s, settings: { sortBy: s.sortBy, sortDesc: s.sortDesc, stacks: s.stacking, stackTimelapse: s.stackTimelapse, stackSeries: s.stackSeries } });
   const passCounts = useMemo(() => {
     const counts = { unseen: 0, later: 0, decided: 0 };
     if (s.viewing) return counts;
@@ -1278,6 +1280,7 @@ export function Library() {
     { section: t.menuGroups.grouping },
     ...(mobile ? [] : [{ label: t.folderTreeMenu, checked: s.folderView === "tree", onSelect: () => act.setFolderView(s.folderView === "tree" ? "flat" : "tree") } as MenuItem]),
     { label: t.stackPhotos, toggle: true, checked: s.stacking, onSelect: () => act.setSettings({ stacks: !s.stacking }) },
+    { label: t.stackTimelapse, toggle: true, checked: s.stackTimelapse, onSelect: () => act.setSettings({ stackTimelapse: !s.stackTimelapse }) },
     { label: t.stackSeries, toggle: true, checked: s.stackSeries, onSelect: () => act.setSettings({ stackSeries: !s.stackSeries }) },
   ];
 
@@ -2141,8 +2144,8 @@ export function Library() {
                   stackIndex={stack?.index ?? 0}
                   stackTotal={stack?.total ?? 0}
                   stackLabel={!stack ? "" : [
-                    stack.kind === "pixelshift" ? t.pixelShift : stack.kind === "bracket" ? t.bracket : t.burst,
-                    stack.open ? t.stackFold : t.stackOpen(stack.total, stack.kind === "burst"),
+                    t[stackDisplay[stack.kind].label],
+                    stack.open ? t.stackFold : t.stackOpen(stack.total, t[stackDisplay[stack.kind].toggle]),
                   ].join(" · ")}
                   lockedLabel={item.locked ? t.lockedTip(s.info?.platform === "macos") : ""}
                   rating={s.ratings[item.id] || 0}

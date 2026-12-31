@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, imageUrl, type Item, type Sharpness, type StackKind } from "../lib/api";
 import { useT } from "../lib/i18n";
+import { stackDisplay } from "../lib/stackDisplay";
 import { APPLE } from "../lib/shortcuts";
 import { flagOf, turnOf, useStore } from "../lib/store";
 import { IconButton, tipProps } from "../ui/controls";
@@ -187,7 +188,7 @@ export function StackStrip({ kind, frames, current, marks, onChoose, picked = []
   const first = Math.max(0, view.bucket - OVERSCAN);
   const last = Math.min(frames.length, view.bucket + Math.ceil(view.width / PITCH) + OVERSCAN + 1);
   const visible = frames.slice(first, last);
-  const label = kind === "pixelshift" ? t.pixelShift : kind === "bracket" ? t.bracket : t.burst;
+  const label = t[stackDisplay[kind].label];
   const chosen = new Set(picked);
   const click = (e: React.MouseEvent, id: string, idx: number) => {
     if (onPick && (APPLE ? e.metaKey : e.ctrlKey)) {
@@ -204,7 +205,7 @@ export function StackStrip({ kind, frames, current, marks, onChoose, picked = []
   return (
     <div className="stack-strip glass" role="group" aria-label={label}>
       <span className="stack-strip-label">
-        <Icon name={kind === "pixelshift" ? "shift" : "stack"} size={14} />
+        <Icon name={stackDisplay[kind].icon} size={14} />
         {label}
         <b>
           {at + 1}/{frames.length}
@@ -273,7 +274,7 @@ export function StackStrip({ kind, frames, current, marks, onChoose, picked = []
             <IconButton icon="x" size={14} label={t.deselect} onClick={() => onPick([])} />
           </span>
         ) : (
-          <button className="button stack-strip-action" {...tipProps(t.burstPickHint(APPLE ? "⌘" : "Ctrl"))} onClick={() => onPick(frames.map((f) => f.id))}>
+          <button className="button stack-strip-action" {...tipProps(t.stackPickHint(APPLE ? "⌘" : "Ctrl"))} onClick={() => onPick(frames.map((f) => f.id))}>
             {t.selectAll}
           </button>
         ))}

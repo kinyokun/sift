@@ -755,6 +755,42 @@ fn matches_any_prefix(s: &str, prefixes: &[&str]) -> bool {
     })
 }
 
+/// A private key for grouping pictures when EXIF has no body serial.
+/// Internal serials need not match the number printed on the body. Keep
+/// them distinct from that number and out of the displayed EXIF fields.
+pub(crate) fn stack_body_id(p: &Parsed, make: &str, model: &str) -> Option<String> {
+    let mn = p.maker.as_ref()?;
+    let upper = make.to_ascii_uppercase();
+    let internal = if upper.starts_with("FUJIFILM") {
+        let (t, ifd) = crate::af::fuji::maker_ifd(mn)?;
+        clean_serial(t.ascii(ifd.get(0x0010)?)?)?
+    } else if upper.starts_with("PANASONIC") || upper.starts_with("LEICA") {
+        let (t, ifd) = crate::af::panasonic::maker_ifd(mn, &upper)?;
+        clean_serial(t.ascii(ifd.get(0x0025)?)?)?
+    } else if upper.starts_with("SONY") {
+        let (t, ifd) = container::sony_maker_ifd(p)?;
+        let data = t.data(ifd.get(0x9050)?)?;
+        // Sony Tag9050 has several layouts. In particular, the fallback
+        // layout for an unknown model is not evidence of a serial number.
+        let (offset, len) = match sony_tag9050_kind(model, *data.first()?)? {
+            'a' if matches!(model, "ILCE-3000" | "ILCE-3500" | "ILCE-5000" | "ILCE-5100" | "ILCE-6000" | "ILCE-7" | "ILCE-7M2" | "ILCE-7R" | "ILCE-7S") => (0x7c, 4),
+            'b' => (0x88, 6),
+            'c' if model == "ILCE-1" => (0x8a, 6),
+            'c' => (0x88, 6),
+            'd' if matches!(model, "ILCE-6700" | "ILCE-7CM2" | "ILCE-7CR" | "ZV-E1") => (0x38, 6),
+            _ => return None,
+        };
+        let bytes = data.get(offset..offset + len)?;
+        if bytes.iter().all(|&b| b == 0) || bytes.iter().all(|&b| b == 0xff) {
+            return None;
+        }
+        bytes.iter().map(|&b| format!("{:02x}", sony_decipher(b))).collect()
+    } else {
+        return fast_fallbacks(p, Some(make)).body_serial;
+    };
+    Some(format!("internal-{internal}"))
+}
+
 fn read_sony(p: &Parsed, _exif: &Exif, model: &str, d: &mut CameraDetails, _fb: &mut CameraFallbacks) {
     let Some((t, ifd)) = container::sony_maker_ifd(p) else { return };
     let one = |tag: u16| ifd.get(tag).and_then(|e| t.uint(e));

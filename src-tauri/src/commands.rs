@@ -372,9 +372,25 @@ pub fn stacks_of(state: &AppState, paths: &[String]) -> Vec<Stack> {
     if !unread.is_empty() {
         briefs_of(state, &unread, false);
     }
+    // A recursive scan includes every subfolder. A frame in another folder
+    // must not bridge the gap between two bursts here.
+    let mut folders: HashMap<Option<&Path>, Vec<usize>> = HashMap::new();
+    for (i, path) in paths.iter().enumerate() {
+        folders.entry(Path::new(path).parent()).or_default().push(i);
+    }
     let series = state.series.lock().unwrap();
-    let hints: Vec<stack::Hint> = paths.iter().map(|p| series.get(p).cloned().unwrap_or_default()).collect();
-    stack::group(&hints)
+    let mut groups = Vec::new();
+    for indices in folders.into_values().filter(|v| v.len() > 1) {
+        let hints: Vec<_> = indices.iter().map(|&i| series.get(&paths[i]).cloned().unwrap_or_default()).collect();
+        for mut group in stack::group(&hints) {
+            for i in &mut group.members {
+                *i = indices[*i];
+            }
+            groups.push(group);
+        }
+    }
+    groups.sort_by_key(|g| g.members.iter().copied().min());
+    groups
         .into_iter()
         .map(|s| {
             let ids: Vec<String> = s.members.into_iter().map(|i| paths[i].clone()).collect();
@@ -2232,6 +2248,53 @@ mod tests {
         assert_eq!(photo, shot_key(Path::new("Album/Dsc_01.MOV")));
         assert_ne!(photo, shot_key(Path::new("album/DSC_01.NEF")));
         assert_ne!(photo, shot_key(Path::new("album/DSC_01.MOV")));
+    }
+
+    fn stacks_with_times<const N: usize>(paths: &[String; N], times: [i64; N]) -> Vec<Stack> {
+        let root = std::env::temp_dir().join(format!("sift-stacks-{}", rand::random::<u64>()));
+        let state = AppState::new(root.join("cache"), root.join("data"));
+        for (path, ms) in paths.iter().zip(times) {
+            let hint = stack::Hint {
+                camera: Some("NIKON Z f".into()),
+                continuous: Some(true),
+                time_ms: Some(ms),
+                number: stack::file_number(Path::new(path)),
+                ..Default::default()
+            };
+            state.series.lock().unwrap().insert(path.clone(), hint);
+        }
+        stacks_of(&state, paths)
+    }
+
+    #[test]
+    fn stacks_do_not_bridge_gaps_through_another_folder() {
+        let paths = ["A/DSC_0001.JPG", "B/DSC_0002.JPG", "A/DSC_0003.JPG"].map(String::from);
+        assert!(stacks_with_times(&paths, [0, 900, 1800]).is_empty());
+    }
+
+    #[test]
+    fn stacks_keep_interleaved_folders_separate_in_input_order() {
+        let paths = ["B/DSC_0004.JPG", "A/DSC_0001.JPG", "A/DSC_0003.JPG", "B/DSC_0002.JPG"].map(String::from);
+        let stacks = stacks_with_times(&paths, [300, 0, 200, 100]);
+        assert_eq!(stacks.len(), 2);
+        // The first input belongs to B, even though its first frame was shot after A's.
+        assert_eq!(stacks[0].ids, ["B/DSC_0002.JPG", "B/DSC_0004.JPG"]);
+        assert_eq!(stacks[1].ids, ["A/DSC_0001.JPG", "A/DSC_0003.JPG"]);
+    }
+
+    #[test]
+    fn stacks_preserve_copies_in_one_folder() {
+        let dir = std::env::temp_dir().join(format!("sift-stack-copies-{}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        let paths = ["DSC_0001.JPG", "DSC_0001-1.JPG", "DSC_0002.JPG"].map(|name| dir.join(name).to_string_lossy().into_owned());
+        fs::write(&paths[0], b"original").unwrap();
+        fs::write(&paths[1], b"copy").unwrap();
+        let stacks = stacks_with_times(&paths, [0, 0, 100]);
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(stacks.len(), 1);
+        assert_eq!(stacks[0].kind, stack::Kind::Burst);
+        assert_eq!(stacks[0].ids, paths);
+        assert_eq!(stacks[0].copies, HashMap::from([(paths[1].clone(), paths[0].clone())]));
     }
 
     #[test]

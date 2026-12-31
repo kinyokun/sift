@@ -27,8 +27,8 @@ pub const READERS: usize = 32;
 pub const BG_READERS: usize = 6;
 
 /// Bump when what is kept changes, so what was kept earlier is read again.
-const KIND: &str = "briefs5";
-const MAGIC: &[u8; 8] = b"SFTB\x04\x00\x00\x00";
+const KIND: &str = "briefs6";
+const MAGIC: &[u8; 8] = b"SFTB\x05\x00\x00\x00";
 
 // Only HEIF records prior to primary-item / tile / HEVC colour detection
 // need a new read. Keep the log and all other entries in place.
@@ -285,6 +285,7 @@ fn encode_record(name: &str, e: &Entry, rec: &mut Vec<u8>) {
     // stack::Hint
     put_opt_str(rec, &e.series.camera);
     put_opt_i64(rec, e.series.time_ms);
+    rec.push(u8::from(e.series.has_subsec));
     put_opt_u32(rec, e.series.series);
     put_opt_u32(rec, e.series.seq);
     rec.push(u8::from(e.series.pixel_shift));
@@ -433,6 +434,7 @@ fn decode_record(buf: &[u8]) -> Option<(String, Option<Entry>)> {
     }
     let series_camera = r.opt_str()?;
     let time_ms = r.opt_i64()?;
+    let has_subsec = r.u8()? != 0;
     let series_id = r.opt_u32()?;
     let seq = r.opt_u32()?;
     let pixel_shift = r.u8()? != 0;
@@ -445,7 +447,8 @@ fn decode_record(buf: &[u8]) -> Option<(String, Option<Entry>)> {
         _ => return None,
     };
     let number = r.opt_u32()?;
-    let series = stack::Hint { camera: series_camera, time_ms, series: series_id, seq, pixel_shift, bracket, merged, continuous, number };
+    let pattern = stack::file_pattern(Path::new(&name));
+    let series = stack::Hint { camera: series_camera, time_ms, has_subsec, series: series_id, seq, pixel_shift, bracket, merged, continuous, number, pattern };
     let jpeg = r.u8()? != 0;
     let xmp = match r.u8()? {
         0 => None,
@@ -703,13 +706,25 @@ fn split(f: &Path) -> Option<(&Path, Cow<'_, str>)> {
 }
 
 /// The series each file belongs to is kept for `stacks_of`, which needs the whole folder at once.
-fn note_series<'a>(state: &AppState, read: impl Iterator<Item = (&'a String, &'a meta::Brief)>) {
+fn note_series(state: &AppState, paths: &[String], briefs: &[Option<meta::Brief>]) {
     let mut series = state.series.lock().unwrap();
     if series.len() > 50_000 {
         series.clear();
     }
-    for (path, brief) in read {
-        series.insert(path.clone(), brief.series.clone());
+    for (path, brief) in paths.iter().zip(briefs) {
+        let Some(brief) = brief else {
+            // A failed read must not reuse the previous file's burst at this path.
+            series.remove(path);
+            continue;
+        };
+        // Embedded Motion Photos are detected after the scan. Like paired
+        // Live Photos they stand alone, even on the first layout.
+        let hint = if brief.motion_photo {
+            stack::Hint { time_ms: brief.series.time_ms, ..Default::default() }
+        } else {
+            brief.series.clone()
+        };
+        series.insert(path.clone(), hint);
     }
 }
 
@@ -765,7 +780,7 @@ pub fn kept_of_with(state: &AppState, paths: &[String], pair: bool) -> Vec<Optio
         }
     }
 
-    note_series(state, paths.iter().zip(&out).filter_map(|(p, b)| Some((p, b.as_ref()?))));
+    note_series(state, paths, &out);
     out
 }
 
@@ -849,7 +864,7 @@ pub fn briefs_of_with(state: &AppState, paths: &[String], fresh: bool, backgroun
     for (dir, entries) in changed {
         save_batch(&known[dir], entries, revisions[dir]);
     }
-    note_series(state, paths.iter().zip(&out).filter_map(|(p, b)| Some((p, b.as_ref()?))));
+    note_series(state, paths, &out);
     out
 }
 
@@ -888,7 +903,9 @@ mod tests {
         let state = AppState::new(root.join("cache"), root.join("data"));
         state.allow(&root);
         let missing = root.join("missing.nef").to_string_lossy().into_owned();
-        assert!(briefs_of_with(&state, &[missing], false, true, None, true)[0].is_none());
+        state.series.lock().unwrap().insert(missing.clone(), stack::Hint::default());
+        assert!(briefs_of_with(&state, std::slice::from_ref(&missing), false, true, None, true)[0].is_none());
+        assert!(!state.series.lock().unwrap().contains_key(&missing));
         if root.exists() {
             fs::remove_dir_all(root).unwrap();
         }
@@ -1094,6 +1111,25 @@ mod tests {
         persist_changes(&first, vec![("stale.jpg".to_string(), Entry::from_brief((1, 2), &meta::Brief::default()))]);
         assert!(!first.file.exists(), "an older background batch must not repopulate a cleared cache");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cached_burst_hints_keep_subsecond_precision_and_exclude_motion_photos() {
+        let root = std::env::temp_dir().join(format!("sift-motion-{}", rand::random::<u64>()));
+        let state = AppState::new(root.join("cache"), root.join("data"));
+        let paths = ["still.jpg", "motion.jpg", "whole.jpg"].map(String::from);
+        let briefs = paths.each_ref().map(|name| {
+            let series = stack::Hint { camera: Some("Phone".into()), time_ms: Some(1000), has_subsec: name != "whole.jpg", ..Default::default() };
+            let brief = meta::Brief { series, motion_photo: name == "motion.jpg", ..Default::default() };
+            let mut record = Vec::new();
+            encode_record(name, &Entry::from_brief((10, 20), &brief), &mut record);
+            let cached = decode_record(&record[4..]).unwrap().1.unwrap().layout();
+            assert_eq!(cached.series, brief.series);
+            Some(cached)
+        });
+        note_series(&state, &paths, &briefs);
+        assert!(crate::commands::stacks_of(&state, &paths).is_empty());
+        assert_eq!(state.series.lock().unwrap()[&paths[1]].time_ms, Some(1000));
     }
 
     #[test]
