@@ -62,6 +62,29 @@ try {
   const cells = p.locator(".cell");
   await cells.first().click();
   await cells.nth(1).click({ modifiers: ["Shift"] });
+  // The bar for the selected photos stays inside the grid, and the last photos scroll clear of it.
+  for (const lang of ["de", "en", "zh"]) for (const width of [1320, 1100, 900, 760, 640]) {
+    await p.setViewportSize({ width, height: 420 });
+    await p.evaluate((lang) => st().setSettings({ lang, sidebar: true, libInspector: true }), lang);
+    await p.waitForTimeout(250);
+    const wrong = await p.evaluate(() => {
+      const bar = document.querySelector(".selection-bar"), grid = document.querySelector(".grid-scroller");
+      grid.scrollTop = grid.scrollHeight;
+      const area = grid.getBoundingClientRect(), own = bar.getBoundingClientRect();
+      const out = [...bar.querySelectorAll("button")].filter((b) => {
+        const r = b.getBoundingClientRect(), hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+        return r.left < own.left - 0.5 || r.right > own.right + 0.5 || !b.contains(hit) && !b.disabled;
+      }).map((b) => b.ariaLabel || b.textContent);
+      if (own.left < area.left || own.right > area.right) out.push("bar outside the grid");
+      const last = Math.max(...[...document.querySelectorAll(".cell")].map((c) => c.getBoundingClientRect().bottom));
+      if (last > own.top) out.push(`photo under the bar by ${last - own.top}`);
+      return out;
+    });
+    assert.deepEqual(wrong, [], `selection bar, ${lang} at ${width}`);
+    if (lang === "de") await shot(p, `selection-${width}`);
+  }
+  await p.setViewportSize({ width: 1240, height: 760 });
+  await p.evaluate(() => st().setSettings({ lang: "zh", libInspector: false }));
   await more();
   await fits(p, 10);
   await shot(p, "more");

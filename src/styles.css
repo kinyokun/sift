@@ -3853,6 +3853,38 @@ button.sb-twist:hover {
   margin-left: 8px;
 }
 
+/* In rows: what is selected and how to leave, then what to do with it. One row has no room for all of it in a narrow grid. */
+.selection-bar.rows {
+  left: 8px;
+  right: 8px;
+  transform: none;
+  max-width: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 2px;
+  animation: none;
+}
+
+.selection-bar.rows .select-all {
+  margin-left: auto;
+}
+
+.selection-bar.rows .bar-sep {
+  display: none;
+}
+
+/* The first one ends the first row. */
+.selection-bar.rows i.bar-sep:first-of-type {
+  display: block;
+  flex: 0 0 100%;
+  height: 0;
+  margin: 0;
+}
+
+.selection-bar.rows .selection-flags {
+  margin: 0 auto 0 6px;
+}
+
 /* Round marks are flags: the same ticks and crosses the photos carry. */
 .flag-button {
   width: 28px;
@@ -9936,38 +9968,6 @@ textarea.text {
 }
 
 @media (max-width: 700px) {
-  /* Two rows: what is selected and how to leave, then what to do with it. One row has no room for all of it on a phone. */
-  .selection-bar {
-    left: 8px;
-    right: 8px;
-    transform: none;
-    max-width: none;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    row-gap: 2px;
-    animation: none;
-  }
-
-  .selection-bar .select-all {
-    margin-left: auto;
-  }
-
-  .selection-bar .bar-sep {
-    display: none;
-  }
-
-  /* The first one ends the first row. */
-  .selection-bar i.bar-sep:first-of-type {
-    display: block;
-    flex: 0 0 100%;
-    height: 0;
-    margin: 0;
-  }
-
-  .selection-flags {
-    margin: 0 auto 0 6px;
-  }
-
   .look-wall-grid {
     grid-template-columns: repeat(2, 1fr);
     gap: 6px;
