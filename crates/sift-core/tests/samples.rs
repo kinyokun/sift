@@ -264,6 +264,39 @@ fn drive_mode_and_burst_frame_number_match_exiftool() {
         }
     }
 }
+
+#[test]
+fn burst_camera_keys_match_body_ids_in_real_files() {
+    let files = samples();
+    if files.is_empty() {
+        return;
+    }
+    let Ok(out) = Command::new("exiftool")
+        .args(["-T", "-n", "-Model", "-ExifIFD:SerialNumber", "-Olympus:SerialNumber", "-Pentax:SerialNumber", "-MakerNotes:InternalSerialNumber"])
+        .args(&files).output() else { return };
+    let rows = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(rows.lines().count(), files.len());
+    for (f, row) in files.iter().zip(rows.lines()) {
+        let ext = formats::ext_of(f);
+        let tags: Vec<_> = row.split('\t').collect();
+        let [model, exif, olympus, pentax, internal] = tags[..] else { panic!("missing fields: {}", name(f)) };
+        let present = |id: &str| id.chars().any(|c| !matches!(c, '0' | '-' | ' '));
+        let suffix = if let Some(body) = [exif, olympus, pentax].into_iter().find(|id| present(id)) {
+            format!(" #{body}")
+        } else if present(internal) && matches!(ext.as_str(), "rw2" | "rwl" | "raf") {
+            format!(" #internal-{internal}")
+        } else if present(internal) && matches!(model, "ILCE-6000" | "ILCE-6500" | "ILCE-7CM2" | "ILCE-7M3" | "ILCE-7M4") {
+            // These five files cover all four Sony Tag9050 layouts.
+            let id: String = internal.split_whitespace().map(|s| format!("{:02x}", s.parse::<u8>().unwrap())).collect();
+            format!(" #internal-{id}")
+        } else {
+            continue;
+        };
+        let camera = stack::read(f).unwrap().camera.unwrap();
+        assert!(camera.ends_with(&suffix), "body ID mismatch: {}", name(f));
+    }
+}
+
 /// The level as ExifTool reads it, roll clockwise and pitch upward.
 #[test]
 fn level_matches_exiftool() {
