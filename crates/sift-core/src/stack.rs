@@ -1,4 +1,4 @@
-//! Shots that belong together: the frames of one burst, and the frames of a
+//! Shots that belong together: the frames of a burst, a time-lapse, or a
 //! pixel-shift series (with the file merged from them, when it sits beside
 //! them). Each file gives a [`Hint`]; [`group`] turns the hints of a folder
 //! into [`Stack`]s.
@@ -35,11 +35,15 @@ const NUMBER_WRAP: u32 = 10_000;
 /// Largest pause between frames of an AEB or focus-bracketing sequence
 /// (slow tripod HDR exposures can take several seconds per frame).
 const BRACKET_GAP_MS: i64 = 10_000;
+/// Below one second, timing alone is too close to ordinary continuous drive.
+const TIMELAPSE_MIN_MS: i64 = 1_000;
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Burst,
+    /// Consecutive files shot at a regular interval.
+    Timelapse,
     /// Auto exposure, focus, white-balance or aperture bracketing sequence.
     Bracket,
     /// Frames shot with the sensor moved between them, to be merged later.
@@ -71,6 +75,9 @@ pub struct Hint {
     /// The number in the file's name ([`file_number`]).
     #[serde(default)]
     pub number: Option<u32>,
+    /// Filename on either side of the counter, including the extension.
+    #[serde(default)]
+    pub pattern: Option<String>,
 }
 
 /// A group of shots, as indices into the list of hints, in shooting order.
@@ -85,6 +92,10 @@ pub struct Stack {
 /// `P1011991.JPG` give 1991, 1991 and 1011991. The longest run of digits counts (the last
 /// of equally long ones), and only one of 3 to 7 digits: longer ones are dates and times.
 pub fn file_number(path: &Path) -> Option<u32> {
+    file_digits(path)?.parse().ok()
+}
+
+fn file_digits(path: &Path) -> Option<&str> {
     let stem = path.file_stem()?.to_str()?;
     let mut best: Option<&str> = None;
     for run in stem.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()) {
@@ -92,7 +103,16 @@ pub fn file_number(path: &Path) -> Option<u32> {
             best = Some(run);
         }
     }
-    best.filter(|b| (3..=7).contains(&b.len()))?.parse().ok()
+    best.filter(|b| (3..=7).contains(&b.len()))
+}
+
+/// A NUL separates the two parts unambiguously (it cannot occur in a filename).
+/// Derive this from the filename again when reloading a folder's cached hints.
+pub fn file_pattern(path: &Path) -> Option<String> {
+    let digits = file_digits(path)?;
+    let (before, after) = path.file_stem()?.to_str()?.rsplit_once(digits)?;
+    let ext = formats::ext_of(path);
+    Some(format!("{before}\0{after}.{ext}"))
 }
 
 /// One burst is a run of file numbers. Frames that interleave in time
@@ -337,6 +357,7 @@ pub fn hint(p: &Parsed, path: &Path) -> Hint {
         has_subsec: capture.is_some_and(|(_, precise)| precise),
         merged: formats::ext_of(path) == "nefx",
         number: file_number(path),
+        pattern: file_pattern(path),
         ..Hint::default()
     };
     let mn = p.maker.as_ref();
@@ -430,6 +451,88 @@ fn follows(a: &Hint, b: &Hint) -> bool {
     }
 }
 
+/// Only a consecutive camera counter can support a timing inference. Do
+/// not bridge a change of series, a frame reset, or a missing exposure.
+fn interval_step(a: &Hint, b: &Hint) -> Option<i64> {
+    if a.camera != b.camera || a.pattern != b.pattern || a.series != b.series {
+        return None;
+    }
+    let (n, m) = (a.number?, b.number?);
+    if n.checked_add(1) != Some(m) && !(n == NUMBER_WRAP - 1 && m <= 1) {
+        return None;
+    }
+    match (a.seq, b.seq) {
+        (None, None) => {}
+        (Some(x), Some(y)) if x.checked_add(1) == Some(y) => {}
+        _ => return None,
+    }
+    let gap = b.time_ms?.checked_sub(a.time_ms?)?;
+    (gap >= TIMELAPSE_MIN_MS).then_some(gap)
+}
+
+/// Like digiKam's time-lapse grouping, predict the next exposure from the
+/// mean interval so far. Limit drift to one second, tighter at short intervals
+/// because we apply this automatically even to ordinary single shots.
+fn interval_run(hints: &[Hint], indices: &[usize]) -> usize {
+    if indices.len() < 3 {
+        return 0;
+    }
+    let first = &hints[indices[0]];
+    let Some(start) = first.time_ms else { return 0 };
+    let mut precise = first.has_subsec;
+    let mut count = 1;
+    let mut mean = 0;
+    for &i in &indices[1..] {
+        let frame = &hints[i];
+        let prev = &hints[indices[count - 1]];
+        let Some(gap) = interval_step(prev, frame) else { break };
+        if gap <= CONTINUOUS_GAP_MS && follows(prev, frame) {
+            break;
+        }
+        if count > 1 && (gap - mean).abs() > (mean / 10).min(1_000) {
+            break;
+        }
+        precise &= frame.has_subsec;
+        mean = frame.time_ms.unwrap().saturating_sub(start) / count as i64;
+        count += 1;
+    }
+    // Rounding to whole seconds can easily make three ordinary shots look
+    // equally spaced. Require a longer run for these short, coarse intervals.
+    let minimum = if !precise && mean < 5_000 { 5 } else { 3 };
+    if count >= minimum { count } else { 0 }
+}
+
+fn add_timelapses(hints: &[Hint], mut order: Vec<usize>, stacks: &mut Vec<Stack>) {
+    let mut assigned = vec![false; hints.len()];
+    for stack in stacks.iter_mut() {
+        // Only reclassify a whole camera sequence. Never take just the
+        // regular part, or peel frames off a burst at either end.
+        if stack.kind == Kind::Burst && interval_run(hints, &stack.members) == stack.members.len() {
+            stack.kind = Kind::Timelapse;
+        }
+        for &i in &stack.members {
+            assigned[i] = true;
+        }
+    }
+    order.retain(|&i| {
+        let h = &hints[i];
+        !assigned[i] && h.number.is_some() && !h.bracket && !h.pixel_shift && !h.merged
+    });
+    // Stable sort retains capture order within each camera and naming pattern.
+    order.sort_by_key(|&i| (hints[i].camera.as_deref(), hints[i].pattern.as_deref()));
+    let mut rest = order.as_slice();
+    while rest.len() >= 3 {
+        let count = interval_run(hints, rest);
+        if count > 0 {
+            stacks.push(Stack { kind: Kind::Timelapse, members: rest[..count].to_vec() });
+            rest = &rest[count..];
+        } else {
+            // An unrelated photo may immediately precede the first real frame.
+            rest = &rest[1..];
+        }
+    }
+}
+
 /// Groups the shots of a folder. Shots that stand alone are in no stack.
 pub fn group(hints: &[Hint]) -> Vec<Stack> {
     let mut order: Vec<usize> = (0..hints.len()).filter(|&i| hints[i].time_ms.is_some() && hints[i].camera.is_some()).collect();
@@ -449,7 +552,7 @@ pub fn group(hints: &[Hint]) -> Vec<Stack> {
             stacks.push(Stack { kind, members });
         }
     };
-    for i in order {
+    for &i in &order {
         let joins = run.last().is_some_and(|&last| {
             let (a, b) = (&hints[last], &hints[i]);
             a.camera == b.camera && follows(a, b)
@@ -460,6 +563,7 @@ pub fn group(hints: &[Hint]) -> Vec<Stack> {
         run.push(i);
     }
     close(&mut run);
+    add_timelapses(hints, order, &mut stacks);
     stacks.sort_by_key(|s| s.members.iter().copied().min());
     stacks
 }
@@ -660,6 +764,86 @@ mod tests {
         assert_eq!(group(&[frame(0, 1_011_991), frame(100, 1_011_992)]).len(), 1);
     }
 
+    fn interval_frame(ms: i64, name: &str) -> Hint {
+        let path = Path::new(name);
+        Hint {
+            number: file_number(path),
+            pattern: file_pattern(path),
+            continuous: Some(false),
+            ..shot(ms)
+        }
+    }
+
+    #[test]
+    fn timelapse_needs_three_regular_exposures_and_has_no_short_timeout() {
+        let frame = |ms, n| interval_frame(ms, &format!("IMG_{n:04}.JPG"));
+        let hints = [frame(600_600, 3), frame(0, 1), frame(300_000, 2), frame(900_000, 4)];
+        assert!(group(&hints[1..3]).is_empty());
+        assert_eq!(group(&hints), vec![Stack { kind: Kind::Timelapse, members: vec![1, 2, 0, 3] }]);
+        // Consecutive files alone are not a sequence.
+        assert!(group(&[frame(0, 1), frame(2_000, 2), frame(4_900, 3)]).is_empty());
+        assert!(group(&[frame(0, 1), frame(30_000, 2), frame(61_001, 3)]).is_empty());
+        assert!(group(&[frame(0, 1), frame(30_000, 2), frame(60_000, 4)]).is_empty());
+        assert!(group(&[frame(0, 1), frame(30_000, 2), interval_frame(60_000, "DSC_0003.JPG")]).is_empty());
+        assert!(group(&[frame(0, 1), frame(30_000, 2), interval_frame(60_000, "IMG_0003-1.JPG")]).is_empty());
+        assert!(group(&[frame(0, 1), frame(30_000, 2), interval_frame(60_000, "IMG_0003.CR3")]).is_empty());
+        assert_eq!(group(&[frame(0, 9999), frame(30_000, 1), frame(60_000, 2)])[0].kind, Kind::Timelapse);
+    }
+
+    #[test]
+    fn short_intervals_with_only_second_precision_need_more_evidence() {
+        let frames = [0, 1, 2, 3, 4].map(|s| Hint {
+            has_subsec: false,
+            ..interval_frame(s * 1000, &format!("DSC_{s:04}.jpg"))
+        });
+        assert!(group(&frames[..3]).is_empty());
+        assert_eq!(group(&frames), vec![Stack { kind: Kind::Timelapse, members: (0..5).collect() }]);
+    }
+
+    #[test]
+    fn timelapses_restart_after_an_outlier_or_change_of_cadence() {
+        let times = [0, 5, 35, 65, 95, 315, 435, 555];
+        let hints: Vec<_> = times.iter().enumerate().map(|(i, s)| interval_frame(s * 1_000, &format!("IMG_{i:04}.jpg"))).collect();
+        assert_eq!(group(&hints), vec![
+            Stack { kind: Kind::Timelapse, members: vec![1, 2, 3, 4] },
+            Stack { kind: Kind::Timelapse, members: vec![5, 6, 7] },
+        ]);
+    }
+
+    #[test]
+    fn time_lapses_keep_interleaved_bodies_and_naming_patterns_apart() {
+        let mut hints = Vec::new();
+        for i in 0..3 {
+            let frame = interval_frame(i * 30_000, &format!("IMG_{i:04}.jpg"));
+            hints.push(frame.clone());
+            hints.push(Hint { camera: Some("NIKON Z f #2".into()), ..frame });
+            hints.push(interval_frame(i * 30_000, &format!("DSC_{i:04}.jpg")));
+        }
+        let stacks = group(&hints);
+        assert_eq!(stacks.len(), 3);
+        for (i, s) in stacks.iter().enumerate() {
+            assert_eq!(s.kind, Kind::Timelapse);
+            assert_eq!(s.members, [i, i + 3, i + 6]);
+        }
+    }
+
+    #[test]
+    fn a_timelapse_never_steals_frames_from_a_burst_or_special_series() {
+        let frame = |ms, n| Hint { continuous: Some(true), ..interval_frame(ms, &format!("IMG_{n:04}.JPG")) };
+        let hints = [frame(0, 1), frame(100, 2), frame(30_100, 3), frame(60_100, 4), frame(90_100, 5), frame(120_100, 6), frame(120_200, 7)];
+        assert_eq!(group(&hints), vec![
+            Stack { kind: Kind::Burst, members: vec![0, 1] },
+            Stack { kind: Kind::Timelapse, members: vec![2, 3, 4] },
+            Stack { kind: Kind::Burst, members: vec![5, 6] },
+        ]);
+        let regular = [frame(0, 1), frame(4000, 2), frame(8000, 3)];
+        assert_eq!(group(&regular.clone().map(|h| Hint { bracket: true, ..h }))[0].kind, Kind::Bracket);
+        assert_eq!(group(&regular.map(|h| Hint { pixel_shift: true, series: Some(9), ..h }))[0].kind, Kind::PixelShift);
+        let numbered = |ms, n, id| Hint { seq: Some(n), series: Some(id), ..frame(ms, ms / 30_000) };
+        assert_eq!(group(&[numbered(0, 1, 7), numbered(30_000, 2, 7), numbered(60_000, 3, 7)])[0].kind, Kind::Timelapse);
+        assert_eq!(group(&[numbered(0, 1, 7), numbered(30_000, 2, 7), numbered(60_000, 1, 8)])[0].members, [0, 1]);
+    }
+
     fn hint_of(file: Vec<u8>) -> Hint {
         let src = Src::mem(file);
         hint(&container::parse_metadata(&src), Path::new("frame"))
@@ -755,7 +939,10 @@ mod tests {
         // No fractional timestamp is needed for a camera-numbered sequence.
         // The limit applies between neighbours, not to the whole sequence.
         for series in [None, Some(42)] {
-            let frame = |ms, seq| Hint { series, continuous: Some(true), seq: Some(seq), has_subsec: false, ..shot(ms) };
+            let frame = |ms, seq| Hint {
+                series, continuous: Some(true), seq: Some(seq), has_subsec: false,
+                ..interval_frame(ms, &format!("DSC_{seq:04}.jpg"))
+            };
             let hints = [frame(0, 1), frame(50_000, 2), frame(100_000, 3), frame(160_000, 4)];
             assert_eq!(group(&hints), vec![Stack { kind: Kind::Burst, members: vec![0, 1, 2, 3] }]);
         }

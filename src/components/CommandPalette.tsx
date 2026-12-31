@@ -269,6 +269,15 @@ export function CommandPalette() {
             run: () => st.setSettings({ stacks: !settings.stacks }),
           },
           {
+            id: "toggle-timelapse",
+            group: t.commandGroupView,
+            label: t.stackTimelapse,
+            icon: "timelapse",
+            active: settings.stackTimelapse,
+            keywords: "stack unstack fold collapse expand time lapse timelapse interval Zeitraffer 延时摄影 间隔拍摄 缩时摄影 展开",
+            run: () => st.setSettings({ stackTimelapse: !settings.stackTimelapse }),
+          },
+          {
             id: "toggle-series",
             group: t.commandGroupView,
             label: t.stackSeries,

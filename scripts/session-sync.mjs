@@ -683,9 +683,8 @@ test("long navigation sessions checkpoint even without a pause in navigation", a
   assert.equal(saves.at(-1).session.workspace.pass.stage,"unseen");
 });
 
-// #32: the first two pairs are bursts, then a bracket and a pixel-shift series.
 // Check the frames a batch action receives, not just the selected cell IDs.
-async function stackGrid(t, folded = true) {
+async function stackGrid(t, folded = true, kinds = ["burst", "burst", "bracket", "pixelshift"]) {
   const previous = state(), originalApi = { ...api };
   t.after(() => {
     Object.assign(api, originalApi);
@@ -693,12 +692,16 @@ async function stackGrid(t, folded = true) {
   });
   const { advance, saves } = setup(t);
   const { framesOf, visibleEntries } = await import("../src/lib/store.ts");
-  const photos = Array.from({ length: 8 }, (_, i) => photo(i));
+  const photos = [];
+  const groups = kinds.map((kind) => {
+    const frames = Array.from({ length: kind === "timelapse" ? 3 : 2 }, (_, i) => photo(photos.length + i));
+    photos.push(...frames);
+    return { kind, ids: frames.map((it) => it.id) };
+  });
   const id = (i) => photos[i].id;
   api.scanFolder = async () => photos;
-  api.groupShots = async () => ["burst", "burst", "bracket", "pixelshift"].map((kind, i) =>
-    ({ kind, ids: [id(2 * i), id(2 * i + 1)] }));
-  useStore.setState({ toast: null, settings: { ...state().settings, stacks: folded, stackSeries: folded, keepSelectionOnFilter: false } });
+  api.groupShots = async () => groups;
+  useStore.setState({ toast: null, settings: { ...state().settings, stacks: folded, stackTimelapse: folded, stackSeries: folded, keepSelectionOnFilter: false } });
   await state().openFolder(folder);
   const check = (sizes, selected) => {
     const cells = visibleEntries(state());
@@ -715,6 +718,38 @@ async function stackGrid(t, folded = true) {
   };
   return { check, reopen, advance, select: (...indices) => state().select(indices.map(id)), toggle: (first) => state().toggleStack(id(first)) };
 }
+
+test("time-lapse folding works alone and keeps the same batch targets as other switches change", async (t) => {
+  const { check, select, reopen, advance } = await stackGrid(t, false, ["burst", "bracket", "timelapse"]);
+  const frames = [4, 5, 6];
+  select(...frames);
+  await advance(300);
+  state().setSettings({ stackTimelapse: true });
+  check([1, 1, 1, 1, 3], frames);
+  await reopen();
+  check([1, 1, 1, 1, 3], frames);
+  state().setSettings({ stacks: true });
+  check([2, 1, 1, 3], frames);
+  state().setSettings({ stackSeries: true });
+  check([2, 2, 3], frames);
+  state().setSettings({ stackTimelapse: false });
+  check([2, 2, 1, 1, 1], frames);
+  select(5);
+  state().setSettings({ stackTimelapse: true });
+  check([2, 2, 1, 1, 1], [5]);
+  assert.equal(state().toast?.text, "stackSelection");
+});
+
+test("clearing a filter does not add a hidden time-lapse frame to the selection", async (t) => {
+  const { check, select } = await stackGrid(t, false, ["timelapse"]);
+  state().setSettings({ stackTimelapse: true, keepSelectionOnFilter: true });
+  useStore.setState({ later: { "1.jpg": 1, "2.jpg": 1 } });
+  state().setFilter("later");
+  select(1);
+  check([2], [1, 2]);
+  state().setFilter("all");
+  check([1, 1, 1], [1, 2]);
+});
 
 test("#32 burst and series switches are independent and keep whole selections through a reload", async (t) => {
   const { check, select, reopen, advance } = await stackGrid(t);

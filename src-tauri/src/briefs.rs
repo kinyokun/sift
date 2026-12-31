@@ -447,7 +447,8 @@ fn decode_record(buf: &[u8]) -> Option<(String, Option<Entry>)> {
         _ => return None,
     };
     let number = r.opt_u32()?;
-    let series = stack::Hint { camera: series_camera, time_ms, has_subsec, series: series_id, seq, pixel_shift, bracket, merged, continuous, number };
+    let pattern = stack::file_pattern(Path::new(&name));
+    let series = stack::Hint { camera: series_camera, time_ms, has_subsec, series: series_id, seq, pixel_shift, bracket, merged, continuous, number, pattern };
     let jpeg = r.u8()? != 0;
     let xmp = match r.u8()? {
         0 => None,

@@ -24,8 +24,8 @@ export type ClipboardOriginals = {
   items: Pick<Item, "id" | "paths" | "live">[]; pair: boolean; live: boolean; xmp: boolean;
 };
 
-/** Shots that belong together: a burst, a bracketing sequence, or a pixel-shift series. */
-export type StackKind = "burst" | "bracket" | "pixelshift";
+/** Shots that belong together in the grid and viewer. */
+export type StackKind = "burst" | "timelapse" | "bracket" | "pixelshift";
 /** `copies` maps a member that is a second copy of an exposure to the member it repeats. */
 export type Stack = { kind: StackKind; ids: string[]; copies?: Record<string, string> };
 

@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+## [0.23.2] - 2026-12-31
+
+### 连拍与延时摄影
+
+- 延时摄影有了独立的时钟标记。在「排序与分组」中，可以分别开关「折叠连拍照片」与「折叠延时摄影」。升级时，延时摄影沿用原来的连拍折叠设置。
+- 同一文件夹、同一相机拍摄的照片，文件编号连续、拍摄间隔稳定且至少有 3 张时，可识别为延时序列。每隔几分钟拍一张也能分组。
+- 减少跨文件夹、多机同时拍摄和批量导出照片的连拍误分组。部分富士、松下、徕卡和索尼相机缺少标准机身序列号时，可使用厂商记录的内部机身编号。感谢 [@gz16szh](https://github.com/gz16szh) 反馈连拍误分组问题（[#62](https://github.com/kinyokun/sift/issues/62)）。
+
+### English
+
+- Time-lapse sequences now have a clock badge. In **Sort & group**, switch **Stack bursts** and **Stack time-lapse sequences** on or off independently. The new switch starts with your previous burst setting.
+- Sift can group three or more consecutively numbered photos taken at a steady interval by the same camera in the same folder, even when frames are minutes apart.
+- Fewer unrelated photos are grouped across folders, simultaneous shoots and batch exports. For some Fujifilm, Panasonic, Leica and Sony cameras, Sift can use an internal body identifier when the standard serial number is missing. Thanks to [@gz16szh](https://github.com/gz16szh) for reporting [#62](https://github.com/kinyokun/sift/issues/62).
+
 ## [0.23.1] - 2026-12-31
 
 ### 界面

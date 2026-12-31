@@ -201,6 +201,8 @@ export type Settings = KeySettings & {
   folderCardsHidden?: boolean;
   /** Show a burst as one cell in the grid. */
   stacks: boolean;
+  /** Fold time-lapse sequences independently of bursts. */
+  stackTimelapse: boolean;
   /** Fold brackets and pixel-shift series independently of bursts. */
   stackSeries: boolean;
   /** Write the still of a Live Photo as HEIC instead of JPEG. */
@@ -327,6 +329,7 @@ const defaults: Settings = {
   preferRaw: false,
   folderView: "tree",
   stacks: true,
+  stackTimelapse: true,
   stackSeries: true,
   liveHeif: false,
   liveRaw: false,
@@ -394,6 +397,8 @@ function loadSettings(): Settings {
     };
     // Through 0.19.0 the same preference controlled all three kinds of sequence.
     if (typeof saved.stackSeries !== "boolean") loaded.stackSeries = loaded.stacks;
+    // Time-lapses previously shared the burst switch. Keep the user's choice on upgrade.
+    if (typeof saved.stackTimelapse !== "boolean") loaded.stackTimelapse = loaded.stacks;
     Object.assign(loaded, normalizeEditors(loaded));
     applyTheme(loaded.theme);
     return loaded;
@@ -775,11 +780,17 @@ type Shown = Pick<State, "items" | "filter" | "starFilter" | "hdr" | "hdrOnly" |
   lensFilter?: string | null;
   focalFilter?: FocalBand | null;
   typeFilter?: TypeFilter;
-  settings: Pick<Settings, "sortBy" | "sortDesc" | "stacks" | "stackSeries">;
+  settings: Pick<Settings, "sortBy" | "sortDesc" | "stacks" | "stackTimelapse" | "stackSeries">;
 };
 
-export function stackEnabled(kind: StackKind, settings: Pick<Settings, "stacks" | "stackSeries">): boolean {
-  return kind === "burst" ? settings.stacks : settings.stackSeries;
+export function stackEnabled(kind: StackKind, settings: Pick<Settings, "stacks" | "stackTimelapse" | "stackSeries">): boolean {
+  if (kind === "burst") return settings.stacks;
+  if (kind === "timelapse") return settings.stackTimelapse;
+  return settings.stackSeries;
+}
+
+function stacking(s: Shown): boolean {
+  return s.stacks.length > 0 && (s.settings.stacks || s.settings.stackTimelapse || s.settings.stackSeries);
 }
 
 /** The frame a folded stack shows: a pick, else the best rated, else the first that is not rejected. */
@@ -854,12 +865,12 @@ export function matching(s: Omit<Shown, "settings">): Item[] {
 /** All that decides what the grid looks like now: marking photos leaves it as it is unless it is narrowed,
  * sorted or stacked by that mark. */
 function layoutOf(s: Shown): unknown[] {
-  const { sortBy, sortDesc, stacks, stackSeries } = s.settings;
-  const folded = (stacks || stackSeries) && s.stacks.length > 0;
+  const { sortBy, sortDesc, stacks, stackTimelapse, stackSeries } = s.settings;
+  const folded = stacking(s);
   const byPass = s.filter === "unseen" || s.filter === "later";
   return [
     s.items, s.filter, s.starFilter, s.hdrOnly, s.tagFilter, s.subfolder, s.query, s.cameraFilter, s.lensFilter, s.focalFilter, s.typeFilter,
-    sortBy, sortDesc, stacks, stackSeries, s.stacks, s.stackOf, s.expanded,
+    sortBy, sortDesc, stacks, stackTimelapse, stackSeries, s.stacks, s.stackOf, s.expanded,
     folded || s.filter !== "all" ? s.flags : null,
     folded || byPass || s.starFilter.length || sortBy === "rating" ? s.ratings : null,
     byPass ? s.later : null,
@@ -892,7 +903,7 @@ function layOut(s: Shown): Entry[] {
   const shown = matching(s);
   const single = (it: Item): Entry => ({ id: it.id, item: it, members: [it], stack: null });
   let entries: Entry[];
-  if ((!s.settings.stacks && !s.settings.stackSeries) || !s.stacks.length) entries = shown.map(single);
+  if (!stacking(s)) entries = shown.map(single);
   else {
     // A stack is as large as the number of its frames that pass the filters.
     const frames = new Map<number, Item[]>();
@@ -951,7 +962,7 @@ function rankOf(order: string[]): (it: Item) => number {
 
 /** Every photo of the folder in the order shown, whatever the filters hide and with stacks open. */
 function allInOrder(s: State): Item[] {
-  return visibleItems({ ...s, filter: "all", starFilter: [], hdrOnly: false, tagFilter: [], subfolder: null, query: "", cameraFilter: null, lensFilter: null, focalFilter: null, typeFilter: "all", settings: { ...s.settings, stacks: false, stackSeries: false } });
+  return visibleItems({ ...s, filter: "all", starFilter: [], hdrOnly: false, tagFilter: [], subfolder: null, query: "", cameraFilter: null, lensFilter: null, focalFilter: null, typeFilter: "all", settings: { ...s.settings, stacks: false, stackTimelapse: false, stackSeries: false } });
 }
 
 /** Every photo that passes the filters, in grid order; the frames of a stack stay together. Scans arrive sorted by name. */
@@ -975,7 +986,7 @@ export function framesOf(entries: Entry[], ids: string[]): Item[] {
 
 /** Resolve the old cells before a display change can give their IDs a different meaning. */
 function selectedFrames(s: State): string[] {
-  return s.selection.length && (s.settings.stacks || s.settings.stackSeries) && s.stacks.length
+  return s.selection.length && stacking(s)
     ? framesOf(visibleEntries(s), s.selection).map((m) => m.id) : s.selection;
 }
 
@@ -2372,7 +2383,7 @@ export const useStore = create<State>((set, get) => {
       }
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
       if ("theme" in patch) applyTheme(settings.theme);
-      if ("stacks" in patch || "stackSeries" in patch) {
+      if ("stacks" in patch || "stackTimelapse" in patch || "stackSeries" in patch) {
         const s = get();
         // Re-enabling folding closes previously opened groups of that kind only.
         const expanded = s.expanded.filter((key) => {

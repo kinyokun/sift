@@ -25,9 +25,12 @@ async function open(mobile) {
   p.on("pageerror", (e) => errors.push(e.message));
   await p.route(/\/invoke\/(last|load|save)_session$/, (r) =>
     r.fulfill({ body: "null", contentType: "application/json", headers: { "Access-Control-Allow-Origin": "*" } }));
-  await p.addInitScript(() => localStorage.setItem("sift.settings", JSON.stringify({
-    onboarded: true, localOnly: true, folderResults: false, stacks: false, cropRatios: ["7:5", "5:7"],
-  })));
+  await p.addInitScript(() => {
+    // Start with pre-time-lapse preferences and leave later changes intact across a reload.
+    if (!localStorage.getItem("sift.settings")) localStorage.setItem("sift.settings", JSON.stringify({
+      onboarded: true, localOnly: true, folderResults: false, stacks: false, stackSeries: true, cropRatios: ["7:5", "5:7"],
+    }));
+  });
   await p.goto(dev + "/?bridge=" + bridge + "&pick=" + encodeURIComponent(root) + (mobile ? "&mobile&platform=ios" : "&platform=macos"));
   await p.locator(".welcome button.primary").click();
   await p.locator(".cell img").first().waitFor();
@@ -143,8 +146,21 @@ try {
   await more();
   await entry(p, "排序与分组").click();
   assert.equal(await entry(p, "折叠连拍照片").getAttribute("aria-checked"), "false");
+  assert.equal(await entry(p, "折叠延时摄影").getAttribute("aria-checked"), "false");
   await entry(p, "折叠连拍照片").click();
-  assert.equal(await p.evaluate(() => st().settings.stacks), true);
+  const folding = () => p.evaluate(async () => {
+    const { stacks, stackTimelapse, stackSeries } = (await import("/src/lib/store.ts")).useStore.getState().settings;
+    return [stacks, stackTimelapse, stackSeries];
+  });
+  assert.deepEqual(await folding(), [true, false, true]);
+  await more();
+  await entry(p, "排序与分组").click();
+  await entry(p, "折叠延时摄影").click();
+  assert.deepEqual(await folding(), [true, true, true]);
+  await key("Control+k");
+  await p.locator(".cmd-input-row input").fill("延时摄影");
+  await p.locator(".cmd-item", { hasText: "折叠延时摄影" }).click();
+  assert.deepEqual(await folding(), [true, false, true]);
   await more();
   await entry(p, "图库显示").click();
   const slider = p.locator(".menu input[type=range]");
@@ -179,6 +195,8 @@ try {
   await p.locator(".crop-bar").waitFor({ state: "detached" });
   assert.equal(await p.locator('.dock [aria-label="裁剪预览"]').getAttribute("aria-expanded"), "false");
   assert.ok(await p.evaluate(() => Object.keys(st().crops).length > 0));
+  await p.reload();
+  assert.deepEqual(await folding(), [true, false, true]);
   await p.close();
   console.log("Library, context selection, keyboard, settings links, hidden tools, looks, tags, guides and crop passed.");
 

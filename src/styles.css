@@ -3704,7 +3704,7 @@ button.sb-twist:hover {
   background: var(--red);
 }
 
-/* A burst or pixel-shift series folded into one cell: its frame sits on two more. */
+/* A stack folded into one cell: its frame sits on two more. */
 .cell.stacked .cell-frame {
   transform: translate(-50%, -50%) translate(-4px, 4px) scale(0.92);
 }
@@ -3735,6 +3735,10 @@ button.sb-twist:hover {
 
 .cell-stack.pixelshift {
   background: color-mix(in srgb, var(--tint) 82%, #000);
+}
+
+.cell-stack.timelapse {
+  background: color-mix(in srgb, var(--purple) 74%, #000);
 }
 
 .cell-stack.bracket {
