@@ -223,11 +223,16 @@ export function keyOf(e: KeyboardEvent): string {
   return e.key.length === 1 ? e.key.toUpperCase() : e.key;
 }
 
+/** The last key handled by an input method can arrive after compositionend. */
+export function isComposing(e: KeyboardEvent): boolean {
+  return e.isComposing || e.keyCode === 229;
+}
+
 /** The binding string for a keyboard event, or null for a lone modifier. */
 export function comboOf(e: KeyboardEvent): string | null {
+  if (isComposing(e) || MODIFIER_KEYS.includes(e.key)) return null;
   // On Windows, typing AltGr can look like Ctrl+Alt. It must not disclose
   // a file when the user is trying to enter a character.
-  if (e.isComposing || e.keyCode === 229 || MODIFIER_KEYS.includes(e.key)) return null;
   if (!APPLE && e.ctrlKey && e.altKey && e.getModifierState?.("AltGraph")) return null;
   const mods = [
     (APPLE ? e.metaKey : e.ctrlKey) && "Mod",

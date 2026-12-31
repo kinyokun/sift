@@ -8,7 +8,7 @@ import { editIn, editorMenu } from "../lib/editor";
 import { cycleLooks, importLooks, lookName as nameOfLook, lookPicker, saveCameraLooks } from "../lib/looks";
 import { useT } from "../lib/i18n";
 import { tiltOf } from "../lib/level";
-import { APPLE, NO_KEYS, RATE_ACTIONS, actionFor, heldTooLong, isTyping, keyCaps, keyOf, ratingOf, tagOf, type Action } from "../lib/shortcuts";
+import { APPLE, NO_KEYS, RATE_ACTIONS, actionFor, heldTooLong, isComposing, isTyping, keyCaps, keyOf, ratingOf, tagOf, type Action } from "../lib/shortcuts";
 import { CURVE_PRESETS, LINEAR, encodeCurve, isLinear, parseCurve, type Point } from "../lib/curve";
 import { cropOf, curveOf, exposureOf, flagOf, lookOf, stackEnabled, turnOf, unsettledEdits, useStore, wheelModeOf } from "../lib/store";
 import { fitCrop, turnRect, turnedSize } from "../lib/turn";
@@ -989,7 +989,7 @@ export function Viewer() {
   const onKeyRef = useRef<(e: KeyboardEvent) => void>(() => {});
   onKeyRef.current = (e: KeyboardEvent) => {
       const st = useStore.getState();
-      if (st.sheet || st.paletteOpen || e.isComposing || isTyping(e) || !current) return;
+      if (st.sheet || st.paletteOpen || isComposing(e) || isTyping(e) || !current) return;
       if (faceReview.inGrid) return;
       if (wall) {
         // The wall takes the keyboard: its own key or Escape closes it.

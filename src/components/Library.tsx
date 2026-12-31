@@ -8,7 +8,7 @@ import { importLooks, lookName, lookPicker, saveCameraLooks } from "../lib/looks
 import { useLocale, useT } from "../lib/i18n";
 import { configure, libraryFilters, presetFilters, useLibraryTools, type Tool } from "../lib/libraryTools";
 import { availableTools, captionText, LibraryOptions, LibraryTips, toolLabels, type LibraryPanel } from "./LibraryOptions";
-import { RATE_ACTIONS, TAG_ACTIONS, actionFor, heldTooLong, isTyping, keyCaps, keyOf, ratingOf, tagOf } from "../lib/shortcuts";
+import { RATE_ACTIONS, TAG_ACTIONS, actionFor, heldTooLong, isComposing, isTyping, keyCaps, keyOf, ratingOf, tagOf } from "../lib/shortcuts";
 import { useShallow } from "zustand/react/shallow";
 import { cropOf, curveOf, exposureOf, flagOf, matching, passOf, focalBandOf, folderName, framesOf, lookOf, tagsOf, turnOf, useStore, visibleEntries, type Entry, type FlagFilter, type FocalBand, type SortBy, type TypeFilter } from "../lib/store";
 import { turnRect } from "../lib/turn";
@@ -968,7 +968,7 @@ export function Library() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const st = useStore.getState();
-      if (st.viewer || st.sheet || st.paletteOpen || e.isComposing || isTyping(e)) return;
+      if (st.viewer || st.sheet || st.paletteOpen || isComposing(e) || isTyping(e)) return;
       const mod = e.metaKey || e.ctrlKey;
       const action = actionFor(st.settings.keys, e, st.settings.alternateKeys);
       // Preserve grid defaults but let a deliberately reassigned key win.
@@ -1035,7 +1035,9 @@ export function Library() {
         return void copyCells(photo, cells);
       }
       if (!items.length || (mod && !action)) return;
-      if (mod && action && ["pick", "reject", "unflag", "tags", "compare", "next", "prev", "stackNext", "stackPrev",
+      // Unmodified bindings such as Tab, Space and Enter also have browser
+      // defaults. Don't move focus or activate a button while marking a photo.
+      if (action && ["pick", "reject", "unflag", "tags", "compare", "next", "prev", "stackNext", "stackPrev",
         ...RATE_ACTIONS, ...TAG_ACTIONS].includes(action)) e.preventDefault();
       const at = indexOf(st.cursor);
       const move = (delta: number) => {
