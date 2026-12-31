@@ -504,7 +504,7 @@ export const api = {
     invoke<number>("copy_rendered_files", { shots, originals }),
   importKeyProfile: () => invoke<string | null>("import_key_profile"),
   exportKeyProfile: (text: string) => invoke<boolean>("export_key_profile", { text }),
-  copyFiles: (paths: string[]) => invoke<void>("copy_files", { paths }),
+  copyFiles: (paths: string[], originals: ClipboardOriginals | null) => invoke<number>("copy_files", { paths, originals }),
   copyText: (text: string) => invoke<void>("copy_text", { text }),
   /** Files the system asked Sift to open (Open With, a double click, the command line) since the last call. */
   takeOpened: () => invoke<string[]>("take_opened"),

@@ -117,11 +117,9 @@ function CopyPreferences() {
       {!s.copyIncludeOriginals && <Row label={t.jpeg} hint={t.jpegHint}>
         <Toggle label={t.jpeg} checked={s.copyAsFiles} onChange={(copyAsFiles) => set({ copyAsFiles })} />
       </Row>}
-      {s.copyIncludeOriginals && <>
-        <Row label={t.pair}><Toggle label={t.pair} checked={s.copyPair} onChange={(copyPair) => set({ copyPair })} /></Row>
-        <Row label={t.live}><Toggle label={t.live} checked={s.copyLive} onChange={(copyLive) => set({ copyLive })} /></Row>
-        <Row label={t.xmp}><Toggle label={t.xmp} checked={s.copyXmp} onChange={(copyXmp) => set({ copyXmp })} /></Row>
-      </>}
+      <Row label={t.pair} hint={t.companions}><Toggle label={t.pair} checked={s.copyPair} onChange={(copyPair) => set({ copyPair })} /></Row>
+      <Row label={t.live}><Toggle label={t.live} checked={s.copyLive} onChange={(copyLive) => set({ copyLive })} /></Row>
+      <Row label={t.xmp}><Toggle label={t.xmp} checked={s.copyXmp} onChange={(copyXmp) => set({ copyXmp })} /></Row>
     </div>
   );
 }
@@ -142,7 +140,6 @@ export function ShortcutSettings() {
   const t = useT();
   const m = t.keyEditor;
   const s = useStore((s) => s.settings);
-  const windows = useStore((s) => s.info?.platform === "windows");
   const [query, search] = useState("");
   const opener = useRef<HTMLButtonElement | null>(null);
   const [capture, record] = useState<Slot | null>(null);
@@ -245,7 +242,6 @@ export function ShortcutSettings() {
                   <span className="row-label">{t.actions[a]}</span>
                   {slots.map((map) => binding(a, map))}
                 </div>
-                {a === "copyOriginal" && !windows && <small>{m.unavailable}</small>}
                 {capture?.action === a && invalid && <small role="alert">{m.reserved}</small>}
                 {clash?.target.action === a && (
                   <div className="key-conflict" data-own-escape="" onKeyDown={(e) => {

@@ -110,7 +110,6 @@ function useNotice(notice: { text: string } | null): string | null {
     copied: t.imageCopied,
     filesCopied: t.filesCopied(Number(detail)),
     renderedFilesCopied: t.keyEditor.copied(Number(detail)),
-    originalUnavailable: t.keyEditor.unavailable,
     copyFilesFailed: `${t.copyFilesFailed}${why(detail)}`,
     copyTextFailed: t.copyTextFailed,
     copiedValue: t.valueCopied,

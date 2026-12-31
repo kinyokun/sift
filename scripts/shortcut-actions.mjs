@@ -39,6 +39,10 @@ async function open(platform) {
     native.invoke = async (cmd, args) => {
       if (!cmd.startsWith("copy_")) return invoke(cmd, args);
       copies.push({ cmd, args });
+      if (cmd === "copy_files") {
+        if (window.missing) throw "File unavailable";
+        return args.paths.length;
+      }
       return cmd === "copy_rendered_files" ? args.shots.length + (args.originals?.items.length ?? 0) : null;
     };
   });
@@ -61,6 +65,29 @@ async function copy(p, cmd, action) {
   return calls[0].args;
 }
 
+/** Original files on their own, by the key and from the grid's menu: companions only once they are chosen. */
+async function companionsAreOptIn(p, mod, ids) {
+  assert.equal((await copy(p, "copy_files", mod + "+Alt+c")).originals, null);
+  for (const option of ["Pair", "Live", "Xmp"]) {
+    await p.evaluate((option) => state().setSettings({ ["copy" + option]: true }), option);
+    const { paths, originals } = await copy(p, "copy_files", mod + "+Alt+c");
+    assert.deepEqual(paths, ids);
+    assert.deepEqual(originals.items.map((s) => [s.id, s.paths]), ids.map((id) => [id, [id]]));
+    assert.deepEqual([originals.pair, originals.live, originals.xmp], ["Pair", "Live", "Xmp"].map((o) => o === option));
+    await p.evaluate((option) => state().setSettings({ ["copy" + option]: false }), option);
+  }
+  const fromMenu = await copy(p, "copy_files", async () => {
+    await p.locator(".cell").first().click({ button: "right" });
+    await p.getByRole("menuitem", { name: "Dateiaktionen" }).click();
+    await p.getByRole("menuitem", { name: ids.length > 1 ? `${ids.length} Originaldateien kopieren` : "Originaldatei kopieren" }).click();
+  });
+  assert.deepEqual(fromMenu, { paths: ids, originals: null });
+  await p.evaluate(() => { window.missing = true; });
+  await copy(p, "copy_files", mod + "+Alt+c");
+  await p.getByText("Die Originaldateien konnten nicht kopiert werden").first().waitFor();
+  await p.evaluate(() => { window.missing = false; });
+}
+
 try {
   for (const name of ["keep-a", "keep-b", "other"]) copyFileSync(src, join(folder, name + ".jpg"));
   const p = await open("windows");
@@ -77,6 +104,7 @@ try {
   assert.equal(current.path, b);
   assert.equal(current.originals, undefined);
   assert.deepEqual((await copy(p, "copy_files", "Control+Alt+c")).paths, [a, b]);
+  await companionsAreOptIn(p, "Control", [a, b]);
 
   await p.evaluate(() => state().setSettings({ copyAsFiles: true, copyXmp: true }));
   const batch = await copy(p, "copy_rendered_files", "Control+c");
@@ -141,8 +169,25 @@ try {
       assert.deepEqual(await qwertz(page, "z", "KeyY", { metaKey: true }), []);
       assert.deepEqual(await qwertz(page, "Z", "KeyY", { metaKey: true, shiftKey: true }), [1]);
     }
-    await page.keyboard.press(mod + "+Alt+c");
-    assert.deepEqual(await drain(page), [], "Unavailable original-file copy must not silently copy something else");
+    await companionsAreOptIn(page, mod, [a]);
+    if (platform === "macos") {
+      // Option turns the letter into a symbol.
+      await qwertz(page, "ç", "KeyC", { metaKey: true, altKey: true });
+      assert.deepEqual((await drain(page)).map((c) => c.cmd), ["copy_files"]);
+    }
+    await page.locator(".cell").nth(1).click({ modifiers: ["Shift"] });
+    assert.equal((await copy(page, "copy_image", mod + "+c")).path, b, "More than one photo selected still copies the picture");
+    assert.deepEqual((await copy(page, "copy_files", mod + "+Alt+c")).paths, [a, b]);
+    await page.locator(".cell").first().dblclick();
+    await page.locator(".viewer").waitFor();
+    assert.deepEqual((await copy(page, "copy_files", mod + "+Alt+c")).paths, [a]);
+    assert.deepEqual(await copy(page, "copy_files", async () => {
+      await page.locator(".viewer").getByRole("button", { name: "Mehr", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Originaldatei kopieren" }).click();
+    }), { paths: [a], originals: null });
+    await page.keyboard.press("Escape");
+    await page.locator(".viewer").waitFor({ state: "detached" });
+    await page.locator(".cell").first().click();
     assert.equal((await copy(page, "copy_image", mod + "+c")).path, a);
     // A slow render must not replace a later text copy, even on non-Windows desktops.
     const order = await page.evaluate(async () => {
@@ -164,7 +209,7 @@ try {
     await page.close();
   }
   assert.deepEqual(errors, []);
-  console.log("Grid and viewer copy shortcuts, companion opt-ins, side buttons and QWERTZ history passed.");
+  console.log("Grid and viewer copy shortcuts and menus, companion opt-ins, side buttons and QWERTZ history passed.");
 } finally {
   await browser.close();
   rmSync(folder, { recursive: true, force: true });

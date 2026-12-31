@@ -93,6 +93,31 @@ pub(super) fn collect(state: &AppState, shots: &[Shot], originals: &Option<Reque
     if shots.len() != request.items.len() {
         return Err("Originals do not match the selection".into());
     }
+    for (shot, item) in shots.iter().zip(&request.items) {
+        let (primary, source) = (Path::new(&item.id), Path::new(&shot.path));
+        if shot.path != item.id && !(formats::is_raw(source) && same_shot(primary, source) && item.paths.contains(&shot.path)) {
+            return Err("Original does not match the rendered photo".into());
+        }
+    }
+    files_of(state, request)
+}
+
+/// The original files on their own: the photo of each selected row, and its
+/// companions only when they were asked for. All of them, or none.
+pub(super) fn originals(state: &AppState, paths: &[String], request: &Option<Request>) -> Result<Vec<String>, String> {
+    if let Some(request) = request {
+        if !request.items.iter().map(|item| &item.id).eq(paths) {
+            return Err("Originals do not match the selection".into());
+        }
+        return files_of(state, request);
+    }
+    for path in paths {
+        checked_photo(state, path)?;
+    }
+    Ok(paths.to_vec())
+}
+
+fn files_of(state: &AppState, request: &Request) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     let mut seen = HashSet::new();
     let mut add = |file: &Path| {
@@ -101,13 +126,10 @@ pub(super) fn collect(state: &AppState, shots: &[Shot], originals: &Option<Reque
         }
     };
     let mut checked_sides = HashSet::new();
-    for (shot, item) in shots.iter().zip(&request.items) {
+    for item in &request.items {
         let primary = checked_photo(state, &item.id)?;
-        let source = Path::new(&shot.path);
-        if item.paths.first() != Some(&item.id)
-            || (shot.path != item.id && !(formats::is_raw(source) && same_shot(&primary, source) && item.paths.contains(&shot.path)))
-        {
-            return Err("Original does not match the rendered photo".into());
+        if item.paths.first() != Some(&item.id) {
+            return Err(format!("Not the primary file of its photo: {}", item.id));
         }
         add(&primary);
         if request.pair {
@@ -180,6 +202,31 @@ mod tests {
             assert_eq!(paired, [jpg.to_string_lossy(), raw.to_string_lossy()]);
             let side_only = copy(state, &[&raw], json!({ "items": items, "xmp": true })).unwrap();
             assert_eq!(side_only, [jpg.to_string_lossy(), xmp.to_string_lossy()]);
+        });
+    }
+
+    #[test]
+    fn originals_on_their_own_bring_companions_only_when_asked_and_all_files_or_none() {
+        folder(|state, dir| {
+            let (jpg, raw, xmp, other) = (dir.join("a.jpg"), dir.join("a.NEF"), dir.join("a.xmp"), dir.join("b.jpg"));
+            for file in [&jpg, &raw, &xmp, &other] {
+                fs::write(file, b"data").unwrap();
+            }
+            let text = |files: &[&Path]| files.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>();
+            let paths = text(&[&jpg, &other]);
+            let items = json!([{ "id": jpg, "paths": [jpg, raw] }, { "id": other, "paths": [other] }]);
+            let copy = |request: Value| originals(state, &paths, &serde_json::from_value(request).unwrap());
+            assert_eq!(copy(Value::Null).unwrap(), paths);
+            assert_eq!(copy(json!({ "items": items })).unwrap(), paths);
+            assert_eq!(copy(json!({ "items": items, "pair": true })).unwrap(), text(&[&jpg, &raw, &other]));
+            assert_eq!(copy(json!({ "items": items, "xmp": true })).unwrap(), text(&[&jpg, &xmp, &other]));
+            assert!(copy(json!({ "items": [items[0]], "pair": true })).is_err(), "not the selection that was asked for");
+            fs::remove_file(&raw).unwrap();
+            assert!(copy(json!({ "items": items, "pair": true })).is_err());
+            assert_eq!(copy(json!({ "items": items })).unwrap(), paths, "a companion nobody asked for may be missing");
+            fs::remove_file(&other).unwrap();
+            assert!(copy(Value::Null).is_err());
+            assert!(copy(json!({ "items": items })).is_err());
         });
     }
 

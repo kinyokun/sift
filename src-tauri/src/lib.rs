@@ -211,7 +211,7 @@ pub fn run() {
             key_profiles::export_key_profile,
             #[cfg(desktop)]
             handoff::copy_text,
-            #[cfg(windows)]
+            #[cfg(desktop)]
             handoff::copy_files,
             opened::take_opened,
             opened::open_target,

@@ -1047,7 +1047,7 @@ export function Library() {
         e.preventDefault();
         if (action === "reveal") return void revealItemInDir(photo.id).catch((why) => st.notify(String(why)));
         const cells = st.selection.length ? st.selection : [st.cursor ?? photo.id];
-        if (action === "copyOriginal") return void copyOriginals(frames(cells).map((m) => m.id));
+        if (action === "copyOriginal") return void copyOriginals(frames(cells));
         return void copyCells(photo, cells);
       }
       if (!items.length || (mod && !action)) return;
@@ -1409,7 +1409,7 @@ export function Library() {
       { label: t.menuGroups.editors, icon: "openIn", items: editorMenu(members, s, t).choices },
       { label: t.menuGroups.files, icon: "folder", items: [
         { label: s.copyIncludeOriginals ? t.keyEditor.mixed : s.copyAsFiles ? t.keyEditor.jpeg : t.copyImage, icon: "copy", hint: hint(s.keys.copy), onSelect: () => void copyCells(first, cells) },
-        ...(s.info?.platform === "windows" ? [{ label: t.copyFiles(ids.length), icon: "folder", hint: hint(s.keys.copyOriginal), onSelect: () => void copyOriginals(ids) } as MenuItem] : []),
+        { label: t.copyFiles(ids.length), icon: "folder", hint: hint(s.keys.copyOriginal), onSelect: () => void copyOriginals(members) },
         { label: t.revealIn(s.info?.platform), icon: "folder", hint: hint(s.keys.reveal), onSelect: () => void revealItemInDir(first.id).catch((why) => act.notify(String(why))) },
         ...(lockedCount ? [{ label: t.unlockN(lockedCount), icon: "unlock", onSelect: () => act.unlockPhotos(ids) } as MenuItem] : []),
       ] },
