@@ -117,8 +117,8 @@ pub async fn export_preflight(app: AppHandle, dest: String, drafts: Vec<Draft>) 
 
 #[derive(PartialEq)]
 pub(crate) struct Identity {
-    size: u64,
-    modified: SystemTime,
+    pub(crate) size: u64,
+    pub(crate) modified: SystemTime,
     #[cfg(unix)]
     inode: (u64, u64),
     #[cfg(windows)]
