@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-31
+
 ### 界面
 
 - 文件夹可切换拼图封面和紧凑列表。在侧栏搜索子文件夹，用方向键选择、回车打开。照片上方的文件夹也可以收起。
@@ -831,7 +833,9 @@
 - 导出（复制 / 重命名 / 找回 RAW / 参数相框）、局域网传输、自定义快捷键
 - 中文 / 英文界面
 
-[Unreleased]: https://github.com/kinyokun/sift/compare/v0.22.1...HEAD
+[Unreleased]: https://github.com/kinyokun/sift/compare/v0.23.1...HEAD
+[0.23.1]: https://github.com/kinyokun/sift/compare/v0.23.0...v0.23.1
+[0.23.0]: https://github.com/kinyokun/sift/compare/v0.22.1...v0.23.0
 [0.22.1]: https://github.com/kinyokun/sift/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/kinyokun/sift/compare/v0.21.1...v0.22.0
 [0.7.0]: https://github.com/kinyokun/sift/compare/v0.6.8...v0.7.0
