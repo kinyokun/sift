@@ -59,12 +59,26 @@ try {
   await focused(".settings-sheet .sheet-close");
 
   await p.getByRole("tab", { name: "Shortcuts", exact: true }).click();
+  const cancelComposition = (target) => target.evaluate((el) => el.dispatchEvent(new KeyboardEvent("keydown", {
+    key: "Escape", code: "Escape", keyCode: 229, bubbles: true, cancelable: true,
+  })));
   const search = p.locator(".keys-search-bar input");
   await search.fill("abc");
+  assert.ok(await cancelComposition(search), "the input method owns Escape while composing");
+  assert.equal(await search.inputValue(), "abc");
   await key("Escape");
   assert.equal(await search.inputValue(), "");
+  await p.locator('.key-profiles [data-op="saveAs"]').click();
+  const name = p.locator(".key-profile-edit input");
+  await name.fill("鸟");
+  assert.ok(await cancelComposition(name));
+  assert.equal(await name.inputValue(), "鸟");
+  await key("Escape");
+  await name.waitFor({ state: "detached" });
   const info = '[data-bind="keys.info"]';
   await p.locator(info).click();
+  await focused("[data-shortcut-capture]");
+  assert.ok(await cancelComposition(p.locator("[data-shortcut-capture]")));
   await focused("[data-shortcut-capture]");
   await key("Escape");
   await p.locator("[data-shortcut-capture]").waitFor({ state: "detached" });
@@ -104,6 +118,8 @@ try {
   await key("Shift+Tab");
   await key("Escape");
   await focused(".sheet");
+  await key("Meta+,");
+  assert.equal(await p.evaluate(() => store.getState().sheet), "delete", "Settings must not replace a busy confirmation");
   await p.evaluate(() => store.setState({ sheet: null, doomed: null }));
   await focused(".welcome-pill");
 

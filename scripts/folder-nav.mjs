@@ -61,16 +61,63 @@ try {
   assert.equal(await forward.isDisabled(), true);
   assert.equal(await back.getAttribute("aria-label"), "Back to the start page");
 
+  // Only two folders here and no photos. The grid must never end up with
+  // just a collapsed heading, even if the last folder was folded.
+  await p.evaluate(() => st().setSettings({ folderCardsHidden: true }));
+  assert.equal(await p.locator(".folder-card").count(), 2);
+  assert.equal(await p.locator(".folder-heading h5 button").count(), 0);
+  assert.equal(await p.locator(".folder-card").first().locator("img").count(), 3);
+  await p.getByRole("button", { name: "Compact list" }).click();
+  assert.equal(await p.locator(".folder-card").first().locator("img").count(), 1);
+  await p.evaluate(() => st().setSettings({ folderCardsHidden: false }));
+
   // Down, and back to the folder before, at the photo and the place it was left at.
   await card("2025");
   await card("Zoo");
+  await settle();
+  const fold = p.locator(".folder-heading h5 button");
+  assert.equal(await p.locator(".folder-cards.list").count(), 1);
+  await p.getByRole("button", { name: "Folder covers" }).click();
+  const y = () => p.locator(".cell").first().evaluate((el) => el.getBoundingClientRect().top);
+  await settle();
+  const expandedY = await y();
+  await fold.click();
+  await settle();
+  assert.equal(await p.locator(".folder-card").count(), 0);
+  assert.ok(await y() < expandedY - 40, "folding recovers room for photos");
+  await fold.click();
+  await settle();
+  assert.equal(await y(), expandedY);
+  // Fit cells are wider than they are high. Verify the last two columns
+  // across two rows, where using the row stride for both axes misses cells.
+  const grid = await p.locator(".cell").evaluateAll((cells) => cells.map((el) => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return { id: el.dataset.id, x, y, width, height };
+  }));
+  const columns = grid.findIndex((cell) => cell.y > grid[0].y);
+  assert.ok(columns >= 3 && grid[0].width > grid[0].height);
+  const from = grid[columns - 2], to = grid[2 * columns - 1];
+  await p.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await p.mouse.down();
+  await p.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 6 });
+  await p.mouse.up();
+  assert.deepEqual(await p.evaluate(() => st().selection),
+    [from.id, grid[columns - 1].id, grid[2 * columns - 2].id, to.id]);
+  await p.keyboard.press("Escape");
   await settle();
   assert.equal(await under.textContent(), "in 2025 · 60 photos · 1 folder");
   const at = await back.boundingBox();
   await scroll(900);
   await settle();
-  const cell = p.locator(".cell").nth(12);
-  await cell.click();
+  // The virtual grid also renders rows above the viewport. Clicking one
+  // would scroll it into view and undo the scroll we're testing.
+  const cells = p.locator(".cell");
+  const visible = await cells.evaluateAll((els) => els.findIndex((el) => {
+    const r = el.getBoundingClientRect();
+    return r.top >= innerHeight / 3 && r.bottom <= innerHeight;
+  }));
+  assert.ok(visible >= 0);
+  await cells.nth(visible).click();
   await settle();
   const [left, cursor] = [await top(), await p.evaluate(() => st().cursor)];
   assert.ok(left > 300, `scrolled down (${left})`);
@@ -85,6 +132,26 @@ try {
   assert.ok(Math.abs((await top()) - left) <= 1, `back at ${left}, not ${await top()}`);
   assert.equal(await p.evaluate(() => st().cursor), cursor);
 
+  // A command-palette preview in another folder clears the filter ribbon.
+  // Restoring that ribbon remeasures the header after the viewer closes.
+  await p.evaluate(() => st().setQuery("p"));
+  await settle();
+  await scroll(left);
+  await settle();
+  await p.evaluate(async (dir) => {
+    const { previewSearchHit } = await import("/src/lib/libraryTools.ts");
+    previewSearchHit(st().items.find((it) => it.dir === dir).id);
+  }, deep);
+  await p.locator(".viewer").waitFor();
+  assert.equal(await here(), deep);
+  await p.keyboard.press("Escape");
+  await settle();
+  assert.equal(await here(), trip);
+  assert.equal(await p.evaluate(() => st().query), "p");
+  assert.ok(Math.abs((await top()) - left) <= 1, "a preview restores the scroll offset after the toolbar resizes");
+  await p.evaluate((id) => { st().clearFilters(); st().select([], id); }, cursor);
+  await settle();
+
   // Restoring a tab keeps its scroll offset, cursor and both directions of history.
   const openTab = async (dir) => {
     await p.evaluate((d) => st().openFolder(d), dir);
@@ -98,7 +165,21 @@ try {
   assert.equal(await p.evaluate(() => st().cursor), cursor);
   assert.ok(Math.abs((await top()) - left) <= 1, "returning to a tab restores the previous scroll offset");
   assert.ok(await p.evaluate((d) => st().trails[d].past.length > 0, root));
-  await p.evaluate((d) => st().closeTab(d), other);
+  // Going to the welcome screen unmounts the grid, but the other tab is
+  // still open. Keep even a scroll position well away from its cursor.
+  await scroll(1350);
+  await settle();
+  const beforeWelcome = await top();
+  assert.ok(beforeWelcome > 300, "the tab must be scrolled before the grid unmounts");
+  await openTab(other);
+  await back.click();
+  await p.locator(".welcome").waitFor();
+  await p.locator(".folder-tab-name").click();
+  await p.waitForFunction((d) => st().folder === d && !st().loading, root);
+  await settle();
+  assert.equal(await here(), trip);
+  assert.equal(await p.evaluate(() => st().cursor), cursor);
+  assert.ok(Math.abs((await top()) - beforeWelcome) <= 1, `the open tab kept its scroll offset of ${beforeWelcome}, got ${await top()}`);
 
   // Forward again, back twice, and a new way forgets what lay ahead.
   await forward.click();
@@ -162,6 +243,28 @@ try {
     return r.top >= box.top - 1 && r.bottom <= box.bottom + 1;
   });
   assert.equal(seen, true, "the folder shown is in view in the sidebar");
+
+  // Find a folder under a different branch without changing the photo query.
+  const find = p.locator(".folder-search-toggle");
+  await find.click();
+  const query = p.locator(".folder-search input");
+  await query.fill("no such folder");
+  await p.locator(".sb-folders [role=status]").waitFor();
+  await query.press("Escape");
+  assert.equal(await here(), "2024/Day 40");
+  await find.click();
+  await query.fill("day 1");
+  await query.press("ArrowDown");
+  const target = await p.locator(".folder-result.on span").evaluate((el) => el.firstChild.textContent);
+  await query.press("Enter");
+  assert.equal(await here(), "2024/" + target);
+  assert.equal(await p.evaluate(() => st().query), "");
+  await find.click();
+  await query.fill("PRINTED");
+  await p.locator(".folder-result").click();
+  assert.equal(await here(), deep);
+  await back.click();
+  assert.equal(await here(), "2024/" + target);
 
   // The name stays readable with both panels open and in a small window.
   await p.evaluate((dir) => { st().setSubfolder(dir); st().setSettings({ libInspector: true }); }, trip);

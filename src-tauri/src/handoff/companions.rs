@@ -250,7 +250,7 @@ mod tests {
             let before = snapshot(state, &files).unwrap();
             let published = std::cell::Cell::new(false);
             let publish = || {
-                super::super::publish_originals(state, &files, &before, || {
+                super::super::publish_if_unchanged(state, &files, &before, || {
                     published.set(true);
                     Ok(())
                 })

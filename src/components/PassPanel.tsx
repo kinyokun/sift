@@ -13,14 +13,23 @@ export function useSaveStatus(t: Dict) {
   return { text, failed, hint };
 }
 
-export function PassPanel({ counts, filter, status, twoPass }: {
-  counts: Record<Pass, number>;
-  filter: FlagFilter;
-  status: ReturnType<typeof useSaveStatus>;
-  twoPass: boolean;
-}) {
+export function SaveStatus({ status }: { status: ReturnType<typeof useSaveStatus> }) {
   const t = useT();
   const { text, hint, failed } = status;
+  const st = useStore.getState();
+  return (
+    <button className={`pass-status ${failed ? "has-error" : ""}`} {...tipProps(hint)}
+      onClick={failed ? st.retrySession : () => st.openSettings("storage")}>
+      <Icon name={failed ? "refresh" : "save"} size={14} /><span>{text}</span>{failed && <b>{t.retry}</b>}
+    </button>
+  );
+}
+
+export function PassPanel({ counts, filter }: {
+  counts: Record<Pass, number>;
+  filter: FlagFilter;
+}) {
+  const t = useT();
   const st = useStore.getState();
   const row = (stage: Pass, label: string, title: string) => (
     <div className="pass-row">
@@ -33,15 +42,9 @@ export function PassPanel({ counts, filter, status, twoPass }: {
     </div>
   );
   return <section className="sb-section pass-panel">
-    <button className={`pass-status ${failed ? "has-error" : ""}`} {...tipProps(hint)}
-      onClick={failed ? st.retrySession : () => st.openSettings("storage")}>
-      <Icon name={failed ? "refresh" : "save"} size={13} /><span>{text}</span>{failed && <b>{t.retry}</b>}
-    </button>
-    {twoPass && <>
-      <header {...tipProps(t.passHint)}>{t.passTitle}</header>
-      {row("unseen", t.passUnseen, t.passFirst)}
-      {row("later", t.passLater, t.passSecond)}
-    </>}
+    <header {...tipProps(t.passHint)}>{t.passTitle}</header>
+    {row("unseen", t.passUnseen, t.passFirst)}
+    {row("later", t.passLater, t.passSecond)}
   </section>;
 }
 

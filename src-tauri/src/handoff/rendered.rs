@@ -1,8 +1,8 @@
 //! Most clipboard image formats hold one bitmap. For a selection, hand out
 //! files whose lifetime extends past the pasteboard write and even app exit.
 
-use crate::{commands, protocol, state::AppState};
-use sift_core::preview;
+use crate::{commands, delivery, protocol, state::AppState};
+use sift_core::{formats, preview};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
@@ -35,7 +35,11 @@ impl Shot {
         let Some(crop) = self.crop.as_ref() else { return Ok(None) };
         let (rect @ [x, y, w, h], angle) = commands::crop_parts(crop).ok_or("Invalid crop dimensions")?;
         // A malformed shared edit must not turn into a full-frame copy.
-        if !angle.is_finite() || !(x.is_finite() && y.is_finite() && w > 0.0 && w <= 1.0 && h > 0.0 && h <= 1.0) {
+        // Match cropFits in turn.ts, including its tolerance for quarter turns.
+        let fits = |offset: f32, size: f32| {
+            offset >= -1e-6 && size > 0.0 && size <= 1.0 && offset + size <= 1.0 + 1e-6
+        };
+        if !angle.is_finite() || !fits(x, w) || !fits(y, h) {
             return Err("Invalid crop dimensions".into());
         }
         Ok(Some((rect, angle)))
@@ -59,18 +63,37 @@ impl Shot {
 /// uncommitted batch also rolls back a failed system clipboard write.
 pub(super) struct Batch {
     dir: PathBuf,
+    inputs: Vec<String>,
+    before: Vec<delivery::Identity>,
     files: Vec<String>,
+    outputs: Vec<delivery::Identity>,
     kept: bool,
     // Serialise through publication so pruning cannot race another render.
     _guard: MutexGuard<'static, ()>,
 }
 
 impl Batch {
-    pub(super) fn files(&self) -> &[String] {
+    #[cfg(test)]
+    fn files(&self) -> &[String] {
         &self.files
     }
 
-    pub(super) fn keep(mut self) {
+    /// The inputs include private render sources. Only generated files are
+    /// passed to the writer, which appends the explicitly requested originals.
+    pub(super) fn publish(self, state: &AppState, write: impl FnOnce(&[String]) -> Result<(), String>) -> Result<(), String> {
+        super::publish_if_unchanged(state, &self.inputs, &self.before, || {
+            if !self.dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+                || self.files.iter().zip(&self.outputs).any(|(path, stamp)| delivery::identity(Path::new(path)).as_ref() != Some(stamp))
+            {
+                return Err("Edited files changed while copying".into());
+            }
+            write(&self.files)
+        })?;
+        self.keep();
+        Ok(())
+    }
+
+    fn keep(mut self) {
         self.kept = true;
         if let Some(root) = self.dir.parent() {
             prune_old(root, Some(&self.dir), SystemTime::now());
@@ -81,8 +104,12 @@ impl Batch {
 impl Drop for Batch {
     fn drop(&mut self) {
         if !self.kept && self.dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            for file in &self.files {
-                let _ = fs::remove_file(file);
+            for (i, file) in self.files.iter().enumerate() {
+                // A failed write may have left one incomplete file. Leave a
+                // finished file alone if it has been edited or replaced.
+                if self.outputs.get(i).is_none_or(|stamp| delivery::identity(Path::new(file)).as_ref() == Some(stamp)) {
+                    let _ = fs::remove_file(file);
+                }
             }
             let _ = fs::remove_file(self.dir.join(INDEX));
             let _ = fs::remove_dir(&self.dir);
@@ -103,12 +130,20 @@ fn prepare_with_limit(state: &AppState, shots: &[Shot], originals: &[String], mu
     if shots.len() > MAX_SHOTS {
         return Err("copyTooMany".into());
     }
-    let mut paths = Vec::with_capacity(shots.len());
+    // A JPEG-only copy has no attachments, and the RAW used to develop
+    // a pair is not necessarily one of the originals being handed out.
+    let mut inputs = originals.to_vec();
+    let mut seen: HashSet<_> = originals.iter().collect();
     for shot in shots {
-        let path = super::companions::checked_photo(state, &shot.path)?;
+        if !formats::is_supported(Path::new(&shot.path)) {
+            return Err(format!("Not an available photo: {}", shot.path));
+        }
         shot.checked_crop()?;
-        paths.push(path);
+        if seen.insert(&shot.path) {
+            inputs.push(shot.path.clone());
+        }
     }
+    let before = super::companions::snapshot(state, &inputs)?;
 
     let guard = RENDER.lock().unwrap_or_else(|e| e.into_inner());
     let root = state.cache_dir.join(CACHE);
@@ -122,21 +157,27 @@ fn prepare_with_limit(state: &AppState, shots: &[Shot], originals: &[String], mu
     let dir = root.join(format!("{:032x}", rand::random::<u128>()));
     dir.to_str().ok_or("Invalid clipboard path")?;
     builder.recursive(false).create(&dir).map_err(|e| e.to_string())?;
-    let mut batch = Batch { dir, files: Vec::with_capacity(shots.len()), kept: false, _guard: guard };
+    let mut batch = Batch {
+        dir, inputs, before, files: Vec::with_capacity(shots.len()), outputs: Vec::with_capacity(shots.len()),
+        kept: false, _guard: guard,
+    };
     let mut index = fs::File::create_new(batch.dir.join(INDEX)).map_err(|e| e.to_string())?;
     let mut taken: HashSet<_> = originals.iter().filter_map(|p| Path::new(p).file_name()?.to_str()).map(str::to_lowercase).collect();
-    for (shot, src) in shots.iter().zip(paths) {
+    for shot in shots {
+        let src = Path::new(&shot.path);
         // Encode directly from pixels, with no source EXIF, XMP or GPS.
         // Drop the full-size pixels before writing and starting the next shot.
-        let jpeg = preview::encode_jpeg(&shot.pixels(state, &src)?, 95).map_err(|e| e.to_string())?;
+        let jpeg = preview::encode_jpeg(&shot.pixels(state, src)?, 95).map_err(|e| e.to_string())?;
         left = left.checked_sub(jpeg.len()).ok_or("copyTooLarge")?;
-        let (name, mut file) = reserve(&batch.dir, &src, &mut taken).map_err(|e| e.to_string())?;
+        let (name, mut file) = reserve(&batch.dir, src, &mut taken).map_err(|e| e.to_string())?;
         let path = batch.dir.join(&name);
         batch.files.push(path.to_string_lossy().into_owned());
         file.write_all(&jpeg).map_err(|e| e.to_string())?;
+        // On Windows the final write time need not be visible until close.
         drop(file);
-        let modified = path.symlink_metadata().and_then(|m| m.modified()).map_err(|e| e.to_string())?;
-        let record = serde_json::to_vec(&(name, jpeg.len() as u64, modified)).map_err(|e| e.to_string())?;
+        let stamp = delivery::identity(&path).filter(|s| s.size == jpeg.len() as u64).ok_or("Invalid clipboard file")?;
+        let record = serde_json::to_vec(&(name, stamp.size, stamp.modified)).map_err(|e| e.to_string())?;
+        batch.outputs.push(stamp);
         index.write_all(&record).map_err(|e| e.to_string())?;
     }
     Ok(batch)
@@ -261,10 +302,59 @@ mod tests {
     fn invalid_shared_crop_never_falls_back_to_a_full_frame_copy() {
         let photos = Photos::new();
         let mut shot = photos.shot("private.jpg");
-        for crop in [vec![0.1, 0.2], vec![0.0, 0.0, 25.0, 1.0, 1.0], vec![0.0, 0.0, 0.0, 0.0]] {
+        for crop in [
+            vec![0.1, 0.2], vec![0.0, 0.0, 25.0, 1.0, 1.0], vec![0.0, 0.0, 0.0, 0.0],
+            vec![-0.5, 0.0, 1.0, 1.0], vec![0.0, 0.8, 0.2, 0.4], vec![0.2, 0.0, 0.9, 0.2],
+        ] {
             shot.crop = Some(crop);
             assert!(shot.pixels(&photos.state, Path::new(&shot.path)).is_err());
             assert!(prepare(&photos.state, std::slice::from_ref(&shot), &[]).is_err());
+        }
+        shot.crop = Some(vec![-1e-8, 0.4, 0.5, 0.6]);
+        assert!(shot.checked_crop().is_ok());
+    }
+
+    #[test]
+    fn private_render_sources_are_checked_but_not_published() {
+        let photos = Photos::new();
+        let state = &photos.state;
+        let attachment = photos.shot("paired.jpg");
+        for originals in [vec![], vec![attachment.path.clone()]] {
+            let shots = [photos.shot("source.jpg"), photos.shot("another.jpg")];
+            let batch = prepare(state, &shots, &originals).unwrap();
+            let files = batch.files().to_owned();
+            fs::write(&shots[0].path, b"changed while processing the second photo").unwrap();
+            assert!(batch.publish(state, |_| panic!("changed input was published")).is_err());
+            assert!(files.iter().all(|p| !Path::new(p).exists()));
+            assert!(Path::new(&attachment.path).is_file());
+        }
+        let shots = [photos.shot("source.jpg")];
+        let batch = prepare(state, &shots, &[attachment.path]).unwrap();
+        batch.publish(state, |files| {
+            assert_eq!(files.len(), 1);
+            assert!(files[0].ends_with("source_edited.jpg"));
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn missing_or_changed_temporary_files_abort_before_the_clipboard_write() {
+        let photos = Photos::new();
+        let state = &photos.state;
+        let shots = [photos.shot("a.jpg"), photos.shot("b.jpg")];
+        for missing in [true, false] {
+            let batch = prepare(state, &shots, &[]).unwrap();
+            let files = batch.files().to_owned();
+            if missing {
+                fs::remove_file(&files[0]).unwrap();
+            } else {
+                fs::write(&files[0], b"user edit").unwrap();
+            }
+            assert!(batch.publish(state, |_| panic!("incomplete batch was published")).is_err());
+            assert!(!Path::new(&files[1]).exists());
+            if !missing {
+                assert_eq!(fs::read(&files[0]).unwrap(), b"user edit");
+            }
         }
     }
 

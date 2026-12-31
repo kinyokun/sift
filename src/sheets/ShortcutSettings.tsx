@@ -5,7 +5,7 @@ import {
   MAX_PROFILE_NAME, deleteKeyProfile, editKeyProfile, exportKeyProfile, importKeyProfile,
   renameKeyProfile, saveKeyProfile, switchKeyProfile, type KeySettings,
 } from "../lib/keyProfiles";
-import { ACTIONS, comboOf, isValidBinding, keyCaps, reservedBinding, sideKey, type Action } from "../lib/shortcuts";
+import { ACTIONS, comboOf, isComposing, isValidBinding, keyCaps, reservedBinding, sideKey, type Action } from "../lib/shortcuts";
 import { useStore } from "../lib/store";
 import { Row, Toggle, tipProps } from "../ui/controls";
 import { Icon } from "../ui/Icon";
@@ -65,7 +65,8 @@ function Profiles({ settings }: { settings: KeySettings }) {
       </Row>
       {edit ? (
         <form className="row key-profile-edit" data-own-escape="" onKeyDown={(e) => {
-          if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+          if (e.key === "Escape" && !isComposing(e.nativeEvent)) {
+            e.preventDefault();
             e.stopPropagation();
             setEdit(null);
             setNotice("");
@@ -151,6 +152,7 @@ export function ShortcutSettings() {
     if (!capture) return;
     const cancel = () => record(null);
     const onKey = (e: KeyboardEvent) => {
+      if (isComposing(e)) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.key === "Escape") return cancel();
@@ -221,7 +223,7 @@ export function ShortcutSettings() {
         <input type="text" value={query} placeholder={t.searchShortcuts} aria-label={t.searchShortcuts}
           spellCheck={false} data-own-escape={query ? "" : undefined} onChange={(e) => search(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Escape" && query) { e.preventDefault(); e.stopPropagation(); search(""); }
+            if (e.key === "Escape" && query && !isComposing(e.nativeEvent)) { e.preventDefault(); e.stopPropagation(); search(""); }
           }} />
         {query && <button className="lib-search-clear" aria-label={t.clearSearch} onClick={() => search("")}><Icon name="x" size={12} /></button>}
       </div>
@@ -245,7 +247,7 @@ export function ShortcutSettings() {
                 {capture?.action === a && invalid && <small role="alert">{m.reserved}</small>}
                 {clash?.target.action === a && (
                   <div className="key-conflict" data-own-escape="" onKeyDown={(e) => {
-                    if (e.key === "Escape") { e.preventDefault(); closeConflict(); }
+                    if (e.key === "Escape" && !isComposing(e.nativeEvent)) { e.preventDefault(); closeConflict(); }
                   }}>
                     <span role="alert">{m.conflict(t.actions[clash.other.action])}</span>
                     <button className="link" autoFocus onClick={closeConflict}>{t.cancel}</button>

@@ -4,6 +4,31 @@
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-31
+
+### 界面
+
+- 文件夹可切换拼图封面和紧凑列表。在侧栏搜索子文件夹，用方向键选择、回车打开。照片上方的文件夹也可以收起。
+- 桌面端的原比例视图会在保留完整画面的同时缩小照片行距。调整了深浅色主题、工具栏、照片信息栏、大图浏览、设置和最近打开列表。
+
+### 修复
+
+- 从快捷命令跨目录预览照片后返回，工具栏高度变化不会再把网格滚回顶部。
+- 复制处理后的 JPEG 文件时，发现渲染所用的原片或生成的文件有变化会中止整批复制。裁剪范围越界时也会停止复制，避免带出裁剪区外的画面。
+- 在区分大小写的磁盘上，修复了目录名仅大小写不同导致的 RAW、JPEG 和实况视频跨目录误配。
+- 从欢迎页返回仍打开的标签页时，网格会恢复到原来的滚动位置。
+- 设置快捷键不会打断删除确认。把 Tab、回车或空格绑定到标记操作后，按键不会同时移动焦点或触发按钮。输入法选字时，方向键和 Esc 留给输入法处理。
+
+### English
+
+- Switch between folder covers and a compact list, or collapse the folders above your photos. Search the folder tree in the sidebar, then use the arrow keys and Enter to open a match.
+- Desktop Fit mode shows more rows while keeping the full photo visible. Updated both themes, the toolbar, inspector, viewer, settings and recent folders.
+- Returning from a command palette preview in another folder keeps your scroll position when the toolbar changes height.
+- Copying edited JPEG files stops if Sift detects a change to a source photo or a generated file. Copying also stops on an out-of-bounds crop.
+- Fixed RAW, JPEG and Live Photo files being paired across folders whose names differ only in case.
+- Returning to an open tab from the welcome screen restores the grid's scroll position.
+- The Settings shortcut leaves confirmation dialogs open. Reassigned marking keys no longer move focus or activate buttons. Arrow keys and Escape stay with the input method during composition.
+
 ## [0.23.0] - 2026-12-31
 
 ### 文件夹导航
@@ -808,7 +833,9 @@
 - 导出（复制 / 重命名 / 找回 RAW / 参数相框）、局域网传输、自定义快捷键
 - 中文 / 英文界面
 
-[Unreleased]: https://github.com/kinyokun/sift/compare/v0.22.1...HEAD
+[Unreleased]: https://github.com/kinyokun/sift/compare/v0.23.1...HEAD
+[0.23.1]: https://github.com/kinyokun/sift/compare/v0.23.0...v0.23.1
+[0.23.0]: https://github.com/kinyokun/sift/compare/v0.22.1...v0.23.0
 [0.22.1]: https://github.com/kinyokun/sift/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/kinyokun/sift/compare/v0.21.1...v0.22.0
 [0.7.0]: https://github.com/kinyokun/sift/compare/v0.6.8...v0.7.0

@@ -121,6 +121,34 @@ try {
   assert.equal(await inspector(), initial);
   await p.evaluate(() => state().setSettings({ alternateKeys: {} }));
 
+  // A reassigned key must not also tab out of the grid or click a focused
+  // toolbar button. Restore the original bindings and marks for the next checks.
+  await p.evaluate(async () => {
+    const { editKeyProfile } = await import("/src/lib/keyProfiles.ts");
+    const { settings } = state();
+    state().setSettings(editKeyProfile(settings, { ...settings.keys, info: "", immersive: "" },
+      { pick: "Tab", reject: "Enter", unflag: "Space" }));
+    const button = document.querySelector(".toolbar .icon-button");
+    button.focus();
+    let activations = 0;
+    const countClick = () => { activations++; };
+    button.addEventListener("click", countClick);
+    window.gridResult = () => [state().flags["keep-a.jpg"] ?? 0, document.activeElement === button, activations];
+    window.restoreGrid = () => {
+      const { keys, alternateKeys, keyProfile, customKeys, customAlternateKeys } = settings;
+      state().setSettings({ keys, alternateKeys, keyProfile, customKeys, customAlternateKeys });
+      button.removeEventListener("click", countClick);
+      button.blur();
+    };
+  });
+  for (const [key, flag] of [["Tab", 1], ["Enter", -1], ["Space", 0]]) {
+    await p.keyboard.press(key);
+    assert.deepEqual(await p.evaluate(() => gridResult()), [flag, true, 0], key);
+  }
+  await p.evaluate(() => { restoreGrid(); delete window.gridResult; delete window.restoreGrid; });
+  await qwertz(p, "ArrowRight", "ArrowRight", { keyCode: 229 });
+  assert.equal(await p.evaluate(() => state().cursor), a, "an IME key must not advance the grid");
+
   // On QWERTZ the printed Z is the physical KeyY and vice versa.
   await p.evaluate(() => state().turn(state().selection, 1));
   assert.deepEqual(await qwertz(p, "z", "KeyY", { ctrlKey: true }), []);
@@ -185,6 +213,8 @@ try {
   assert.deepEqual(await drain(p), []);
   await cells.nth(1).dblclick();
   await p.locator(".viewer").waitFor();
+  await qwertz(p, "Escape", "Escape", { keyCode: 229 });
+  assert.ok(await p.evaluate(() => state().viewer), "an IME key must not close the viewer");
   assert.deepEqual(await copy(p, "copy_image", "F8"), current);
   assert.deepEqual((await copy(p, "copy_files", "Control+Alt+c")).paths, [b]);
   await p.close();

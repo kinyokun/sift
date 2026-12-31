@@ -14,7 +14,7 @@ import { api } from "./lib/api";
 import { listen } from "@tauri-apps/api/event";
 import { reasonOf } from "./lib/errors";
 import { stringsFor, useLocale, useT } from "./lib/i18n";
-import { APPLE, actionFor, comboOf, heldTooLong, isTyping, sideKey } from "./lib/shortcuts";
+import { APPLE, actionFor, comboOf, heldTooLong, isComposing, isTyping, sideKey } from "./lib/shortcuts";
 import { folderName, framesOf, visibleEntries, useStore } from "./lib/store";
 import { PasteEdits } from "./sheets/PasteEdits";
 import { DeleteSheet } from "./sheets/Delete";
@@ -278,7 +278,7 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const st = useStore.getState();
-      if (e.isComposing || e.keyCode === 229) return;
+      if (isComposing(e)) return;
       const combo = comboOf(e);
       // Spotlight-style Command Palette: Cmd+K / Ctrl+K on desktop
       if ((combo === "Mod+K" || combo === "Ctrl+K") && !st.info?.mobile) {
@@ -313,6 +313,7 @@ export function App() {
       // Standard macOS / desktop Settings shortcut: Cmd+, / Ctrl+,
       if ((combo === "Mod+," || combo === "Ctrl+,") && !st.info?.mobile) {
         e.preventDefault();
+        if (e.repeat || (st.sheet && st.sheet !== "settings")) return;
         if (st.sheet === "settings") st.setSheet(null);
         else st.openSettings("general");
         return;

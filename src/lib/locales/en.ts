@@ -787,6 +787,8 @@ export const en: Dict = {
   folderPath: "show the folders above it",
   closeFolder: "Close folder",
   folderThis: "This folder",
+  folderCovers: "Folder covers",
+  folderList: "Compact list",
   folderFind: "Find a folder",
   folderUp: "Enclosing folder",
   folderPhotos: "Photos",

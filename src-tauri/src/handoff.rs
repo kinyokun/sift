@@ -185,7 +185,7 @@ pub async fn copy_files(
         let state = window.state::<AppState>();
         let files = companions::originals(&state, &paths, &originals)?;
         let before = companions::snapshot(&state, &files)?;
-        publish_originals(&state, &files, &before, || put_files(&window, &files))?;
+        publish_if_unchanged(&state, &files, &before, || put_files(&window, &files))?;
         Ok(files.len())
     })
     .await
@@ -195,13 +195,13 @@ pub async fn copy_files(
 /// A disconnected volume, changed sidecar or newly introduced link must
 /// abort the whole batch while the previous clipboard still belongs to its owner.
 #[cfg(desktop)]
-fn publish_originals(
+fn publish_if_unchanged(
     state: &AppState,
-    originals: &[String],
+    inputs: &[String],
     expected: &[crate::delivery::Identity],
     publish: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    if companions::snapshot(state, originals)? != expected {
+    if companions::snapshot(state, inputs)? != expected {
         return Err("Original files changed while copying".into());
     }
     publish()
@@ -258,16 +258,13 @@ pub async fn copy_rendered_files(
     tauri::async_runtime::spawn_blocking(move || {
         let state = window.state::<AppState>();
         let originals = companions::collect(&state, &shots, &originals)?;
-        let before = companions::snapshot(&state, &originals)?;
         let batch = rendered::prepare(&state, &shots, &originals)?;
-        let count = batch.files().len() + originals.len();
-        publish_originals(&state, &originals, &before, || {
-            let mut files = batch.files().to_vec();
+        batch.publish(&state, |edited| {
+            let mut files = edited.to_vec();
             files.extend_from_slice(&originals);
             put_files(&window, &files)
         })?;
-        batch.keep();
-        Ok(count)
+        Ok(shots.len() + originals.len())
     })
     .await
     .map_err(|e| e.to_string())?
