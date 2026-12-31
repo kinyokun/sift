@@ -101,8 +101,9 @@ fn is_movie(path: &Path) -> bool {
 }
 
 /// The files of one shot have the same name, apart from the extension, in the same folder.
-fn shot_key(path: &Path) -> String {
-    path.with_extension("").to_string_lossy().to_ascii_lowercase()
+fn shot_key(path: &Path) -> PathBuf {
+    // Neighbouring folders may differ only in case, even on a share mounted on macOS.
+    path.with_file_name(formats::stem_key(path))
 }
 
 /// How far below the opened folder photos are looked for.
@@ -121,7 +122,7 @@ fn passed_over(name: &str) -> bool {
 struct Listing {
     photos: Vec<PathBuf>,
     /// Movies are not listed; one named like a photo may be its Live Photo half.
-    movies: HashMap<String, PathBuf>,
+    movies: HashMap<PathBuf, PathBuf>,
     /// Live Photo bundles.
     bundles: Vec<PathBuf>,
     /// When asked for: the results files found ([`results::FILE`]), by the folder they are in.
@@ -232,12 +233,13 @@ pub fn scan_with_state(state: Option<&AppState>, dir: &Path, pair: bool, prefer_
     });
 
     let mut groups: Vec<Vec<PathBuf>> = Vec::new();
-    let mut by_stem: HashMap<String, usize> = HashMap::new();
+    let mut by_stem: HashMap<PathBuf, usize> = HashMap::new();
     for f in files {
-        match by_stem.get(&shot_key(&f)).filter(|_| pair) {
+        let key = shot_key(&f);
+        match by_stem.get(&key).filter(|_| pair) {
             Some(&i) => groups[i].push(f),
             None => {
-                by_stem.insert(shot_key(&f), groups.len());
+                by_stem.insert(key, groups.len());
                 groups.push(vec![f]);
             }
         }
@@ -2222,6 +2224,15 @@ pub async fn import_files(app: AppHandle, sources: Vec<String>, album: String) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shot_keys_fold_the_stem_but_keep_each_folder_distinct() {
+        let photo = shot_key(Path::new("Album/DSC_01.JPG"));
+        assert_eq!(photo, shot_key(Path::new("Album/dsc_01.NEF")));
+        assert_eq!(photo, shot_key(Path::new("Album/Dsc_01.MOV")));
+        assert_ne!(photo, shot_key(Path::new("album/DSC_01.NEF")));
+        assert_ne!(photo, shot_key(Path::new("album/DSC_01.MOV")));
+    }
 
     #[test]
     fn many_shots_are_written_at_once_but_never_two_of_one_sidecar() {
