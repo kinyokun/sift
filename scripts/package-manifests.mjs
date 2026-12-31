@@ -114,7 +114,7 @@ if (mode === "homebrew") {
   const dir = join(out, "manifests", "k", "kinyokun", "Sift", version);
   mkdirSync(dir, { recursive: true });
 
-  const schemaVer = "1.9.0";
+  const schemaVer = "1.28.0";
   const versionYaml = `# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.${schemaVer}.schema.json
 
 PackageIdentifier: ${id}
@@ -177,7 +177,7 @@ ManifestType: installer
 ManifestVersion: ${schemaVer}
 `;
 
-  const enYaml = `# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.${schemaVer}.schema.json
+  const enYaml = `# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultlocale.${schemaVer}.schema.json
 
 PackageIdentifier: ${id}
 PackageVersion: ${version}
@@ -185,6 +185,7 @@ PackageLocale: en-US
 Publisher: kinyokun
 PublisherUrl: https://github.com/${repo}
 PublisherSupportUrl: https://github.com/${repo}/issues
+PrivacyUrl: https://github.com/${repo}/blob/main/PRIVACY.en.md
 PackageName: Sift
 PackageUrl: https://github.com/${repo}
 License: GPL-3.0-or-later
@@ -195,8 +196,8 @@ Description: >-
   Fast desktop photo culler for JPEG, HEIF, AVIF, JPEG XL, and camera RAW files.
   Flips through full-size embedded RAW previews without waiting for decoding,
   shows camera AF points, level and in-camera looks, zooms to human and animal
-  eyes, previews 3D LUTs and Nikon NP3 recipes, and writes standard XMP ratings
-  without modifying RAW files.
+  eyes, previews 3D LUTs and Nikon NP3 recipes, and saves star ratings in
+  photo metadata or XMP sidecars.
 Moniker: sift
 Tags:
   - photo
@@ -220,6 +221,7 @@ PackageLocale: zh-CN
 Publisher: kinyokun
 PublisherUrl: https://github.com/${repo}
 PublisherSupportUrl: https://github.com/${repo}/issues
+PrivacyUrl: https://github.com/${repo}/blob/main/PRIVACY.md
 PackageName: Sift
 PackageUrl: https://github.com/${repo}
 License: GPL-3.0-or-later
@@ -228,7 +230,7 @@ ShortDescription: 快速选片，支持 JPEG、HEIF、AVIF、JXL 与各家相机
 Description: >-
   快速桌面看图与选片软件，支持 JPEG、HEIF、AVIF、JPEG XL 及各大品牌相机 RAW。
   直接读取 RAW 内嵌全尺寸预览图，翻页不等解码；支持原厂对焦点、电子水平仪、
-  人眼与动物眼部检测、多品牌机内风格与 LUT/NP3 滤镜对比墙，并将星级无损写入 XMP。
+  人眼与动物眼部检测、多品牌机内风格与 LUT/NP3 滤镜对比墙，星级可保存到照片元数据或 XMP 旁车文件。
 Tags:
   - 摄影
   - 选片
