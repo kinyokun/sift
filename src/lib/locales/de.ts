@@ -870,6 +870,8 @@ export const de = {
   folderPath: "Ordner darüber anzeigen",
   closeFolder: "Ordner schließen",
   folderThis: "Dieser Ordner",
+  folderCovers: "Ordnerbilder",
+  folderList: "Kompaktliste",
   folderFind: "Ordner suchen",
   folderUp: "Übergeordneter Ordner",
   folderPhotos: "Fotos",

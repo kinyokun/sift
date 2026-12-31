@@ -196,6 +196,9 @@ export type Settings = KeySettings & {
   preferRaw: boolean;
   /** How the folders inside the opened one are shown (desktop; phones open albums one at a time). */
   folderView: FolderView;
+  /** With no preference yet, long lists of folders use compact rows. */
+  folderLayout?: "covers" | "list";
+  folderCardsHidden?: boolean;
   /** Show a burst as one cell in the grid. */
   stacks: boolean;
   /** Fold brackets and pixel-shift series independently of bursts. */

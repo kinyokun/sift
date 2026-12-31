@@ -4,8 +4,14 @@
 
 ## [Unreleased]
 
+### 界面
+
+- 文件夹可切换拼图封面和紧凑列表。在侧栏搜索子文件夹，用方向键选择、回车打开。照片上方的文件夹也可以收起。
+- 桌面端的原比例视图会在保留完整画面的同时缩小照片行距。调整了深浅色主题、工具栏、照片信息栏、大图浏览、设置和最近打开列表。
+
 ### 修复
 
+- 从快捷命令跨目录预览照片后返回，工具栏高度变化不会再把网格滚回顶部。
 - 复制处理后的 JPEG 文件时，发现渲染所用的原片或生成的文件有变化会中止整批复制。裁剪范围越界时也会停止复制，避免带出裁剪区外的画面。
 - 在区分大小写的磁盘上，修复了目录名仅大小写不同导致的 RAW、JPEG 和实况视频跨目录误配。
 - 从欢迎页返回仍打开的标签页时，网格会恢复到原来的滚动位置。
@@ -13,6 +19,9 @@
 
 ### English
 
+- Switch between folder covers and a compact list, or collapse the folders above your photos. Search the folder tree in the sidebar, then use the arrow keys and Enter to open a match.
+- Desktop Fit mode shows more rows while keeping the full photo visible. Updated both themes, the toolbar, inspector, viewer, settings and recent folders.
+- Returning from a command palette preview in another folder keeps your scroll position when the toolbar changes height.
 - Copying edited JPEG files stops if Sift detects a change to a source photo or a generated file. Copying also stops on an out-of-bounds crop.
 - Fixed RAW, JPEG and Live Photo files being paired across folders whose names differ only in case.
 - Returning to an open tab from the welcome screen restores the grid's scroll position.

@@ -116,7 +116,12 @@ export function previewSearchHit(id: string) {
         } else selection.push(cell.id);
       }
       const hiddenSelection = next.settings.keepSelectionOnFilter ? [...selected].filter((key) => next.itemById.has(key)) : [];
-      useStore.setState({ ...restored, cursor: focus, expanded: [...opened], selection, hiddenSelection });
+      // Treat a cross-folder preview like Back. A late toolbar or cover
+      // measurement would otherwise put the grid at the top again.
+      useStore.setState({
+        ...restored, cursor: focus, expanded: [...opened], selection, hiddenSelection,
+        returned: next.subfolder !== subfolder ? next.tree : next.returned,
+      });
       // Let folder navigation and the cursor scroll run before restoring the exact position.
       requestAnimationFrame(() => requestAnimationFrame(() => {
         const now = useStore.getState();

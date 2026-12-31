@@ -870,6 +870,8 @@ export const zh = {
   folderPath: "查看文件夹路径",
   closeFolder: "关闭文件夹",
   folderThis: "这一层",
+  folderCovers: "封面视图",
+  folderList: "紧凑列表",
   folderFind: "查找文件夹",
   folderUp: "上一级文件夹",
   folderPhotos: "照片",

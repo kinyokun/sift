@@ -2,7 +2,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Fragment, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { NO_LOOK, api, imageUrl, isNefPath, isRawPath, type Item, type StackKind } from "../lib/api";
 import { copyOriginals, copyPicture } from "../lib/clipboard";
-import { PassPanel, useSaveStatus } from "./PassPanel";
+import { PassPanel, SaveStatus, useSaveStatus } from "./PassPanel";
 import { editIn, editorMenu } from "../lib/editor";
 import { importLooks, lookName, lookPicker, saveCameraLooks } from "../lib/looks";
 import { useLocale, useT } from "../lib/i18n";
@@ -18,7 +18,7 @@ import { ThumbImg } from "../ui/ThumbImg";
 import { useWheelSize } from "../lib/wheelSize";
 import { chooseFolder, importPhotos, openFile } from "./Welcome";
 import { FolderTabs } from "./FolderTabs";
-import { FolderCards, folderPath, FolderTree, findFolders, folderMenu } from "./Folders";
+import { FolderCards, folderPath, FolderSidebar, findFolders, folderMenu } from "./Folders";
 import { folderTree, parentDir } from "../lib/folders";
 import { NO_TRAIL, destination, type GridSpot } from "../lib/trail";
 import { MAX_PANES } from "./Compare";
@@ -112,6 +112,7 @@ const Cell = memo(function Cell(props: {
   /** The photo the keyboard acts on when nothing is selected. */
   cursor: boolean;
   size: number;
+  height: number;
   left: number;
   top: number;
   checkLabel: string;
@@ -147,7 +148,7 @@ const Cell = memo(function Cell(props: {
   const named = size >= TAG_NAMES_FROM && tags.length <= NAMED_TAGS;
   const inner = size - CELL_INSET * 2;
   const room = (props.name ? NAME_ROOM : 0) + (props.caption ? NAME_ROOM : 0);
-  const tall = inner - room;
+  const tall = Math.max(1, props.height - CELL_INSET * 2 - room);
   // `ratio` is the upright thumbnail's; a photo turned a quarter is the other way round.
   const turn = props.turn;
   const shown = ratio && turn % 2 ? 1 / ratio : ratio;
@@ -179,7 +180,7 @@ const Cell = memo(function Cell(props: {
     <div
       data-id={id}
       className={`cell ${square ? "square" : "fit"} ${selected ? "selected" : ""} ${props.cursor && !selected ? "cursor" : ""} ${flag === -1 ? "rejected" : ""} ${folded ? "stacked" : ""} ${props.lifted ? "lifted" : ""}`}
-      style={{ width: size, height: size, transform: `translate(${props.left}px, ${props.top}px)` }}
+      style={{ width: size, height: props.height, transform: `translate(${props.left}px, ${props.top}px)` }}
       onClick={(e) => {
         // The click that ends a long press has already been acted on.
         if (hold.current?.fired) return void (hold.current = null);
@@ -534,14 +535,19 @@ export function Library() {
   }, []);
 
   // Columns fill the width exactly; the slider sets the target cell size.
-  const pad = mobile ? 4 : 14;
+  const pad = mobile ? 4 : box.width < 700 ? 12 : 18;
   const inner = Math.max(0, box.width - pad * 2);
   // The largest cells are two to a row; zooming on from there opens the photo.
   const thumbMax = Math.max(THUMB_MIN, Math.floor((inner - GAP) / 2));
   const target = mobile ? Math.min(s.thumb, 132) : Math.min(s.thumb, thumbMax);
   const cols = Math.max(mobile ? 3 : 2, Math.floor((inner + GAP) / (target + GAP)));
   const size = Math.max(40, (inner - GAP * (cols - 1)) / cols);
-  const pitch = size + GAP;
+  // Keep the full photograph visible without a square row's empty bands.
+  // Captions reserve space for the whole row so it doesn't jump as EXIF arrives.
+  const labels = (Number(s.fileNames) + Number(tools.captions.length > 0)) * NAME_ROOM;
+  const height = mobile || s.gridAspect === "square" ? size : Math.round(size * 0.74 + labels);
+  const colPitch = size + GAP;
+  const pitch = height + GAP;
   const rows = Math.ceil(items.length / cols);
   const first = Math.max(0, row - OVERSCAN_ROWS);
   const viewportEnd = row + Math.ceil(box.height / pitch) + 1;
@@ -626,7 +632,7 @@ export function Library() {
     const el = scroller.current;
     if (!el) return null;
     const r = el.getBoundingClientRect();
-    const col = Math.floor((at.clientX - r.left - pad) / pitch);
+    const col = Math.floor((at.clientX - r.left - pad) / colPitch);
     const y = at.clientY - r.top + el.scrollTop - origin - pad;
     const index = Math.floor(y / pitch) * cols + col;
     if (col < 0 || col >= cols || y < 0 || index >= items.length) return null;
@@ -661,7 +667,7 @@ export function Library() {
     el.scrollTop = origin + pad + (Math.floor(at.index / cols) + at.part) * pitch - at.y;
     placed.current = wheel ? null : el.scrollTop;
     setRow(rowAt(el.scrollTop));
-  }, [cols, pitch]);
+  }, [cols, pitch, colPitch]);
   // A turn of the wheel that left the rows as they were holds nothing.
   useEffect(() => void (held.current = null));
 
@@ -772,8 +778,8 @@ export function Library() {
   }, [items]);
 
   // Dragging across the grid selects the photos the rectangle touches.
-  const geometry = useRef({ cols, pitch, size, pad, items });
-  geometry.current = { cols, pitch, size, pad, items };
+  const geometry = useRef({ cols, pitch, colPitch, size, height, pad, items });
+  geometry.current = { cols, pitch, colPitch, size, height, pad, items };
   const onPointerDown = (e: React.PointerEvent) => {
     const el = scroller.current;
     const grid = gridRef.current;
@@ -821,12 +827,12 @@ export function Library() {
       const g = geometry.current;
       const r = grid.getBoundingClientRect();
       const [x, y] = [at.x - r.left - g.pad, at.y - r.top - g.pad];
-      const col = Math.min(g.cols - 1, Math.max(0, Math.floor(x / g.pitch)));
+      const col = Math.min(g.cols - 1, Math.max(0, Math.floor(x / g.colPitch)));
       let i = Math.max(0, Math.floor(y / g.pitch)) * g.cols + col;
-      let after = x - col * g.pitch > g.size / 2;
+      let after = x - col * g.colPitch > g.size / 2;
       if (i >= g.items.length) [i, after] = [g.items.length - 1, true];
       to = after ? i + 1 : i;
-      setDrop({ left: g.pad + ((i % g.cols) + (after ? 1 : 0)) * g.pitch - GAP / 2, top: g.pad + Math.floor(i / g.cols) * g.pitch, height: g.size });
+      setDrop({ left: g.pad + ((i % g.cols) + (after ? 1 : 0)) * g.colPitch - GAP / 2, top: g.pad + Math.floor(i / g.cols) * g.pitch, height: g.height });
     };
 
     const sweep = () => {
@@ -836,9 +842,12 @@ export function Library() {
       const y = Math.min(r.height, Math.max(0, at.y - r.top));
       const area = { x0: Math.min(start.x, x), y0: Math.min(start.y, y), x1: Math.max(start.x, x), y1: Math.max(start.y, y) };
       setMarquee(area);
-      const span = (lo: number, hi: number, count: number) => [Math.max(0, Math.ceil((lo - g.pad - g.size) / g.pitch)), Math.min(count - 1, Math.floor((hi - g.pad) / g.pitch))];
-      const [c0, c1] = span(area.x0, area.x1, g.cols);
-      const [r0, r1] = span(area.y0, area.y1, Math.ceil(g.items.length / g.cols));
+      const span = (lo: number, hi: number, count: number, stride: number) => [
+        Math.max(0, Math.ceil((lo - g.pad - stride + GAP) / stride)),
+        Math.min(count - 1, Math.floor((hi - g.pad) / stride)),
+      ];
+      const [c0, c1] = span(area.x0, area.x1, g.cols, g.colPitch);
+      const [r0, r1] = span(area.y0, area.y1, Math.ceil(g.items.length / g.cols), g.pitch);
       const hits: string[] = [];
       let best = Infinity;
       nearest = null;
@@ -847,7 +856,7 @@ export function Library() {
           const item = g.items[rr * g.cols + c];
           if (!item) continue;
           hits.push(item.id);
-          const d = Math.hypot(g.pad + c * g.pitch + g.size / 2 - x, g.pad + rr * g.pitch + g.size / 2 - y);
+          const d = Math.hypot(g.pad + c * g.colPitch + g.size / 2 - x, g.pad + rr * g.pitch + g.height / 2 - y);
           if (d < best) [best, nearest] = [d, item.id];
         }
       }
@@ -941,7 +950,7 @@ export function Library() {
     const below = top + pitch + pad * 2 - (el.scrollTop + el.clientHeight);
     if (above <= 0 && below <= 0) return;
     if (!back && Math.max(above, below) <= pitch) el.scrollTop = above > 0 ? top - box.head : top + pitch + pad * 2 - el.clientHeight;
-    else el.scrollTop = top + pad + size / 2 - box.head - view / 2;
+    else el.scrollTop = top + pad + height / 2 - box.head - view / 2;
   }, [s.cursor, s.viewing, indexOf]);
   // A folder of the tree opens at its top, where the folders inside it are; one gone back to, where it was left.
   const land = () => {
@@ -1477,11 +1486,11 @@ export function Library() {
 
   // Keep More and navigation available in every layout. Conditional tools
   // have an equivalent menu item when hidden or when space runs out.
-  const compactTools = box.width > 0 && box.width < (showSidebar ? 650 : 870);
+  const compactTools = box.width > 0 && box.width < (showSidebar ? 740 : 940);
   const available = tools.order.filter(availableTools(mobile));
   const customTools = available.filter((k) => !tools.hidden.includes(k)
     && !(k === "inspector" && narrowWin)
-    && !(k === "size" && window.innerWidth <= 960)
+    && !(k === "size" && (window.innerWidth <= 960 || box.width < 810))
     && !(compactTools && ["size", "aspect", "inspector", "presets", "undo", "redo", "names", "refresh"].includes(k)));
   const toggleShape = () => act.setSettings({ gridAspect: s.gridAspect === "square" ? "fit" : "square" });
   const toggleNames = () => act.setSettings({ fileNames: !s.fileNames });
@@ -1594,10 +1603,11 @@ export function Library() {
     <div className={`library ${showSidebar ? "with-sidebar" : ""} ${showInspector ? "with-inspector" : ""}`}>
       {panel && <LibraryOptions panel={panel} summary={summary} mobile={mobile} close={() => setPanel(null)} />}
       {showSidebar && (
-        <aside className="lib-sidebar glass" aria-label={t.sidebar} style={{ width: dragWidth ?? s.sidebarWidth }} data-tauri-drag-region
+        <aside className="lib-sidebar" aria-label={t.sidebar} style={{ width: dragWidth ?? s.sidebarWidth }} data-tauri-drag-region
           aria-busy={s.loading} inert={s.loading}>
           <SidebarContents loading={s.loading}>
           <div className="sb-top" data-tauri-drag-region>
+            <Icon name="folder" size={22} fill className="sb-root-icon" />
             <div className="sb-folder-title" data-tauri-drag-region>
               <strong data-tauri-drag-region {...(s.folder ? tipProps(s.folder) : {})}>{here}</strong>
               <span data-tauri-drag-region>{s.loading ? readingNote : t.photos(s.tree ? s.items.length : counts.total)}</span>
@@ -1620,7 +1630,11 @@ export function Library() {
           )}
 
           <div className="sb-scroll">
-            <PassPanel counts={passCounts} filter={s.filter} status={saveStatus} twoPass={s.twoPass} />
+            {folderNodes && folderNodes.root.children.length > 0 && (
+              <FolderSidebar key={s.folder ?? ""} {...folderNodes} current={s.subfolder ?? ""} onOpen={openFolder}
+                folded={!!folded.folders} onFold={() => toggleSection("folders")} />
+            )}
+            {s.twoPass && <PassPanel counts={passCounts} filter={s.filter} />}
             <section className="sb-section">
               <header>{t.sidebarFilters}</header>
               <button className={`sb-item ${s.filter === "all" ? "on" : ""}`} onClick={() => act.setFilter("all")}>
@@ -1679,18 +1693,6 @@ export function Library() {
                 </button>
               )}
             </section>
-
-            {folderNodes && folderNodes.root.children.length > 0 && (
-              <section className={`sb-section ${folded.folders ? "folded" : ""}`}>
-                <header>
-                  <button className="sb-fold" onClick={() => toggleSection("folders")} aria-expanded={!folded.folders}>
-                    <Icon name={folded.folders ? "chevronRight" : "chevronDown"} size={11} />
-                    <span>{t.sidebarFolders}</span>
-                  </button>
-                </header>
-                {!folded.folders && <FolderTree key={s.folder ?? ""} root={folderNodes.root} current={s.subfolder ?? ""} onOpen={openFolder} />}
-              </section>
-            )}
 
             {!s.tree && s.deep && folders.length > 1 && (
               <section className={`sb-section ${folded.folders ? "folded" : ""}`}>
@@ -1873,6 +1875,7 @@ export function Library() {
           </div>
 
           <div className="sb-footer">
+            <SaveStatus status={saveStatus} />
             {counts.rejected > 0 && (
               <button className="sb-danger" onClick={deleteRejected}>
                 <Icon name="trash" size={14} />
@@ -1970,7 +1973,7 @@ export function Library() {
                     spellCheck={false}
                     onChange={(e) => act.setQuery(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Escape") {
+                      if (e.key === "Escape" && !isComposing(e.nativeEvent)) {
                         e.preventDefault();
                         e.stopPropagation();
                         if (s.query) act.setQuery("");
@@ -2041,7 +2044,6 @@ export function Library() {
           </div>
 
           {!mobile && <FolderTabs />}
-          {!mobile && !tools.tipsHidden && !s.loading && s.items.length > 0 && <LibraryTips />}
           {savedFilters.length > 0 && (
             <div className="library-presets" role="group" aria-label={t.libraryTools.presets}>
               <Icon name="pin" size={13} />
@@ -2100,11 +2102,7 @@ export function Library() {
         <div className="grid-scroller" ref={scroller} onScroll={(e) => onScroll(e.currentTarget.scrollTop)} onPointerDown={mobile ? undefined : onPointerDown}>
           {hasLead && (
             <div className="folder-lead" ref={leadRef} style={{ marginTop: box.head, padding: `${pad}px ${pad}px 0` }}>
-              <h5>
-                {t.sidebarFolders}
-                <i>{innerFolders.length}</i>
-              </h5>
-              <FolderCards folders={innerFolders} onOpen={openFolder} />
+              <FolderCards folders={innerFolders} onOpen={openFolder} canFold={shownFolder.own > 0} />
               {shownFolder.own > 0 && (
                 <h5>
                   {t.folderPhotos}
@@ -2161,7 +2159,8 @@ export function Library() {
                   lifted={!!lifted?.has(entry.id)}
                   cursor={entry.id === s.cursor}
                   size={size}
-                  left={pad + (i % cols) * pitch}
+                  height={height}
+                  left={pad + (i % cols) * colPitch}
                   top={pad + Math.floor(i / cols) * pitch}
                   checkLabel={t.selectPhoto}
                   pickLabel={t.pick}
@@ -2198,6 +2197,7 @@ export function Library() {
           )}
         </div>
 
+        {!mobile && !tools.tipsHidden && !s.loading && s.items.length > 0 && <LibraryTips />}
         {ctxMenu && !s.viewing && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} label={t.selectedCount(chosen.length)} items={ctxItems} onClose={() => setCtxMenu(null)} />}
 
         {bar && (
@@ -2239,7 +2239,7 @@ export function Library() {
       </div>
 
       {showInspector && (
-        <aside className="lib-inspector glass" aria-label={t.info}>
+        <aside className="lib-inspector" aria-label={t.info}>
           {inspectedSingle ? (
             <PhotoInspector
               item={inspectedSingle}
