@@ -116,16 +116,16 @@ pub async fn export_preflight(app: AppHandle, dest: String, drafts: Vec<Draft>) 
 }
 
 #[derive(PartialEq)]
-struct Identity {
-    size: u64,
-    modified: SystemTime,
+pub(crate) struct Identity {
+    pub(crate) size: u64,
+    pub(crate) modified: SystemTime,
     #[cfg(unix)]
     inode: (u64, u64),
     #[cfg(windows)]
     created: SystemTime,
 }
 
-fn identity(path: &Path) -> Option<Identity> {
+pub(crate) fn identity(path: &Path) -> Option<Identity> {
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
     let m = path.symlink_metadata().ok()?;

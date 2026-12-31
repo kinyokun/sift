@@ -1,14 +1,13 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PRESETS, api, shotKey } from "../lib/api";
 import { chooseEditor, editorName } from "../lib/editor";
 import { editorList, parseExtensions } from "../lib/editorRules";
 import { addPresets, importLooks } from "../lib/looks";
-import { resolveLang, useT } from "../lib/i18n";
+import { languageOptions, languageSetting, useLocale, useT } from "../lib/i18n";
 import { settingsTabs } from "../lib/settingsTabs";
 import privacyZh from "../../PRIVACY.md?raw";
 import privacyEn from "../../PRIVACY.en.md?raw";
-import { ACTIONS, DEFAULT_KEYS, KEY_STYLES, keyStyleOf, type KeyStyle, comboOf, keyCaps, type Action } from "../lib/shortcuts";
 import {
   DEFAULT_INSPECTOR_LAYOUT,
   INSPECTOR_CARD_FIELDS,
@@ -22,7 +21,7 @@ import {
 } from "../lib/store";
 import { Row, Segmented, Sheet, Toggle, tipProps } from "../ui/controls";
 import { Icon } from "../ui/Icon";
-import { GROUPS, type Group } from "./Keys";
+import { ShortcutSettings, Binding } from "./ShortcutSettings";
 import { UpdateSettings } from "./Update";
 
 const INSPECTOR_CARD_ICONS: Record<InspectorCardId, string> = {
@@ -60,7 +59,7 @@ function privacyText(text: string) {
 
 export function PrivacySheet({ onClose }: { onClose: () => void }) {
   const t = useT();
-  const lang = useStore((s) => resolveLang(s.settings.lang));
+  const lang = useLocale().documents;
   const content = lang === "zh" ? privacyZh : privacyEn;
   const article = useRef<HTMLElement>(null);
   useEffect(() => article.current?.focus({ preventScroll: true }), []);
@@ -75,23 +74,6 @@ export function PrivacySheet({ onClose }: { onClose: () => void }) {
         })}
       </article>
     </Sheet>
-  );
-}
-
-function KeyCap({ children }: { children: React.ReactNode }) {
-  return <kbd>{children}</kbd>;
-}
-
-/** A binding such as `Shift+G` drawn as one key cap per key. */
-function Binding({ value }: { value: string }) {
-  const t = useT();
-  if (!value) return <span className="dim">{t.unassigned}</span>;
-  return (
-    <>
-      {keyCaps(value).map((cap, i) => (
-        <KeyCap key={i}>{cap}</KeyCap>
-      ))}
-    </>
   );
 }
 
@@ -391,15 +373,15 @@ function GeneralSettings() {
       />
       <div className="group">
         <Row label={t.language}>
-          <Segmented
-            value={settings.lang}
-            options={[
-              { value: "auto", label: t.langAuto },
-              { value: "zh", label: "中文" },
-              { value: "en", label: "English" },
-            ]}
-            onChange={(lang) => setSettings({ lang })}
-          />
+          {languageOptions.length <= 2 ? (
+            <Segmented value={settings.lang} options={[{ value: "auto", label: t.langAuto }, ...languageOptions]}
+              onChange={(lang) => setSettings({ lang })} />
+          ) : (
+            <select aria-label={t.language} value={settings.lang} onChange={(e) => setSettings({ lang: languageSetting(e.target.value) })}>
+              <option value="auto">{t.langAuto}</option>
+              {languageOptions.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          )}
         </Row>
         {!mobile && (
           <Row label={t.gridStyle}>
@@ -430,6 +412,9 @@ function LibrarySettings() {
       <div className="group">
         <Row label={t.autoAdvance}>
           <Toggle label={t.autoAdvance} checked={settings.autoAdvance} onChange={(autoAdvance) => setSettings({ autoAdvance })} />
+        </Row>
+        <Row label={t.passTitle} hint={t.twoPassHint}>
+          <Toggle label={t.passTitle} checked={settings.twoPass} onChange={(twoPass) => setSettings({ twoPass })} />
         </Row>
         <Row label={t.keepSelectionOnFilter} hint={t.keepSelectionOnFilterHint}>
           <Toggle label={t.keepSelectionOnFilter} checked={settings.keepSelectionOnFilter} onChange={(keepSelectionOnFilter) => setSettings({ keepSelectionOnFilter })} />
@@ -673,11 +658,18 @@ function StorageSettings() {
                 <Toggle label={t.folderResults} checked={settings.folderResults} onChange={(folderResults) => setSettings({ folderResults })} />
               </Row>
             )}
+            <Row label={t.rawSidecar} hint={t.rawSidecarHint}>
+              <Toggle label={t.rawSidecar} checked={settings.rawSidecar} onChange={(rawSidecar) => {
+                // A pending confirmation only covers the destination the user saw.
+                setConfirm(null);
+                setSettings({ rawSidecar });
+              }} />
+            </Row>
             <Row label={t.xmpSync} hint={t.xmpSyncHint}>
               <Toggle label={t.xmpSync} checked={settings.xmpSync} onChange={(xmpSync) => setSettings({ xmpSync })} />
             </Row>
             {pending > 0 && (
-              <Row label={t.localStars(pending)} hint={t.writeStarsHint}>
+              <Row label={t.localStars(pending)} hint={settings.rawSidecar ? t.writeStarsSidecarHint : t.writeStarsHint}>
                 {confirm === "ratings" && <button className="button" onClick={() => setConfirm(null)}>{t.cancel}</button>}
                 <button className="button" disabled={busy} onClick={() => {
                   if (confirm !== "ratings") return setConfirm("ratings");
@@ -730,7 +722,6 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
   const t = useT();
   const settings = useStore((s) => s.settings);
   const info = useStore((s) => s.info);
-  const setSettings = useStore((s) => s.setSettings);
   const requested = useStore((s) => s.settingsTab);
   const mobile = !!info?.mobile;
   const tab = mobile && (requested === "keys" || requested === "editors") ? "general" : requested;
@@ -739,9 +730,6 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
   const panel = useRef<HTMLDivElement>(null);
   const current = useRef<HTMLButtonElement>(null);
   const id = useId();
-  const [capturing, setCapturing] = useState<Action | null>(null);
-  const keyStyle = keyStyleOf(settings.keys);
-  const [keyQuery, setKeyQuery] = useState("");
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const library = useStore((s) => s.library);
 
@@ -760,49 +748,8 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
     current.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [tab, compact, privacyOpen]);
 
-  // The next key press (with any modifiers) becomes the shortcut. If another
-  // action already uses it, the two trade places so nothing is left unbound.
-  useEffect(() => {
-    if (!capturing) return;
-    const onKey = (e: KeyboardEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.key === "Escape") return setCapturing(null);
-      const combo = comboOf(e);
-      if (!combo) return;
-      const keys = { ...settings.keys };
-      const clash = ACTIONS.find((a) => a !== capturing && keys[a] === combo);
-      if (clash) {
-        keys[clash] = keys[capturing];
-        useStore.getState().notify(`shortcutClash:${clash}`);
-      }
-      keys[capturing] = combo;
-      setSettings({ keys });
-      setCapturing(null);
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [capturing, settings.keys]);
-
   const tabs = settingsTabs(t, mobile);
-
-  const q = keyQuery.trim().toLowerCase();
-  const filteredGroups = (Object.keys(GROUPS) as Group[])
-    .map((g) => ({
-      g,
-      actions: GROUPS[g].filter((a) => {
-        if (!q) return true;
-        const label = t.actions[a].toLowerCase();
-        const binding = (settings.keys[a] || "").toLowerCase();
-        return label.includes(q) || binding.includes(q);
-      }),
-    }))
-    .filter((entry) => entry.actions.length > 0);
-
-  const selectTab = (next: Tab) => {
-    setCapturing(null);
-    useStore.getState().openSettings(next);
-  };
+  const selectTab = (next: Tab) => useStore.getState().openSettings(next);
   const nav = (
     <nav className="settings-nav" role="tablist" aria-label={t.settings}
       aria-orientation={compact ? "horizontal" : "vertical"}
@@ -848,7 +795,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
       className="settings-sheet"
       title={t.settings}
       sectionTitle={activeTabLabel}
-      onClose={capturing ? () => setCapturing(null) : onClose}
+      onClose={onClose}
       sidebar={compact ? undefined : nav}
       tabs={compact ? nav : undefined}
     >
@@ -860,76 +807,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
         {tab === "storage" && <StorageSettings />}
         {tab === "inspector" && <InspectorSettings />}
 
-        {tab === "keys" && (
-          <div className="form">
-            <div className="keys-search-bar">
-              <Icon name="search" size={14} />
-              <input
-                type="text"
-                value={keyQuery}
-                placeholder={t.searchShortcuts}
-                aria-label={t.searchShortcuts}
-                spellCheck={false}
-                data-own-escape={keyQuery ? "" : undefined}
-                onChange={(e) => setKeyQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape" && keyQuery) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setKeyQuery("");
-                  }
-                }}
-              />
-              {keyQuery && (
-                <button className="lib-search-clear" aria-label={t.clearSearch} onClick={() => setKeyQuery("")}>
-                  <Icon name="x" size={12} />
-                </button>
-              )}
-            </div>
-            {!q && (
-              <div className="group">
-                <Row label={t.keyStyle} hint={keyStyle === "lightroom" ? t.lrKeysHint : keyStyle === "mechanic" ? t.pmKeysHint : t.ownKeysHint}>
-                  <select aria-label={t.keyStyle} value={keyStyle} onChange={(e) => {
-                    const style = e.target.value as KeyStyle;
-                    const customKeys = keyStyle === "custom" ? settings.keys : settings.customKeys;
-                    setCapturing(null);
-                    setSettings({ customKeys, keys: { ...(style === "custom" ? customKeys ?? DEFAULT_KEYS : KEY_STYLES[style]) } });
-                  }}>
-                    <option value="sift">Sift</option>
-                    <option value="lightroom">{t.lrKeys}</option>
-                    <option value="mechanic">{t.pmKeys}</option>
-                    {(settings.customKeys || keyStyle === "custom") && <option value="custom">{t.ownKeys}</option>}
-                  </select>
-                </Row>
-                <button className="row tappable" onClick={() => useStore.getState().setSheet("keys")}>
-                  <span className="row-label">{t.shortcutList}</span>
-                  <span className="row-value"><Binding value={settings.keys.help} /></span>
-                </button>
-                <Row label={<span className="dim">{t.shortcutsHint}</span>}>
-                  <button className="link" onClick={() => setSettings({ keys: { ...DEFAULT_KEYS } })}>
-                    {t.resetShortcuts}
-                  </button>
-                </Row>
-              </div>
-            )}
-            {filteredGroups.map(({ g, actions }) => (
-              <Fragment key={g}>
-                <h4>{t.keyGroups[g]}</h4>
-                <div className="group keys">
-                  {actions.map((a) => (
-                    <button key={a} className="row tappable" onClick={() => setCapturing(a)}>
-                      <span className="row-label">{t.actions[a]}</span>
-                      <span className="row-value">
-                        {capturing === a ? <span className="capturing">{t.pressKey}</span> : <Binding value={settings.keys[a]} />}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </Fragment>
-            ))}
-            {filteredGroups.length === 0 && <p className="note center">{t.noMatchingShortcuts}</p>}
-          </div>
-        )}
+        {tab === "keys" && <ShortcutSettings />}
 
         {tab === "looks" && (
           <div className="form">

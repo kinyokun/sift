@@ -1,3 +1,4 @@
+import type { Dict } from "./locales/registry";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 
 export type Item = {
@@ -14,6 +15,13 @@ export type Item = {
   mtime: number;
   /** Protected in the camera, or locked in Finder (read-only on Windows): Sift neither changes nor deletes it. */
   locked?: boolean;
+};
+
+export type ClipboardShot = {
+  path: string; turn: number; look: string | null; ev: number; curve: string | null; crop: CropBox | null;
+};
+export type ClipboardOriginals = {
+  items: Pick<Item, "id" | "paths" | "live">[]; pair: boolean; live: boolean; xmp: boolean;
 };
 
 /** Shots that belong together: a burst, a bracketing sequence, or a pixel-shift series. */
@@ -408,10 +416,10 @@ export const api = {
   /** Makes the thumbnails of `paths` ahead, in the background; stops the run asked for before. */
   warmThumbs: (paths: string[], edge: number) => invoke<void>("warm_thumbs", { paths, edge }),
   /** What was read before from those of `paths` that have not changed since, without opening them. */
-  keptBriefs: (paths: string[]) => invoke<(Brief | null)[]>("kept_briefs", { paths }),
+  keptBriefs: (paths: string[], pair = true) => invoke<(Brief | null)[]>("kept_briefs", { paths, pair }),
   /** `fresh` reads the files again rather than taking what was read from them before. */
-  readBriefs: (paths: string[], fresh = false, background = false, batch?: { pass: number; last: boolean }) =>
-    invoke<(Brief | null)[]>("read_briefs", { paths, fresh, background, batch }),
+  readBriefs: (paths: string[], fresh = false, background = false, batch?: { pass: number; last: boolean }, pair = true) =>
+    invoke<(Brief | null)[]>("read_briefs", { paths, fresh, background, batch, pair }),
   /** Bursts and pixel-shift series among the displayed files of a folder. */
   groupShots: (paths: string[]) => invoke<Stack[]>("group_shots", { paths }),
   /** Seconds each of `frames` is shown for when they play as a Live Photo. */
@@ -422,7 +430,8 @@ export const api = {
   saveLivePhoto: (frames: string[], key: number, turn: number, heif: boolean, edits: LiveFrame[] = [], raw = false) =>
     invoke<string>("save_live_photo", { frames, key, turn, heif, edits, raw }),
   /** Rates shots, each given as its files; for each where the stars went, or null when it failed. */
-  setRatings: (shots: { paths: string[]; rating: number }[]) => invoke<("embedded" | "sidecar" | null)[]>("set_ratings", { shots }),
+  /** `rawSidecar`: the stars of a RAW go to its `.xmp` only, never into the RAW. */
+  setRatings: (shots: { paths: string[]; rating: number }[], rawSidecar = false) => invoke<("embedded" | "sidecar" | null)[]>("set_ratings", { shots, rawSidecar }),
   /** Writes edits as standard XMP (a RAW file always gets a `.xmp` sidecar); resolves to how many shots failed. */
   syncXmp: (edits: XmpEdit[]) => invoke<number>("sync_xmp", { edits }),
   /** Deletes shots, each given as its files: into the trash, or with `forGood` at once. `failed` are the shots,
@@ -491,7 +500,11 @@ export const api = {
   /** Copies the rendered picture. Original files are always a separate, explicit action. */
   copyImage: (path: string, turn: number, look: string | null, ev: number, curve: string | null, crop: CropBox | null) =>
     invoke<void>("copy_image", { path, turn, look, ev, curve, crop }),
-  copyFiles: (paths: string[]) => invoke<void>("copy_files", { paths }),
+  copyRenderedFiles: (shots: ClipboardShot[], originals: ClipboardOriginals | null) =>
+    invoke<number>("copy_rendered_files", { shots, originals }),
+  importKeyProfile: () => invoke<string | null>("import_key_profile"),
+  exportKeyProfile: (text: string) => invoke<boolean>("export_key_profile", { text }),
+  copyFiles: (paths: string[], originals: ClipboardOriginals | null) => invoke<number>("copy_files", { paths, originals }),
   copyText: (text: string) => invoke<void>("copy_text", { text }),
   /** Files the system asked Sift to open (Open With, a double click, the command line) since the last call. */
   takeOpened: () => invoke<string[]>("take_opened"),
@@ -537,5 +550,5 @@ export const api = {
   /** Tells the macOS menu bar which language the app is shown in. */
   /** Answers `quit-requested`: at once with false, with true when everything is written. */
   quitProgress: (done: boolean, cancelled = false) => invoke<void>("quit_progress", { done, cancelled }),
-  setMenuLanguage: (lang: "zh" | "en") => invoke<void>("set_menu_language", { lang }),
+  setMenuLanguage: (labels: Dict["nativeMenu"]) => invoke<void>("set_menu_language", { labels }),
 };

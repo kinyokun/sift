@@ -13,8 +13,8 @@ import { WindowTitlebar } from "./components/WindowTitlebar";
 import { api } from "./lib/api";
 import { listen } from "@tauri-apps/api/event";
 import { reasonOf } from "./lib/errors";
-import { resolveLang, stringsFor, useT } from "./lib/i18n";
-import { actionFor, heldTooLong, isTyping } from "./lib/shortcuts";
+import { stringsFor, useLocale, useT } from "./lib/i18n";
+import { APPLE, actionFor, comboOf, heldTooLong, isComposing, isTyping, sideKey } from "./lib/shortcuts";
 import { folderName, framesOf, visibleEntries, useStore } from "./lib/store";
 import { PasteEdits } from "./sheets/PasteEdits";
 import { DeleteSheet } from "./sheets/Delete";
@@ -109,10 +109,11 @@ function useNotice(notice: { text: string } | null): string | null {
     copyingImage: t.copyingImage,
     copied: t.imageCopied,
     filesCopied: t.filesCopied(Number(detail)),
+    renderedFilesCopied: t.keyEditor.copied(Number(detail)),
     copyFilesFailed: `${t.copyFilesFailed}${why(detail)}`,
     copyTextFailed: t.copyTextFailed,
     copiedValue: t.valueCopied,
-    copyFailed: `${t.copyFailed}${why(detail)}`,
+    copyFailed: detail === "copyTooMany" || detail === "copyTooLarge" ? t.keyEditor.limit : `${t.copyFailed}${why(detail)}`,
     slideshow: t.slideshowStarted,
     orderHint: t.orderHint,
     clocksPick: t.clocksPick,
@@ -158,7 +159,7 @@ export function App() {
   const viewer = useStore((s) => s.viewer);
   const sheet = useStore((s) => s.sheet);
   const setSheet = useStore((s) => s.setSheet);
-  const lang = useStore((s) => s.settings.lang);
+  const locale = useLocale();
   const theme = useStore((s) => s.settings.theme);
   const [draggingOver, setDraggingOver] = useState(false);
 
@@ -242,9 +243,9 @@ export function App() {
 
   // The menu bar on macOS is made outside the window.
   useEffect(() => {
-    document.documentElement.lang = resolveLang(lang) === "zh" ? "zh-CN" : "en";
-    api.setMenuLanguage(resolveLang(lang)).catch(() => {});
-  }, [lang]);
+    document.documentElement.lang = locale.html;
+    api.setMenuLanguage(locale.messages.nativeMenu).catch(() => {});
+  }, [locale]);
 
   useEffect(() => {
     useStore.getState().init();
@@ -257,7 +258,7 @@ export function App() {
         }
         setDraggingOver(false);
         if (e.payload.type !== "drop" || !e.payload.paths.length) return;
-        useStore.getState().openPath(e.payload.paths[0]);
+        useStore.getState().openPaths(e.payload.paths);
       })
       .catch(() => null);
     return () => void off.then((f) => f?.());
@@ -277,8 +278,10 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const st = useStore.getState();
+      if (isComposing(e)) return;
+      const combo = comboOf(e);
       // Spotlight-style Command Palette: Cmd+K / Ctrl+K on desktop
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.code === "KeyK" || e.key.toLowerCase() === "k") && !st.info?.mobile) {
+      if ((combo === "Mod+K" || combo === "Ctrl+K") && !st.info?.mobile) {
         if (!st.sheet) {
           e.preventDefault();
           st.setPaletteOpen(!st.paletteOpen);
@@ -286,24 +289,39 @@ export function App() {
         }
       }
       if (st.paletteOpen || isTyping(e)) return;
-      if (!st.sheet && st.folder && !st.loading && !e.defaultPrevented && !e.altKey && (e.ctrlKey || e.metaKey)
-          && !document.querySelector(".viewer.reviewing") && (e.code === "KeyZ" || (e.ctrlKey && e.code === "KeyY"))) {
+      const undo = combo === "Mod+Z" || combo === "Ctrl+Z";
+      const redo = combo === "Mod+Shift+Z" || combo === "Ctrl+Shift+Z" || combo === (APPLE ? "Ctrl+Y" : "Mod+Y");
+      if ((undo || redo) && !st.sheet && st.folder && !st.loading && !e.defaultPrevented && !document.querySelector(".viewer.reviewing")) {
         e.preventDefault();
-        if (e.shiftKey || e.code === "KeyY") st.redoEdit();
+        if (redo) st.redoEdit();
         else st.undoEdit();
         return;
       }
-      // Standard macOS / desktop Settings shortcut: Cmd+, / Ctrl+,
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.code === "Comma" || e.key === ",") && !st.info?.mobile) {
+      const { tabs } = st.settings;
+      // Ctrl on every system, as in browsers. On macOS the page hears a key before the menu does, so ⌘W closes
+      // the window, as the menu says, whenever it is let through here.
+      if (e.code === "Tab" && e.ctrlKey && !e.metaKey && !e.altKey && !st.sheet && tabs.some((tab) => tab.path !== st.folder)) {
         e.preventDefault();
+        st.stepTab(e.shiftKey ? -1 : 1);
+        return;
+      }
+      if (combo === "Mod+W" && !st.sheet && st.folder && tabs.length > 1) {
+        e.preventDefault();
+        if (!e.repeat) st.closeTab(st.folder);
+        return;
+      }
+      // Standard macOS / desktop Settings shortcut: Cmd+, / Ctrl+,
+      if ((combo === "Mod+," || combo === "Ctrl+,") && !st.info?.mobile) {
+        e.preventDefault();
+        if (e.repeat || (st.sheet && st.sheet !== "settings")) return;
         if (st.sheet === "settings") st.setSheet(null);
         else st.openSettings("general");
         return;
       }
-      const action = actionFor(st.settings.keys, e);
+      const action = actionFor(st.settings.keys, e, st.settings.alternateKeys);
       // Only for what is handled here: a held Tab, say, still has to move through a sheet.
       if (action && ["copyEdits", "pasteEdits", "defer", "refresh", "openFile", "fullscreen", "help"].includes(action) && heldTooLong(action, e)) return e.preventDefault();
-      if (!st.sheet && !st.viewer && st.folder && (action === "copyEdits" || action === "pasteEdits" || action === "defer")) {
+      if (!st.sheet && !st.viewer && st.folder && (action === "copyEdits" || action === "pasteEdits" || (action === "defer" && st.settings.twoPass))) {
         e.preventDefault();
         const items = framesOf(visibleEntries(st), st.selection.length ? st.selection : st.cursor ? [st.cursor] : []);
         if (!items.length) return st.notify("selectFirst");
@@ -322,7 +340,7 @@ export function App() {
         void openFile(stringsFor(st.settings.lang).photoFiles);
         return;
       }
-      if (action === "fullscreen" && !st.info?.mobile) {
+      if (action === "fullscreen" && !st.info?.mobile && !st.sheet) {
         e.preventDefault();
         const win = getCurrentWindow();
         void win
@@ -336,8 +354,39 @@ export function App() {
       e.preventDefault();
       st.setSheet(st.sheet === "keys" ? null : "keys");
     };
+    const mouse = (e: MouseEvent) => {
+      if (e.button !== 3 && e.button !== 4) return;
+      const st = useStore.getState();
+      if (st.info?.mobile) return;
+      // An outside pointerdown could dismiss a menu or backdrop before the
+      // matching mousedown. Keep it open, without suppressing that mouse event.
+      if (e.type === "pointerdown") {
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (e.defaultPrevented) return;
+      // Consume the webview's own history gesture including the release. A
+      // shortcut recorder on this same window still gets the mousedown.
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.type !== "mousedown" || st.sheet || st.paletteOpen || document.querySelector('[role="dialog"], [role="menu"]')) return;
+      const active = document.activeElement;
+      if (active?.matches("input, textarea, select") || (active instanceof HTMLElement && active.isContentEditable)) return;
+      const key = sideKey(e);
+      if (key && actionFor(st.settings.keys, key, st.settings.alternateKeys)) {
+        // Let the focused control handle the key before global handlers.
+        (active ?? document.body).dispatchEvent(key);
+      } else if (st.folder && st.tree && !st.viewer && !st.loading) {
+        st.stepFolder(e.button === 3 ? -1 : 1, false);
+      }
+    };
+    const buttons = ["pointerdown", "mousedown", "mouseup", "auxclick"] as const;
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    for (const type of buttons) window.addEventListener(type, mouse, true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      for (const type of buttons) window.removeEventListener(type, mouse, true);
+    };
   }, []);
 
   const close = () => setSheet(null);

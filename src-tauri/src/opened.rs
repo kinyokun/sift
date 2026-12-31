@@ -59,7 +59,8 @@ pub fn target_of(path: &Path) -> Result<Target, String> {
         return Err("photosLibrary".into());
     }
     if path.is_dir() {
-        return Ok(Target { folder: path.to_string_lossy().into_owned(), file: None });
+        // macOS ends a folder's URL with a slash; the same folder must not go by two names.
+        return Ok(Target { folder: path.components().as_path().to_string_lossy().into_owned(), file: None });
     }
     let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(format!("notFound:{}", path.display()));
@@ -92,7 +93,8 @@ mod tests {
         }
         let folder = dir.to_string_lossy().into_owned();
         assert_eq!(target_of(&dir.join("a.JPG")), Ok(Target { folder: folder.clone(), file: Some(dir.join("a.JPG").to_string_lossy().into_owned()) }));
-        assert_eq!(target_of(&dir), Ok(Target { folder, file: None }));
+        assert_eq!(target_of(&dir), Ok(Target { folder: folder.clone(), file: None }));
+        assert_eq!(target_of(&dir.join("")), Ok(Target { folder, file: None }), "with a slash at the end");
         assert_eq!(target_of(&dir.join("b.txt")), Err("notImage:b.txt".into()));
         assert!(target_of(&dir.join("gone.jpg")).unwrap_err().starts_with("notFound:"));
         let args = ["-flag".to_string(), "a.JPG".into(), "missing.jpg".into(), dir.join("b.txt").to_string_lossy().into_owned()];

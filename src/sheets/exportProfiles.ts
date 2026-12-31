@@ -1,9 +1,9 @@
 import { isRawPath, type ExportDraft, type ExportKind, type ExportMode, type FrameOptions, type Item, type Output, type Tag } from "../lib/api";
 import { tagsOf } from "../lib/store";
-import { exportText } from "../lib/exportText";
+import type { Dict } from "../lib/i18n";
 import { markReady, savedMarks, toWatermark, type MarkPreset } from "./Watermark";
 
-export type Labels = (typeof exportText)[keyof typeof exportText];
+export type Labels = Dict["exportText"];
 export type Style = {
   mode: ExportMode;
   size: number;

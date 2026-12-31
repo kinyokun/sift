@@ -236,6 +236,7 @@ fn parse_star(bytes: &[u8]) -> Option<u8> {
 /// Capture One `Settings*` subfolders under `<dir>/CaptureOne`, newest version first.
 fn capture_one_settings_dirs(dir: &Path) -> Vec<PathBuf> {
     let root = dir.join("CaptureOne");
+    if !root.symlink_metadata().is_ok_and(|m| m.is_dir()) { return Vec::new(); }
     let Ok(entries) = fs::read_dir(&root) else { return Vec::new() };
     let mut dirs: Vec<(u32, PathBuf)> = entries
         .flatten()
@@ -245,7 +246,7 @@ fn capture_one_settings_dirs(dir: &Path) -> Vec<PathBuf> {
                 return None;
             }
             let path = e.path();
-            if !path.is_dir() {
+            if !e.file_type().is_ok_and(|t| t.is_dir()) {
                 return None;
             }
             let ver: u32 = name[8..].chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0);
@@ -264,7 +265,7 @@ pub fn cos_paths(photo: &Path) -> Vec<PathBuf> {
     capture_one_settings_dirs(dir)
         .into_iter()
         .map(|s| s.join(&cos_name))
-        .filter(|p| p.is_file())
+        .filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()))
         .collect()
 }
 
@@ -276,7 +277,7 @@ pub fn dop_path(photo: &Path) -> Option<PathBuf> {
         let mut candidate = file_name.to_os_string();
         candidate.push(ext);
         let p = dir.join(candidate);
-        if p.is_file() {
+        if p.symlink_metadata().is_ok_and(|m| m.is_file()) {
             return Some(p);
         }
     }
@@ -343,6 +344,7 @@ impl Sidecars {
         for settings in capture_one_settings_dirs(dir) {
             let Ok(entries) = fs::read_dir(&settings) else { continue };
             for entry in entries.flatten() {
+                if !entry.file_type().is_ok_and(|t| t.is_file()) { continue; }
                 let lower = entry.file_name().to_string_lossy().to_lowercase();
                 if let Some(photo) = lower.strip_suffix(".cos") {
                     cos.entry(photo.to_string()).or_insert_with(|| entry.path());

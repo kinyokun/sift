@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Icon } from "./Icon";
+import { useDialogFocus } from "./useDialogFocus";
 import { useT } from "../lib/i18n";
 
 /** What a control says on hover, in the app's own tooltip (`Tips`): its name and, as key caps, the
@@ -279,7 +280,7 @@ export function useInsideWindow(menu: RefObject<HTMLElement | null>, open: boole
 }
 
 export type MenuItem =
-  | { label: string; onSelect: () => void; checked?: boolean | "mixed"; toggle?: boolean; icon?: string; badge?: ReactNode; danger?: boolean; hint?: string; disabled?: boolean; keepOpen?: boolean }
+  | { label: string; onSelect: () => void; checked?: boolean | "mixed"; toggle?: boolean; icon?: string; badge?: ReactNode; danger?: boolean; hint?: string; disabled?: boolean; keepOpen?: boolean; depth?: number }
   | { label: string; items: MenuItem[]; search?: MenuSearch; checked?: boolean; icon?: string; badge?: ReactNode; hint?: string; disabled?: boolean }
   | { section: string }
   | { custom: ReactNode }
@@ -330,6 +331,8 @@ function MenuEntries(props: { items: MenuItem[]; close: () => void; down: (index
             aria-haspopup={deeper ? "menu" : undefined}
             disabled={item.disabled}
             className={deeper ? "menu-level" : item.danger ? "danger" : undefined}
+            // Deep folders stop moving in, so the names keep their room.
+            style={!deeper && item.depth ? { paddingInlineStart: 8 + Math.min(item.depth, 6) * 14 } : undefined}
             onClick={() => {
               if (deeper) return props.down(i, item.label);
               if (!item.keepOpen) props.close();
@@ -600,22 +603,14 @@ export function ContextMenu(props: { x: number; y: number; items: MenuItem[]; on
 /** Without `onClose` the sheet stays until whatever it shows has finished. `tabs` stay put above what scrolls. */
 export function Sheet(props: { title: string; sectionTitle?: string; onClose?: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; tabs?: ReactNode; sidebar?: ReactNode; className?: string }) {
   const t = useT();
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      // A field that puts back what was typed on Escape gets it first.
-      if (e.key === "Escape" && !e.isComposing && !(e.target as Element | null)?.closest?.("[data-own-escape]")) {
-        e.stopPropagation();
-        if (!props.onClose) return;
-        e.preventDefault();
-        props.onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [props.onClose]);
+  const dialog = useDialogFocus<HTMLElement>(props.onClose);
   return (
-    <div className="sheet-backdrop" onPointerDown={(e) => e.target === e.currentTarget && props.onClose?.()}>
-      <section className={`sheet solid ${props.wide ? "wide" : ""} ${props.tabs ? "tabbed" : ""} ${props.sidebar ? "with-sidebar" : ""} ${props.className ?? ""}`} role="dialog" aria-modal="true" aria-label={props.title}>
+    <div className="sheet-backdrop" onPointerDown={(e) => {
+      if (e.target !== e.currentTarget) return;
+      e.preventDefault();
+      props.onClose?.();
+    }}>
+      <section ref={dialog} tabIndex={-1} className={`sheet solid ${props.wide ? "wide" : ""} ${props.tabs ? "tabbed" : ""} ${props.sidebar ? "with-sidebar" : ""} ${props.className ?? ""}`} role="dialog" aria-modal="true" aria-label={props.title}>
         {props.sidebar ? (
           <div className="sheet-split">
             <aside className="sheet-sidebar">

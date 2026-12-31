@@ -15,18 +15,18 @@
 
 <img src="docs/readme/v019/grid-en.webp" alt="Sift 0.19.0 with two-pass culling, sync status, EXIF and tags" width="100%">
 
-**Sift 0.20.1** · Protect shared edits and unsaved work, keep burst selections intact, and receive matching Live Photo pairs even when filenames collide.
+**Sift 0.22.1** · Rate matching RAW and JPEG files separately with safer sidecar writes and retries.
 
 </div>
 
 ## Download
 
-| Platform | [Sift 0.20.1](https://github.com/kinyokun/sift/releases/tag/v0.20.1) |
+| Platform | [Sift 0.22.1](https://github.com/kinyokun/sift/releases/tag/v0.22.1) |
 | --- | --- |
-| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/kinyokun/sift/releases/download/v0.20.1/Sift_0.20.1_universal.dmg) |
-| Windows 10 / 11 · x64 | [Windows installer](https://github.com/kinyokun/sift/releases/download/v0.20.1/Sift_0.20.1_x64-setup.exe) |
+| macOS · Apple silicon and Intel | [Universal DMG](https://github.com/kinyokun/sift/releases/download/v0.22.1/Sift_0.22.1_universal.dmg) |
+| Windows 10 / 11 · x64 | [Windows installer](https://github.com/kinyokun/sift/releases/download/v0.22.1/Sift_0.22.1_x64-setup.exe) |
 
-The macOS app is signed and notarized. The Windows installer is unsigned. Check downloads against [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.20.1/SHA256SUMS.txt). For iOS and Android, [build from source](AGENTS.md).
+The macOS app is signed and notarized. The Windows installer is unsigned. Check downloads against [SHA256SUMS.txt](https://github.com/kinyokun/sift/releases/download/v0.22.1/SHA256SUMS.txt). For iOS and Android, [build from source](AGENTS.md).
 
 <details>
 <summary>Homebrew, checksums and automatic updates</summary>
@@ -46,7 +46,7 @@ Official desktop builds check for updates after launch and every six hours. They
 
 ## Cull in two passes
 
-Start the first pass with the play button beside Unseen. Press `F` to pick, `X` to reject, or `1`–`5` to rate and move on. Press `H` to set a photo aside. Viewed photos without ratings or flags also go into the second pass.
+Start the first pass with the play button beside Unseen. Press `F` to pick, `X` to reject, or `1`–`5` to rate and move on. Press `H` to set a photo aside. Viewed photos without ratings or flags also go into the second pass. If you do not cull in two passes, switch it off in **Settings → Library** to hide its sidebar entries and `H`.
 
 Reopen the folder to restore your local progress, filters and selections. Open the same shared folder on another computer and the photos you viewed or set aside come along. Recent folders show a cover and viewing progress. Folder sync status appears in the sidebar. Ratings and XMP writes are tracked separately.
 
@@ -89,7 +89,7 @@ Open a folder and use the arrow keys to flip through photos. Press `F` to pick, 
 
 Keep selections across filters. Export selected only includes visible photos. Save filter combinations and search for either file of a pair with `⌘K`. After opening a result in another folder, return to the previous filters and scroll position.
 
-Use **More → Library view** to customize the toolbar, file names and thumbnail details. **Settings → Shortcuts** offers Sift, Lightroom-style, Photo Mechanic-style and custom layouts.
+Use **More → Library view** to customize the toolbar, file names and thumbnail details. **Settings → Shortcuts** offers Sift, Lightroom-style and Photo Mechanic-style layouts. Each action has a primary and an alternate binding. Choose a single key, a combination with modifiers or a mouse side button (M4 / M5). Swap conflicting bindings or cancel. You can name, switch, import and export presets as JSON. Resetting to Sift keeps your custom layouts.
 
 Choose a default app in **Settings → Editors**. Enter extensions such as `.NEF, NRW` under an app and press Return. Press `⌘E` (`Ctrl+E` on Windows) to send a mixed selection to the assigned editors in batches. Other files open in the default app. For pairs, Sift chooses the RAW or JPEG before matching the extension. A manual choice in the context menu applies only once.
 
@@ -143,7 +143,8 @@ The [privacy notice](PRIVACY.en.md) describes storage, updates, maps and LAN sha
 
 **Organize a library**
 
-- On desktop, browse a folder tree by default. Uncheck **Browse as a folder tree** in **Sort & group** to see all subfolders together. Sort by filename, capture time, rating or file size, or drag photos into a custom order.
+- On desktop, browse a folder tree by default. Uncheck **Browse as a folder tree** in **Sort & group** to see all subfolders together. `‹` and `›` go back and forward through the folders, each at the place you left it. Click the folder’s name for the whole path. Sort by filename, capture time, rating or file size, or drag photos into a custom order. History is private to each open tab. Closing the tab clears its history. Mouse side buttons navigate unless you have assigned them to another action.
+- On desktop, keep several folders open and switch with the tabs above the grid or `Ctrl+Tab`. The tabs are there again at the next launch.
 - When two cameras’ clocks disagree, put both sets in one folder (or under one parent folder), sort by capture time, select one photo from each taken at the same moment, and choose **Sort & group → Align two cameras’ clocks**. This only changes the order on this computer. The files stay as they are.
 - Click the count at the bottom right of a burst thumbnail to see each frame and its rating. To show every burst frame by default, uncheck **Stack bursts** in **Sort & group**. Brackets and pixel-shift series have a separate switch.
 - Pair a RAW and JPEG with the same name. The grid refreshes when files arrive or disappear.
@@ -153,16 +154,18 @@ The [privacy notice](PRIVACY.en.md) describes storage, updates, maps and LAN sha
 
 **View and compare**
 
-- On desktop, use Open With or drag a photo into the window. Browse its folder in the filmstrip and press `Esc` to return to the grid. Customize the wheel and double-click, copy an image, reveal its file in Finder or Explorer, or start a full-screen slideshow.
+- On desktop, use Open With or drag a photo or folder into the window. On macOS you can also drop it on Sift’s Dock icon, even when Sift is not running. Browse its folder in the filmstrip and press `Esc` to return to the grid. Customize the wheel and double-click, copy an image, reveal its file in Finder or Explorer, or start a full-screen slideshow.
 - In a window, press Space to hide the controls. When the photo fits, drag it or the margin to move the window. When zoomed in, drag the photo to pan or drag the top edge to move the window.
-- Press `Ctrl+C` (`⌘C` on macOS) to copy the current image with its confirmed crop and color adjustments. To paste original files into Windows File Explorer, right-click a photo and choose **File actions → Copy Original File**. For multiple photos, the menu shows the number of files to copy. You can also use the More menu in the viewer. Sift copies the primary file of each RAW + JPEG pair.
+- `Ctrl+C` (`⌘C` on macOS) copies the current picture with its confirmed crop and color adjustments. Even with multiple photos selected, the default never includes originals. Use `Ctrl+Shift+C` (`⌘⇧C`) to copy just the edits.
+- To paste into a folder, open **Settings → Shortcuts** and choose edited JPEG files only or include originals with edited pictures. Both modes use visible selected photos and one cover per folded stack. Copy up to 100 photos and 1 GiB of generated JPEGs per batch. Paired files, Live Photo videos and existing XMP sidecars are separate opt-ins, which also apply when you copy original files on their own. Originals may include location data and areas outside your crop.
+- `Ctrl+Alt+C` (`⌘⌥C` on macOS) copies original files. You can also use **File actions → Copy Original File** or the More menu in the viewer. This includes every photo in a folded stack, with its primary file and the companions you enabled. If validation detects a missing or changed file, the entire copy stops before the clipboard is replaced.
 - Check camera settings and the histogram, highlight clipped areas, zoom to 100%, jump to an eye or see the recorded focus area. Compare 2–4 photos, change each pane independently and link zoom and pan.
 - On macOS, grant Photos access to open albums and work on local copies. Sift can play Apple Live Photos. On macOS and Windows it can also turn a burst into one.
 
 **Keep progress and ratings**
 
 - Sift remembers progress locally for each folder. By default the desktop app also saves flags, tags, looks, crops, rotations, exposure, curves, custom order, and the photos you viewed or set aside in a `.sift.json` file beside the photos. Open the same shared folder on a second computer to continue.
-- Star ratings are stored separately. Sift can update a rating field in the photo itself, including some unlocked RAW files. If the rating cannot be stored there, or the photo is locked, Sift uses a matching `.xmp` sidecar. Ratings may also sync to existing Nikon, Capture One and DxO sidecars.
+- By default, Sift can update the rating field in the photo itself, including some unlocked RAW files. To keep RAW originals unchanged, enable “Keep RAW star ratings in .xmp files” under Settings → Storage & Sync. Ratings may still sync to existing Nikon, Capture One and DxO sidecars.
 - In Settings → Storage & Sync, you can turn off folder results and XMP flag and tag sync independently. Neither setting controls rating writes. Use “Cull on this device only” to keep originals unchanged when rating. After resuming sync, writing local ratings requires separate confirmation. See the [privacy notice](PRIVACY.en.md).
 
 **Edit and deliver**
@@ -198,6 +201,7 @@ These are the desktop defaults. Use `Ctrl` for `⌘` on Windows and `Option` for
 | Info panel or library inspector, hide viewer controls | `Tab`, `Space` |
 | Open photo, copy image, edit in another app | `⌘O`, `⌘C`, `⌘E` |
 | Refresh folder, search filenames, toggle sidebar | `⌘R`, `⌘F`, `⌘\` |
+| Next, previous, close folder tab | `Ctrl+Tab`, `Ctrl+Shift+Tab`, `⌘W` |
 | Command palette, settings, keyboard map | `⌘K`, `⌘,`, <kbd>&#96;</kbd> |
 | Slideshow, Windows full screen | `P`, `F11` |
 
@@ -247,7 +251,7 @@ Run `bash samples/fetch.sh` to download public samples for the [camera file test
 
 - [sift-core](crates/sift-core) handles file parsing, metadata, AF areas, detection models, development, looks and export. [sift-delta](crates/sift-delta) handles incremental updates.
 - [src-tauri](src-tauri) provides desktop and mobile commands, the `sift://` image protocol and local network transfer.
-- [src](src) contains the React and TypeScript interface. [store.ts](src/lib/store.ts) manages state and [i18n.ts](src/lib/i18n.ts) holds English and Chinese text.
+- [src](src) contains the React and TypeScript interface. [store.ts](src/lib/store.ts) manages state and [i18n.ts](src/lib/i18n.ts) reads the [language packs](src/lib/locales).
 
 [Development notes](AGENTS.md) · [Screenshots and sample credits](docs/readme/README.md) · [Roadmap in Chinese](docs/roadmap.md) · [Contributing](CONTRIBUTING.md) · [Security reports](SECURITY.md)
 

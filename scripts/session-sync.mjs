@@ -329,6 +329,50 @@ test("local grades undo to no override and paired files keep distinct write-back
   assert.deepEqual(state().localRatings, {});
 });
 
+test("RAW stars go beside the RAW when chosen, as chosen when they were given", async (t) => {
+  setup(t);
+  const raw = "/test/0.NEF";
+  const calls = [];
+  const gate = Promise.withResolvers();
+  api.scanFolder = async () => [{ ...photo(0), id: raw, name: "0.NEF", paths: [raw], raw: true }, photo(1)];
+  api.setRatings = async (shots, rawSidecar) => {
+    calls.push([shots[0].rating, rawSidecar]);
+    await gate.promise;
+    return shots.map(() => "sidecar");
+  };
+  assert.equal(state().settings.rawSidecar, false);
+  await state().openFolder(folder);
+  state().setSettings({ rawSidecar: true });
+  const first = state().rate([raw], 4);
+  const second = state().rate([raw], 0);
+  state().setSettings({ rawSidecar: false });
+  const third = state().rate([raw], 2);
+  gate.resolve();
+  await Promise.all([first, second]);
+  await third;
+  assert.deepEqual(calls, [[4, true], [0, true], [2, false]]);
+  assert.equal(state().toast?.text, "sidecar");
+  // What was chosen is not announced each time; what was not still is.
+  state().setSettings({ rawSidecar: true });
+  useStore.setState({ toast: null });
+  await state().rate([raw], 5);
+  assert.equal(state().toast, null);
+  await state().rate([photo(1).id], 5);
+  assert.equal(state().toast?.text, "sidecar");
+  state().undoEdit();
+  await state().flushEdits();
+  assert.deepEqual(calls.at(-1), [0, true]);
+  // Local-only culling writes nothing either way, until it is asked to.
+  calls.length = 0;
+  state().setSettings({ localOnly: true });
+  await state().rate([raw], 3);
+  assert.deepEqual(calls, []);
+  state().setSettings({ localOnly: false });
+  await state().publishRatings();
+  assert.deepEqual(calls, [[3, true]]);
+  state().setSettings({ rawSidecar: false });
+});
+
 test("rapid ratings use the last committed value for undo, and a failed undo is retryable", async (t) => {
   setup(t);
   const id = photo(0).id;
@@ -351,6 +395,108 @@ test("rapid ratings use the last committed value for undo, and a failed undo is 
   await state().flushEdits();
   assert.equal(disk, 1);
   assert.deepEqual(state().failedRatings, {});
+});
+
+test("a failed batch keeps undo only for the primary rating confirmed changed on disk", async (t) => {
+  setup(t);
+  const [a, b, c] = [0, 1, 2].map(photo);
+  const disk = { [a.id]: 4, [b.id]: 2, [c.id]: 1 };
+  api.scanFolder = async () => [{ ...a, paths: [a.id, "/test/0.NEF"], paired: true }, b, c];
+  api.readBriefs = async (paths) => paths.map((path) => ({ rating: disk[path] }));
+  const calls = [];
+  api.setRatings = async (shots) => shots.map(({ paths: [id], rating }) => {
+    calls.push([id, rating]);
+    if (shots.length === 2) {
+      // The first JPEG changed before a companion failed. The second was never touched.
+      if (id === a.id) disk[id] = rating;
+      return null;
+    }
+    disk[id] = rating;
+    return "embedded";
+  });
+  await state().openFolder(folder);
+  await state().rate([c.id], 3);
+  await state().rate([a.id, b.id], 0);
+  assert.deepEqual(state().failedRatings, { [a.id]: 0, [b.id]: 0 });
+  assert.equal(state().alert.text, "ratingPartial:0,2");
+  assert.equal(state().ratings[a.id], 0);
+  state().undoEdit();
+  await state().flushEdits();
+  assert.deepEqual(disk, { [a.id]: 4, [b.id]: 2, [c.id]: 3 });
+  assert.deepEqual(state().failedRatings, { [b.id]: 0 });
+  state().redoEdit();
+  await state().flushEdits();
+  await state().retryRatings();
+  assert.deepEqual(calls.slice(3), [[a.id, 4], [a.id, 0], [b.id, 0]]);
+  assert.deepEqual(state().failedRatings, {});
+});
+
+test("retrying a partial write preserves its original undo value", async (t) => {
+  setup(t);
+  const id = photo(0).id;
+  let disk = 2;
+  let attempts = 0;
+  api.readBriefs = async () => [{ rating: disk }];
+  api.setRatings = async ([{ rating }]) => {
+    disk = rating;
+    return [++attempts === 1 ? null : "embedded"];
+  };
+  await state().openFolder(folder);
+  await state().rate([id], 5);
+  assert.equal(state().failedRatings[id], 5);
+  await state().retryRatings();
+  assert.deepEqual(state().failedRatings, {});
+  state().undoEdit();
+  await state().flushEdits();
+  assert.equal(disk, 2);
+});
+
+test("local write-back keeps an equally rated pair together on failure and retry", async (t) => {
+  setup(t);
+  const raw = "/test/0.NEF", jpg = photo(0), other = photo(1);
+  const pair = { ...jpg, id: raw, name: "0.NEF", paths: [raw, jpg.id], paired: true, locked: true };
+  api.scanFolder = async () => [pair, other];
+  await state().openFolder(folder);
+  state().setSettings({ localOnly: true, rawSidecar: true });
+  await state().rate([raw], 0);
+  await state().rate([other.id], 4);
+  state().setSettings({ localOnly: false });
+  const calls = [];
+  api.setRatings = async (shots, rawSidecar) => {
+    calls.push({ shots, rawSidecar, pending: state().pendingRatings });
+    return calls.length === 1 ? [null, "embedded"] : ["sidecar"];
+  };
+  await state().publishRatings();
+  const clear = { paths: [raw, jpg.id], rating: 0 };
+  assert.deepEqual(calls[0], { shots: [clear, { paths: [other.id], rating: 4 }], rawSidecar: true, pending: 3 });
+  assert.deepEqual(state().localRatings, { "0.NEF": 0, "0.jpg": 0 });
+  assert.equal(state().alert.text, "publishPartial:1,2");
+  await state().publishRatings();
+  assert.deepEqual(calls[1], { shots: [clear], rawSidecar: true, pending: 2 });
+  assert.deepEqual(state().localRatings, {});
+  state().setSettings({ rawSidecar: false });
+});
+
+test("local write-back retains only a failed file of a pair for the next attempt", async (t) => {
+  setup(t);
+  const jpg = photo(0), raw = "/test/0.NEF";
+  api.scanFolder = async () => [{ ...jpg, id: raw, name: "0.NEF", paths: [raw, jpg.id], paired: true }];
+  await state().openFolder(folder);
+  useStore.setState({ localRatings: { "0.NEF": 5, "0.jpg": 2 } });
+  const calls = [];
+  api.setRatings = async (shots) => {
+    calls.push(shots);
+    return calls.length === 1 ? [null, "embedded"] : ["sidecar"];
+  };
+  await state().publishRatings();
+  assert.deepEqual(state().localRatings, { "0.NEF": 5 });
+  assert.equal(state().alert.text, "publishPartial:1,1");
+  await state().publishRatings();
+  assert.deepEqual(calls, [
+    [{ paths: [raw], rating: 5 }, { paths: [jpg.id], rating: 2 }],
+    [{ paths: [raw], rating: 5 }],
+  ]);
+  assert.deepEqual(state().localRatings, {});
 });
 
 test("restoring one selected frame never selects a newly visible sibling in its burst", async (t) => {
@@ -714,4 +860,150 @@ test("returning from a later photo keeps the selected folded burst", async (t) =
   state().openViewer(photo(0).id);
   state().closeViewer();
   check([2], [0,1]);
+});
+
+test("a late listing cannot replace a newer visit to the same tab", async (t) => {
+  const { advance } = setup(t);
+  const slow = Promise.withResolvers();
+  let listings = 0;
+  api.scanFolder = async (path) => path === folder && !listings++ ? slow.promise : [photo(1)];
+  const old = state().openFolder(folder);
+  await advance(0);
+  await state().openFolder("/other");
+  await state().openFolder(folder);
+  state().select([photo(1).id]);
+  slow.resolve([photo(0)]);
+  await old;
+  assert.deepEqual(state().items.map((item) => item.id), [photo(1).id]);
+  assert.deepEqual(state().selection, [photo(1).id]);
+});
+
+test("changing tabs settles pending exposure before taking the old snapshot", async (t) => {
+  const { advance, saves } = setup(t);
+  const { unsettledEdits } = await import("../src/lib/store.ts");
+  await state().openFolder(folder);
+  const finish = () => state().setExposure([photo(0).id], 0.7);
+  unsettledEdits.add(finish);
+  t.after(() => unsettledEdits.delete(finish));
+  const before = saves.length;
+  await state().openFolder("/other");
+  await advance(0);
+  assert.equal(saves[before].session.exposures["0.jpg"], 0.7);
+  assert.equal(state().exposures["0.jpg"], undefined);
+});
+
+test("an inactive tab's failed local save survives reopening and blocks quit until retried", async (t) => {
+  const { advance } = setup(t);
+  state().setSettings({ localOnly: true });
+  await state().openFolder(folder);
+  state().setExposure([photo(0).id], 1.2);
+  let broken = true;
+  let restored;
+  api.saveSession = async (path, session, dirs) => {
+    assert.equal(dirs, null);
+    if (path === folder) {
+      if (broken) return { sessionFailed: true };
+      restored = session.exposures?.["0.jpg"];
+    }
+    return null;
+  };
+  await state().openFolder("/other");
+  await advance(0);
+  assert.equal(state().alert?.text, "sessionFailed");
+  await assert.rejects(state().flushEdits());
+  await state().openFolder(folder);
+  assert.equal(state().exposures["0.jpg"], 1.2);
+  state().closeFolder();
+  await advance(0);
+  await assert.rejects(state().flushEdits());
+  broken = false;
+  await state().flushEdits();
+  assert.equal(restored, 1.2);
+});
+
+test("the language registry picks supported tags and ignores unknown preferences", async () => {
+  const { locales, resolveLang, languageOptions, languageSetting } = await import("../src/lib/locales/registry.ts");
+  assert.equal(resolveLang("zh", ["en-US"]), "zh");
+  assert.equal(resolveLang("auto", ["zh-Hant-TW"]), "zh");
+  assert.equal(resolveLang("auto", ["xx", "ZH_hans"]), "zh");
+  assert.equal(resolveLang("auto", ["en-GB", "zh"]), "en");
+  assert.equal(resolveLang("auto", ["de-AT", "en"]), "de");
+  assert.equal(resolveLang("auto", ["xx"]), "en");
+  assert.equal(resolveLang("auto", []), "en");
+  for (const bad of ["constructor", "toString", "uninstalled", null, 1]) assert.equal(languageSetting(bad), "auto");
+  assert.deepEqual(languageOptions.map((option) => option.value), Object.keys(locales));
+  for (const [id, locale] of Object.entries(locales)) {
+    assert.equal(resolveLang("auto", [id]), id);
+    assert.ok(locale.name && locale.html && locale.format);
+    assert.doesNotThrow(() => new Intl.DateTimeFormat(locale.format));
+    for (const key of ["about", "quit", "hide"]) assert.match(locale.messages.nativeMenu[key], /\{app\}/);
+  }
+});
+
+test("German regional preferences, RAW storage messages and camera values", async () => {
+  const { locales, resolveLang, stringsFor } = await import("../src/lib/locales/registry.ts");
+  const t = stringsFor("de");
+  assert.equal(resolveLang("auto", ["DE_ch", "en"]), "de");
+  assert.equal(resolveLang("de", ["zh"]), "de");
+  assert.equal(locales.de.documents, "en");
+  assert.equal(t.nativeMenu.file, "Ablage");
+  assert.equal(t.localizeCameraValue("Daylight"), "Tageslicht");
+  for (const key of ["rawSidecar", "rawSidecarHint", "writeStarsSidecarHint"]) {
+    assert.ok(t[key] && t[key] !== stringsFor("en")[key], key);
+  }
+  for (const { messages } of Object.values(locales)) {
+    for (const value of ["Maker 4", "__proto__", "constructor", "toString"]) {
+      assert.equal(messages.localizeCameraValue(value), value);
+    }
+  }
+});
+
+test("a partial pack falls back per nested label, formatter and indexed list", async () => {
+  const { stringsFor, withEnglishFallback } = await import("../src/lib/locales/registry.ts");
+  const en = stringsFor("en");
+  const custom = withEnglishFallback({
+    actions: { copy: "Test copy" },
+    exportText: { modes: { jpeg: "Test export" } },
+    guideNames: ["Test guide"],
+    nativeMenu: { file: "Test file" },
+    photos: (n) => "Test " + n,
+  });
+  assert.equal(custom.actions.copy, "Test copy");
+  assert.equal(custom.actions.help, en.actions.help);
+  assert.equal(custom.nativeMenu.file, "Test file");
+  assert.equal(custom.nativeMenu.about, en.nativeMenu.about);
+  assert.equal(custom.exportText.modes.jpeg, "Test export");
+  assert.equal(custom.exportText.modes.copy, en.exportText.modes.copy);
+  assert.equal(custom.exportText.summary(2, 4), en.exportText.summary(2, 4));
+  assert.deepEqual(custom.guideNames, ["Test guide", ...en.guideNames.slice(1)]);
+  assert.equal(custom.photos(3), "Test 3");
+  assert.notEqual(en.photos(3), "Test 3");
+  assert.equal(en.actions.copy, "Copy image");
+});
+
+test("bundled languages have a matching shape including export and native menus", async () => {
+  const { locales, stringsFor } = await import("../src/lib/locales/registry.ts");
+  function check(a, b, path) {
+    assert.equal(typeof b, typeof a, path);
+    if (typeof a !== "object") return;
+    assert.deepEqual(Object.keys(a).sort(), Object.keys(b).sort(), path);
+    for (const key of Object.keys(a)) check(a[key], b[key], path + "." + key);
+  }
+  for (const [id, pack] of Object.entries(locales)) check(stringsFor("en"), pack.messages, id);
+});
+
+test("RAW clipping uses the same localized percentages for totals and RGB channels", async () => {
+  const { stringsFor } = await import("../src/lib/locales/registry.ts");
+  for (const lang of ["de", "en", "zh"]) {
+    const t = stringsFor(lang);
+    const expected = lang === "de"
+      ? ["0,0 %", "0,04 %", "0,1 %", "1,2 %", "100,0 %"]
+      : ["0.0%", "0.04%", "0.1%", "1.2%", "100.0%"];
+    for (const [i, pct] of [0, 0.04, 0.1, 1.2, 100].entries()) {
+      assert.equal(t.rawPercent(pct), expected[i], lang);
+      if (pct > 0) assert.ok(t.rawClipped(pct).endsWith(expected[i]), lang);
+    }
+    assert.ok(t.rawClipped(0).endsWith(lang === "de" ? "0,00 %" : "0.00%"));
+    assert.ok(t.rawCrushed(1.2).endsWith(expected[3]));
+  }
 });

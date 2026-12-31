@@ -60,6 +60,8 @@ struct Exposure {
 struct Entry {
     file: Stamp,
     rating: u8,
+    /// None when the result is independent of the RAW+JPEG pairing preference.
+    rating_pair: Option<bool>,
     date: Option<String>,
     hdr: Option<Hdr>,
     camera: Option<String>,
@@ -80,6 +82,7 @@ impl Entry {
         Entry {
             file,
             rating: b.rating,
+            rating_pair: None,
             date: b.date.clone(),
             hdr: b.hdr,
             camera: b.camera.clone(),
@@ -132,6 +135,7 @@ struct Index {
     file: PathBuf,
     folder: OnceLock<FolderCache>,
     retired: AtomicBool,
+    rating_revision: AtomicUsize,
 }
 
 impl Index {
@@ -320,6 +324,9 @@ fn encode_record(name: &str, e: &Entry, rec: &mut Vec<u8>) {
         put_opt_f32(rec, ex.aperture);
         put_u64(rec, ex.shutter.unwrap_or_default().to_bits());
         put_opt_u32(rec, ex.iso);
+        // Older readers stop at the exposure. Older records always used the
+        // paired Nikon fallback, even when the grid showed separate files.
+        rec.push(match e.rating_pair { None => 0, Some(true) => 1, Some(false) => 2 });
     }
     let len = (rec.len() - start - 4) as u32;
     rec[start..start + 4].copy_from_slice(&len.to_le_bytes());
@@ -391,6 +398,10 @@ impl<'a> Reader<'a> {
 fn decode_record(buf: &[u8]) -> Option<(String, Option<Entry>)> {
     let mut r = Reader { buf, at: 0 };
     let name = r.str()?;
+    // A name alone invalidates that photo, including on the next launch.
+    if r.at == buf.len() {
+        return Some((name, None));
+    }
     let file = (r.u64()?, r.u64()?);
     let rating = r.u8()?;
     let date = r.opt_str()?;
@@ -456,7 +467,12 @@ fn decode_record(buf: &[u8]) -> Option<(String, Option<Entry>)> {
     } else {
         None
     };
-    Some((name, current.then_some(Entry { file, rating, date, hdr, camera, serial, lens, focal, exposure, flag, subjects, motion_photo, series, places })))
+    let rating_pair = match r.u8() {
+        Some(0) => None,
+        Some(2) => Some(false),
+        _ => Some(true),
+    };
+    Some((name, current.then_some(Entry { file, rating, rating_pair, date, hdr, camera, serial, lens, focal, exposure, flag, subjects, motion_photo, series, places })))
 }
 
 fn load_folder(file: &Path) -> FolderCache {
@@ -501,7 +517,12 @@ fn write_compacted(file: &Path, folder: &FolderCache) -> usize {
     len
 }
 
+#[cfg(test)]
 fn persist_changes(index: &Index, delta: Vec<(String, Entry)>) {
+    save_batch(index, delta, index.rating_revision.load(Ordering::Acquire));
+}
+
+fn save_batch(index: &Index, delta: Vec<(String, Entry)>, revision: usize) {
     let folder = index.load();
     let mut chunk = Vec::with_capacity(delta.len() * 96);
     let count = delta.len();
@@ -509,7 +530,7 @@ fn persist_changes(index: &Index, delta: Vec<(String, Entry)>) {
         encode_record(name, entry, &mut chunk);
     }
     let mut records = folder.disk_records.lock().unwrap();
-    if index.retired.load(Ordering::Acquire) {
+    if index.retired.load(Ordering::Acquire) || index.rating_revision.load(Ordering::Acquire) != revision {
         return;
     }
     let len = {
@@ -517,13 +538,51 @@ fn persist_changes(index: &Index, delta: Vec<(String, Entry)>) {
         entries.extend(delta.into_iter().map(|(name, e)| (name, Arc::new(e))));
         entries.len()
     };
+    append_changes(index, folder, &mut records, len, count, &chunk);
+}
+
+fn append_changes(index: &Index, folder: &FolderCache, records: &mut usize, len: usize, count: usize, chunk: &[u8]) {
     // A compact write creates the header for a new file or replaces a
     // missing index. Ordinary updates only append the changed records.
     let append = *records > 0 && *records + count <= len * 2 + 64;
-    if append && OpenOptions::new().append(true).open(&index.file).and_then(|mut f| f.write_all(&chunk)).is_ok() {
+    if append && OpenOptions::new().append(true).open(&index.file).and_then(|mut f| f.write_all(chunk)).is_ok() {
         *records += count;
     } else {
         *records = write_compacted(&index.file, folder);
+    }
+}
+
+/// Ratings can change without changing the file stamp. Drop affected layouts
+/// once per folder, and prevent older background reads from putting them back.
+pub fn invalidate_ratings<'a>(state: &AppState, paths: impl IntoIterator<Item = &'a str>) {
+    let mut changed = HashMap::<PathBuf, Vec<String>>::new();
+    for path in paths {
+        let Ok(file) = state.check(path) else { continue };
+        let Some((dir, name)) = split(&file) else { continue };
+        changed.entry(dir.to_owned()).or_default().push(name.into_owned());
+    }
+    state.briefs.sidecars.lock().unwrap().retain(|_, (dir, _)| !changed.contains_key(dir));
+    for (dir, names) in changed {
+        let index = state.briefs.index(&state.cache_dir, &dir);
+        let folder = index.load();
+        let mut records = folder.disk_records.lock().unwrap();
+        if index.retired.load(Ordering::Acquire) { continue; }
+        index.rating_revision.fetch_add(1, Ordering::AcqRel);
+        let mut chunk = Vec::new();
+        let mut count = 0;
+        let mut entries = folder.entries.write().unwrap();
+        for name in names {
+            if entries.remove(&name).is_some() {
+                put_u32(&mut chunk, (4 + name.len()) as u32);
+                put_str(&mut chunk, &name);
+                count += 1;
+            }
+        }
+        let len = entries.len();
+        drop(entries);
+        if count > 0 {
+            append_changes(&index, folder, &mut records, len, count, &chunk);
+        }
     }
 }
 
@@ -532,23 +591,27 @@ fn persist_changes(index: &Index, delta: Vec<(String, Entry)>) {
 struct Beside {
     nksc: Option<nksc::Sidecars>,
     sidecars: sidecar::Sidecars,
+    raw_stems: HashSet<String>,
     /// `.xmp` files by name.
     xmp: HashMap<String, PathBuf>,
 }
 
 impl Beside {
-    fn of(dir: &Path) -> Beside {
+    fn of(dir: &Path, pair: bool) -> Beside {
         let mut xmp = HashMap::new();
         let mut dop = HashMap::new();
+        let mut raw_stems = HashSet::new();
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if Path::new(&name).extension().is_some_and(|x| x.eq_ignore_ascii_case("xmp")) {
-                xmp.insert(name, e.path());
+                if e.file_type().is_ok_and(|t| t.is_file()) { xmp.insert(name, e.path()); }
             } else if let Some(photo) = name.to_lowercase().strip_suffix(".dop") {
-                dop.insert(photo.to_string(), e.path());
+                if e.file_type().is_ok_and(|t| t.is_file()) { dop.insert(photo.to_string(), e.path()); }
+            } else if !pair && formats::is_raw(Path::new(&name)) && e.file_type().is_ok_and(|t| t.is_file()) {
+                raw_stems.insert(formats::stem_key(Path::new(&name)));
             }
         }
-        Beside { nksc: nksc::Sidecars::of(dir), sidecars: sidecar::Sidecars::of(dir, dop), xmp }
+        Beside { nksc: nksc::Sidecars::of(dir), sidecars: sidecar::Sidecars::of(dir, dop), raw_stems, xmp }
     }
 
     /// The `.xmp` sidecar of `photo`, as `rating::sidecar_path` finds it.
@@ -564,7 +627,7 @@ pub struct Batch {
     last: bool,
 }
 
-fn sidecars_for<'a>(kept: &Kept, dirs: &[&'a Path], threads: usize, batch: Option<Batch>) -> HashMap<&'a Path, Arc<Beside>> {
+fn sidecars_for<'a>(kept: &Kept, dirs: &[&'a Path], threads: usize, batch: Option<Batch>, pair: bool) -> HashMap<&'a Path, Arc<Beside>> {
     let previous = batch.and_then(|b| kept.sidecars.lock().unwrap().remove(&b.pass));
     let mut found = HashMap::new();
     let missing = dirs.iter().copied().filter(|dir| {
@@ -576,7 +639,7 @@ fn sidecars_for<'a>(kept: &Kept, dirs: &[&'a Path], threads: usize, batch: Optio
         }
     }).collect::<Vec<_>>();
     if !missing.is_empty() {
-        let loaded = each(&missing, threads, |d| Some(Arc::new(Beside::of(d))));
+        let loaded = each(&missing, threads, |d| Some(Arc::new(Beside::of(d, pair))));
         found.extend(missing.into_iter().zip(loaded).filter_map(|(dir, index)| Some((dir, index?))));
     }
     if let Some(b) = batch.filter(|b| !b.last) {
@@ -658,6 +721,10 @@ fn note_series<'a>(state: &AppState, read: impl Iterator<Item = (&'a String, &'a
 /// Reuses `state.stat_cache` populated milliseconds earlier by `scan_folder`
 /// so opening a cached NAS folder avoids repeating thousands of SMB `stat()` calls.
 pub fn kept_of(state: &AppState, paths: &[String]) -> Vec<Option<meta::Brief>> {
+    kept_of_with(state, paths, true)
+}
+
+pub fn kept_of_with(state: &AppState, paths: &[String], pair: bool) -> Vec<Option<meta::Brief>> {
     let files: Vec<Option<PathBuf>> = paths.iter().map(|p| state.check(p).ok()).collect();
     let known = known_of(state, &dirs_of(&files));
 
@@ -673,6 +740,9 @@ pub fn kept_of(state: &AppState, paths: &[String]) -> Vec<Option<meta::Brief>> {
             let Some(f) = f.as_ref() else { continue };
             let Some((dir, name)) = split(f) else { continue };
             let Some(e) = known.get(dir).and_then(|k| k.entry(&name)) else { continue };
+            if e.rating_pair.is_some_and(|mode| mode != pair) {
+                continue;
+            }
             if let Some(cached) = stats.get(f) {
                 if (cached.len, cached.mtime_ns as u64) == e.file {
                     out[i] = Some(e.layout());
@@ -702,17 +772,18 @@ pub fn kept_of(state: &AppState, paths: &[String]) -> Vec<Option<meta::Brief>> {
 /// Rating, XMP label/tags, EXIF filter fields, and capture time for many files
 /// at once, in input order. `fresh` reads every file whole again.
 pub fn briefs_of(state: &AppState, paths: &[String], fresh: bool) -> Vec<meta::Brief> {
-    briefs_of_with(state, paths, fresh, false, None).into_iter().map(Option::unwrap_or_default).collect()
+    briefs_of_with(state, paths, fresh, false, None, true).into_iter().map(Option::unwrap_or_default).collect()
 }
 
 /// Like [`briefs_of`], with optional `background` throttling so post-open XMP
 /// re-checks yield to foreground image loads over slow network shares.
-pub fn briefs_of_with(state: &AppState, paths: &[String], fresh: bool, background: bool, batch: Option<Batch>) -> Vec<Option<meta::Brief>> {
+pub fn briefs_of_with(state: &AppState, paths: &[String], fresh: bool, background: bool, batch: Option<Batch>, pair: bool) -> Vec<Option<meta::Brief>> {
     let files: Vec<Option<PathBuf>> = paths.iter().map(|p| state.check(p).ok()).collect();
     let dirs = dirs_of(&files);
     let threads = if background { BG_READERS } else { READERS };
-    let beside = sidecars_for(&state.briefs, &dirs, threads, batch);
     let known = known_of(state, &dirs);
+    let revisions: HashMap<_, _> = known.iter().map(|(&dir, index)| (dir, index.rating_revision.load(Ordering::Acquire))).collect();
+    let beside = sidecars_for(&state.briefs, &dirs, threads, batch, pair);
     let read = each(&files, threads, |f| -> Option<(meta::Brief, Option<Entry>)> {
         if background {
             // Briefly yield when the user is actively loading visible thumbnails or viewer photos.
@@ -740,8 +811,17 @@ pub fn briefs_of_with(state: &AppState, paths: &[String], fresh: bool, backgroun
             Some((e, xmp)) => (meta::Brief { rating: xmp.rating, flag: xmp.flag, subjects: xmp.subjects, ..e.layout() }, Some(e)),
             None => (meta::brief_beside(&src, f, sidecar), None),
         };
-        // Stars given in Nikon's software are only in its sidecar, so they are the newer word.
-        if let Some(given) = around.nksc.as_ref().and_then(|n| n.rating(f)) {
+        let jpeg_sidecar = sidecar.is_some() && formats::is_jpeg(f);
+        let rating_pair = (around.nksc.is_some() || jpeg_sidecar).then_some(pair);
+        // A writable, separately displayed JPEG owns its embedded stars.
+        // Preserve all flags and keywords from the normal XMP read.
+        if !pair && jpeg_sidecar && around.raw_stems.contains(&formats::stem_key(f)) && !sift_core::lock::is_locked(&md) {
+            if let Some(own) = rating::read_at(&src, &brief.places, None) {
+                brief.rating = own;
+            }
+        }
+        // Nikon's own rating outranks XMP. Borrow a sibling's only for paired shots.
+        if let Some(given) = around.nksc.as_ref().and_then(|n| n.rating_for(f, pair)) {
             brief.rating = given;
         } else if brief.rating == 0 {
             if let Some(given) = around.sidecars.rating(f) {
@@ -749,8 +829,8 @@ pub fn briefs_of_with(state: &AppState, paths: &[String], fresh: bool, backgroun
             }
         }
         let entry = match reused {
-            Some(e) if e.rating == brief.rating && e.flag == brief.flag && e.subjects == brief.subjects => None,
-            _ => Some(Entry::from_brief(file, &brief)),
+            Some(e) if e.rating == brief.rating && e.rating_pair == rating_pair && e.flag == brief.flag && e.subjects == brief.subjects => None,
+            _ => Some(Entry { rating_pair, ..Entry::from_brief(file, &brief) }),
         };
         Some((brief, entry))
     });
@@ -767,7 +847,7 @@ pub fn briefs_of_with(state: &AppState, paths: &[String], fresh: bool, backgroun
         out.push(Some(brief));
     }
     for (dir, entries) in changed {
-        persist_changes(&known[dir], entries);
+        save_batch(&known[dir], entries, revisions[dir]);
     }
     note_series(state, paths.iter().zip(&out).filter_map(|(p, b)| Some((p, b.as_ref()?))));
     out
@@ -787,7 +867,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let dir = root.as_path();
         let kept = Kept::default();
-        let load = |pass, last| sidecars_for(&kept, &[dir], 6, Some(Batch { pass, last }))[dir].clone();
+        let load = |pass, last| sidecars_for(&kept, &[dir], 6, Some(Batch { pass, last }), true)[dir].clone();
         let first = load(1, false);
         // A separate refresh started halfway through must see a new name.
         let photo = root.join("a.nef");
@@ -808,7 +888,7 @@ mod tests {
         let state = AppState::new(root.join("cache"), root.join("data"));
         state.allow(&root);
         let missing = root.join("missing.nef").to_string_lossy().into_owned();
-        assert!(briefs_of_with(&state, &[missing], false, true, None)[0].is_none());
+        assert!(briefs_of_with(&state, &[missing], false, true, None, true)[0].is_none());
         if root.exists() {
             fs::remove_dir_all(root).unwrap();
         }
@@ -859,6 +939,90 @@ mod tests {
         assert_eq!(kept_list, [Some((5, None, true, None)), Some((3, None, true, Some(Hdr::Pq))), None], "kept briefs return layout fields without stale XMP flags/tags");
         assert_eq!(brief(&state, &heic, true).hdr, Some(Hdr::Pq), "a refresh that was asked for reads the file whole");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn separate_ratings_never_borrow_a_paired_nikon_rating_or_cached_result() {
+        let root = std::env::temp_dir().join(format!("sift-briefs-unpaired-{}", rand::random::<u64>()));
+        let dir = root.join("photos");
+        let nikon = dir.join("NKSC_PARAM");
+        fs::create_dir_all(&nikon).unwrap();
+        let jpeg = sift_core::preview::encode_jpeg(&image::RgbImage::new(16, 16), 90).unwrap();
+        let mut paths = Vec::new();
+        for stem in ["a", "b", "c"] {
+            let raw = dir.join(format!("{stem}.NeF"));
+            let jpg = dir.join(format!("{stem}.JPG"));
+            fs::write(&raw, b"II\x2A\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00").unwrap();
+            fs::write(&jpg, &jpeg).unwrap();
+            if stem != "c" {
+                rating::write(&jpg, 2).unwrap();
+            }
+            fs::write(raw.with_extension("xmp"), sift_core::xmp::minimal_packet_with(5, Some("Green"), &["keep".into()])).unwrap();
+            paths.extend([raw, jpg].map(|p| p.to_string_lossy().into_owned()));
+        }
+        fs::write(nikon.join("a.JPG.nksc"), "<nine:Rating>2</nine:Rating>").unwrap();
+        fs::write(nikon.join("b.NeF.nksc"), "<nine:Rating>5</nine:Rating>").unwrap();
+        let open = || {
+            let state = AppState::new(root.join("cache"), root.join("data"));
+            state.allow(&dir);
+            state
+        };
+        let read = |state: &AppState, pair, fresh| {
+            let got = briefs_of_with(state, &paths, fresh, false, None, pair);
+            let no_stars = got[5].as_ref().unwrap();
+            assert_eq!(no_stars.flag, Some(1));
+            assert_eq!(no_stars.subjects, ["keep"]);
+            got.into_iter().map(|b| b.unwrap().rating).collect::<Vec<_>>()
+        };
+        let paired = [2, 2, 5, 5, 5, 5];
+        let separate = [5, 2, 5, 2, 5, 0];
+        let state = open();
+        assert_eq!(read(&state, true, true), paired);
+        assert!(kept_of_with(&state, &paths, false).iter().all(Option::is_none));
+        assert_eq!(read(&state, false, false), separate);
+        let reopened = open();
+        assert_eq!(kept_of_with(&reopened, &paths, false).into_iter().map(|b| b.unwrap().rating).collect::<Vec<_>>(), separate);
+        assert!(kept_of(&reopened, &paths).iter().all(Option::is_none));
+        assert_eq!(read(&reopened, false, true), separate);
+        assert_eq!(read(&reopened, true, false), paired);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rating_changes_invalidate_only_the_written_layouts_across_restarts() {
+        let root = std::env::temp_dir().join(format!("sift-briefs-rate-{}", rand::random::<u64>()));
+        let dir = root.join("photos");
+        fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.NEF");
+        let b = dir.join("b.NEF");
+        let paths = [&a, &b].map(|p| p.to_string_lossy().into_owned());
+        for file in [&a, &b] {
+            fs::write(file, b"II\x2A\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00").unwrap();
+            rating::write_to(file, 2, true).unwrap();
+        }
+        let open = || {
+            let state = AppState::new(root.join("cache"), root.join("data"));
+            state.allow(&dir);
+            state
+        };
+        let state = open();
+        let prior = briefs_of(&state, &paths, true);
+        let index = state.briefs.index(&state.cache_dir, &dir);
+        let old = index.rating_revision.load(Ordering::Acquire);
+        let stamp_before = stamp(&fs::metadata(&a).unwrap());
+        rating::write_to(&a, 4, true).unwrap();
+        assert_eq!(stamp(&fs::metadata(&a).unwrap()), stamp_before);
+        invalidate_ratings(&state, [paths[0].as_str()]);
+        // A read started before the edit cannot republish the old cached rating.
+        save_batch(&index, vec![("a.NEF".into(), Entry::from_brief(stamp_before, &prior[0]))], old);
+        for check in [&state, &open()] {
+            let kept = kept_of(check, &paths);
+            assert!(kept[0].is_none());
+            assert_eq!(kept[1].as_ref().unwrap().rating, 2);
+        }
+        assert_eq!(brief(&open(), &a, false).rating, 4);
+        assert_eq!(kept_of(&open(), &paths)[0].as_ref().unwrap().rating, 4);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

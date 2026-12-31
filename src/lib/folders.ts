@@ -2,7 +2,7 @@ import type { Item } from "./api";
 
 /** A folder of the one that is opened, as the folder tree shows it. `dir` is its path from the opened
  * folder ("" for that folder itself); `own` counts the photos in it, `total` those in it and below. */
-export type FolderNode = { dir: string; name: string; own: number; total: number; children: FolderNode[]; cover: Item | null };
+export type FolderNode = { dir: string; name: string; own: number; total: number; children: FolderNode[]; covers: Item[] };
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
@@ -21,13 +21,13 @@ export function ancestry(dir: string): string[] {
 }
 
 /** The folders that hold `items`, with the folders between them and the opened folder (`rootName`),
- * children in natural name order. A folder's cover is the first of its photos, or of those below it. */
+ * children in natural name order. Keep at most three references per folder from the existing scan. */
 export function folderTree(items: Item[], rootName: string): { root: FolderNode; byDir: Map<string, FolderNode> } {
   const byDir = new Map<string, FolderNode>();
   const node = (dir: string): FolderNode => {
     let n = byDir.get(dir);
     if (n) return n;
-    n = { dir, name: dir ? dir.slice(dir.lastIndexOf("/") + 1) : rootName, own: 0, total: 0, children: [], cover: null };
+    n = { dir, name: dir ? dir.slice(dir.lastIndexOf("/") + 1) : rootName, own: 0, total: 0, children: [], covers: [] };
     byDir.set(dir, n);
     const up = parentDir(dir);
     if (up !== null) node(up).children.push(n);
@@ -35,15 +35,12 @@ export function folderTree(items: Item[], rootName: string): { root: FolderNode;
   };
   node("");
   for (const it of items) {
-    const n = node(it.dir);
-    n.own++;
-    if (!n.cover) n.cover = it;
-    for (let d = parentDir(it.dir); d !== null; d = parentDir(d)) {
-      const up = byDir.get(d)!;
-      up.total++;
-      if (!up.cover) up.cover = it;
+    node(it.dir).own++;
+    for (let d: string | null = it.dir; d !== null; d = parentDir(d)) {
+      const folder = byDir.get(d)!;
+      folder.total++;
+      if (folder.covers.length < 3) folder.covers.push(it);
     }
-    n.total++;
   }
   for (const n of byDir.values()) n.children.sort((a, b) => collator.compare(a.name, b.name));
   return { root: byDir.get("")!, byDir };

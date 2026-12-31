@@ -4,6 +4,134 @@
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-31
+
+### 界面
+
+- 文件夹可切换拼图封面和紧凑列表。在侧栏搜索子文件夹，用方向键选择、回车打开。照片上方的文件夹也可以收起。
+- 桌面端的原比例视图会在保留完整画面的同时缩小照片行距。调整了深浅色主题、工具栏、照片信息栏、大图浏览、设置和最近打开列表。
+
+### 修复
+
+- 从快捷命令跨目录预览照片后返回，工具栏高度变化不会再把网格滚回顶部。
+- 复制处理后的 JPEG 文件时，发现渲染所用的原片或生成的文件有变化会中止整批复制。裁剪范围越界时也会停止复制，避免带出裁剪区外的画面。
+- 在区分大小写的磁盘上，修复了目录名仅大小写不同导致的 RAW、JPEG 和实况视频跨目录误配。
+- 从欢迎页返回仍打开的标签页时，网格会恢复到原来的滚动位置。
+- 设置快捷键不会打断删除确认。把 Tab、回车或空格绑定到标记操作后，按键不会同时移动焦点或触发按钮。输入法选字时，方向键和 Esc 留给输入法处理。
+
+### English
+
+- Switch between folder covers and a compact list, or collapse the folders above your photos. Search the folder tree in the sidebar, then use the arrow keys and Enter to open a match.
+- Desktop Fit mode shows more rows while keeping the full photo visible. Updated both themes, the toolbar, inspector, viewer, settings and recent folders.
+- Returning from a command palette preview in another folder keeps your scroll position when the toolbar changes height.
+- Copying edited JPEG files stops if Sift detects a change to a source photo or a generated file. Copying also stops on an out-of-bounds crop.
+- Fixed RAW, JPEG and Live Photo files being paired across folders whose names differ only in case.
+- Returning to an open tab from the welcome screen restores the grid's scroll position.
+- The Settings shortcut leaves confirmation dialogs open. Reassigned marking keys no longer move focus or activate buttons. Arrow keys and Escape stay with the input method during composition.
+
+## [0.23.0] - 2026-12-31
+
+### 文件夹导航
+
+- 用工具栏的前进、后退按钮或鼠标侧键切换最近浏览的文件夹。每个标签页单独保留浏览历史，返回时恢复光标和滚动位置。点击文件夹名称可以查看完整路径、跳转到上级或关闭文件夹。
+- 从上次打开的子目录继续浏览时，可以逐级后退，再沿原路前进。已移动或改名的目录会被跳过，鼠标侧键不会关闭标签页。
+
+### 复制照片
+
+- `⌘C` / `Ctrl+C` 默认仍只复制当前画面，保留已确认的裁剪和调色。要粘贴到文件夹，可以在「设置 → 快捷键」中选择复制处理后的 JPEG 文件，或同时附带原片。
+- 在 macOS 用 `⌘⌥C`，在 Windows 和 Linux 用 `Ctrl+Alt+C` 单独复制原文件。也可以使用网格右键菜单或大图的「更多」菜单。配对文件、实况视频和 XMP 旁车分别开启，默认都不附带。原片可能含位置信息和裁剪外的画面。
+- 检查发现文件缺失或变化时会中止整批复制。配对照片的文件名大小写不一致时，也会查找各自的 XMP。
+
+### 快捷键
+
+- 每个操作可设主键和备用键，支持单键、组合键和鼠标侧键。遇到冲突时可交换或取消。自定义方案可命名、导入、导出，恢复默认时仍会保留。
+- 修复德语键盘撤销和重做、检查器快捷键以及弹窗焦点问题。弹窗或菜单打开时，鼠标侧键不会对背后的照片执行操作。
+
+感谢 @Sangt-Lucifer 贡献文件夹导航与跨平台原文件复制。
+
+### English
+
+- Go back and forward with the toolbar or mouse side buttons. Each tab keeps its own folder history and restores your grid position. Click the folder name to jump to a parent or close the folder.
+- `Cmd+C` / `Ctrl+C` still copies the current edited picture by default. In Settings → Shortcuts, choose edited JPEG files or include originals for pasting into a folder.
+- Copy original files separately with `Cmd+Option+C` on macOS or `Ctrl+Alt+C` on Windows and Linux. Paired files, Live Photo videos and XMP sidecars are separate opt-ins. Originals may include location data and areas outside your crop.
+- Assign primary and alternate keys, combinations and mouse buttons. Save and share named presets as JSON. Resetting to defaults keeps your custom presets.
+- Fixed QWERTZ undo and redo, inspector shortcuts, focus in dialogs, mouse buttons affecting photos behind menus, and XMP lookup for pairs with different filename case.
+
+## [0.22.1] - 2026-12-29
+
+### 星级与旁车
+
+- 关闭 RAW 与 JPEG 配对后，给同名的可写 JPEG 打星或清零会保留 RAW 的 XMP 星级。无法独立保存的照片会提示写入失败。
+- 写回前检查同一组照片和旁车。遇到无法识别的 XMP、被占用的临时文件或检查期间被其他软件修改的旁车时，停止写入。若后续同步出错，已确认改变的主图星级仍可撤销。
+- 修复尼康配对旁车同步失败后刷新又显示旧星级的问题。两张照片有相同的本机星级时整组写回，单独标记的照片仍分别处理。
+- 德语界面的 RAW 高光、暗部和 RGB 通道统一使用小数逗号。更新了图像检测和平台依赖。
+
+### English
+
+- When RAW and JPEG files are shown separately, rating or clearing a writable JPEG preserves the matching RAW's XMP rating. Sift reports a failure if a separate grade cannot be stored safely.
+- Sift checks the shot and prepares sidecars before editing originals. Unrecognized XMP, busy staging files and concurrent sidecar edits can stop a write. If a later sync fails, a confirmed change to the primary rating remains undoable.
+- Failed Nikon sidecar updates on either member of a pair can be retried. Local ratings are written together when both files have the same grade, and separately when they differ.
+- German RAW clipping percentages now use decimal commas consistently. Updated image detection and platform dependencies.
+
+## [0.22.0] - 2026-12-28
+
+### 德语界面和 RAW 星级
+
+- 新增德语界面和 macOS 菜单。窄窗口下，快捷键面板只列出已绑定的按键，长说明可以换行。
+- 在「设置 → 存储与同步」可开启「将 RAW 星级写入同名 .xmp 文件」。默认关闭。开启后，打星和清零都保留 RAW 原图。已有的尼康、Capture One 和 DxO 旁车仍会同步。「仅在本机选片」仍优先。
+- 切换星级写入位置后需要重新确认写回。写入前检查配对文件，遇到链接或被占用的临时文件时保护已有内容。更新了 URL 和 Cookie 相关依赖。
+- 感谢 [Sangt-Lucifer](https://github.com/Sangt-Lucifer) 贡献德语翻译和 RAW 评级选项（#49、#50）。
+
+### English
+
+- German is available for the interface and macOS menus. The keyboard map wraps longer labels and shows only assigned keys in narrow windows.
+- Turn on “Keep RAW star ratings in .xmp files” under Settings → Storage & Sync to rate and clear stars without changing the RAW. This option is off by default. Existing Nikon, Capture One and DxO sidecars still sync. Local-only culling still takes precedence.
+- Changing the rating destination resets the write-back confirmation. Sift checks paired files before writing and protects existing staging files and linked metadata. Updated URL and cookie dependencies.
+- Thanks to [Sangt-Lucifer](https://github.com/Sangt-Lucifer) for the German translation and RAW rating option (#49, #50).
+
+## [0.21.1] - 2026-12-28
+
+### 文件夹标签页
+
+- 切换标签时，左侧栏保留原有布局，等新文件夹就绪后再更新。照片数量不再短暂变成 0，进度条和筛选项不再上下跳动。
+- 快速切换多个文件夹时，较早发出的读取请求不会覆盖后来打开的标签。切换前刚输入的曝光调整也会保存。
+- 如果离开标签时本地保存失败，Sift 会提示并在本次运行中保留未保存的记录。重新打开该文件夹可以继续编辑，退出时会重试。
+
+### 多语言和照片元数据
+
+- 界面、导出选项和 macOS 菜单使用统一的语言包。新增语言可以逐步翻译，缺少的文字会显示英文。本版仍提供中文和英文。
+- 整理星级写入逻辑。遇到无法识别的 XMP 旁车时，Sift 会报告写入失败，避免用空白记录覆盖已有内容。清空星级时保留其他软件添加的调整。
+- RAW 星级仍按原有方式自动选择写入位置。本版没有新增强制写入旁车的开关。
+
+### English
+
+- The sidebar stays in place until the next folder is ready. Fast tab switches no longer let stale scans replace the current view. Pending exposure edits are saved before switching.
+- Sift retains failed local saves in memory for the current run and retries them before quitting.
+- Language packs now cover the main interface, export controls and the macOS menu, with English fallback. Chinese and English remain the available languages.
+- Sift protects unrecognized XMP sidecars and unrelated adjustments when updating ratings. The default RAW rating behavior is unchanged.
+
+## [0.21.0] - 2026-12-25
+
+### 文件夹标签页
+
+- 桌面版可以同时开着几个文件夹，在图库上方点标签直接切换，不用先回欢迎页。每个文件夹保留自己的筛选、勾选和位置，下次启动标签还在。只开一个文件夹时不显示标签栏。
+- `Ctrl+Tab` 和 `Ctrl+Shift+Tab` 切换标签。开着多个标签时，`⌘W`（Windows 用 `Ctrl+W`）关闭当前标签，只剩一个时仍是关闭窗口。
+- 点返回按钮会关闭当前文件夹的标签并回到欢迎页，其他标签保留在欢迎页上。
+
+### 从程序坞打开文件夹
+
+- macOS 上不必先打开 Sift，把文件夹拖到程序坞的 Sift 图标就能直接浏览。一次拖入几个文件夹，会各开一个标签。双击文件夹仍由访达打开。
+
+### 两轮选片可以关掉
+
+- 不用两轮选片时，在「设置 → 图库」或「更多 → 图库显示」关闭「两轮选片」，侧栏的「未浏览」「待定」、相关菜单和 `H` 键都会隐藏。已有记录会保留，重新打开后接着用。
+
+### English
+
+- **Folder tabs.** Keep several folders open on desktop and switch between them above the grid. Each keeps its filters, selection and position, and the tabs are there again at the next launch. `Ctrl+Tab` goes to the next one. With more than one tab, `⌘W` (`Ctrl+W` on Windows) closes the tab instead of the window. The back button closes the folder’s own tab and leaves the others on the welcome screen.
+- **Drop a folder on the Dock icon.** On macOS, Sift opens it even when it is not running. Several folders each get a tab. Finder still opens folders you double-click.
+- **Two-pass culling can be switched off** in **Settings → Library** or **More → Library view**. Unseen, Set aside and `H` are hidden. What was recorded is kept for when you switch it on again.
+
 ## [0.20.1] - 2026-12-23
 
 ### 选片记录与退出
@@ -705,7 +833,11 @@
 - 导出（复制 / 重命名 / 找回 RAW / 参数相框）、局域网传输、自定义快捷键
 - 中文 / 英文界面
 
-[Unreleased]: https://github.com/kinyokun/sift/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/kinyokun/sift/compare/v0.23.1...HEAD
+[0.23.1]: https://github.com/kinyokun/sift/compare/v0.23.0...v0.23.1
+[0.23.0]: https://github.com/kinyokun/sift/compare/v0.22.1...v0.23.0
+[0.22.1]: https://github.com/kinyokun/sift/compare/v0.22.0...v0.22.1
+[0.22.0]: https://github.com/kinyokun/sift/compare/v0.21.1...v0.22.0
 [0.7.0]: https://github.com/kinyokun/sift/compare/v0.6.8...v0.7.0
 [0.6.8]: https://github.com/kinyokun/sift/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/kinyokun/sift/compare/v0.6.6...v0.6.7

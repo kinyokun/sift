@@ -28,7 +28,9 @@ try {
   });
   await p.addInitScript(() => localStorage.setItem("sift.settings", JSON.stringify({ onboarded: true, stacks: false, autoAdvance: true, xmpSync: false })));
   await p.goto(`${dev}/?bridge=${bridge}&pick=${encodeURIComponent(folder)}&platform=macos`);
-  await p.locator(".welcome button.primary").click();
+  // This is the first cold start on CI. Keep the shorter interaction
+  // timeout for every keyboard assertion after the app has opened.
+  await p.locator(".welcome button.primary").click({ timeout: 20000 });
   await p.locator(".cell img").first().waitFor();
   await p.evaluate(async () => {
     const { useStore } = await import("/src/lib/store.ts");

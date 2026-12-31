@@ -101,8 +101,9 @@ fn is_movie(path: &Path) -> bool {
 }
 
 /// The files of one shot have the same name, apart from the extension, in the same folder.
-fn shot_key(path: &Path) -> String {
-    path.with_extension("").to_string_lossy().to_ascii_lowercase()
+fn shot_key(path: &Path) -> PathBuf {
+    // Neighbouring folders may differ only in case, even on a share mounted on macOS.
+    path.with_file_name(formats::stem_key(path))
 }
 
 /// How far below the opened folder photos are looked for.
@@ -121,7 +122,7 @@ fn passed_over(name: &str) -> bool {
 struct Listing {
     photos: Vec<PathBuf>,
     /// Movies are not listed; one named like a photo may be its Live Photo half.
-    movies: HashMap<String, PathBuf>,
+    movies: HashMap<PathBuf, PathBuf>,
     /// Live Photo bundles.
     bundles: Vec<PathBuf>,
     /// When asked for: the results files found ([`results::FILE`]), by the folder they are in.
@@ -232,12 +233,13 @@ pub fn scan_with_state(state: Option<&AppState>, dir: &Path, pair: bool, prefer_
     });
 
     let mut groups: Vec<Vec<PathBuf>> = Vec::new();
-    let mut by_stem: HashMap<String, usize> = HashMap::new();
+    let mut by_stem: HashMap<PathBuf, usize> = HashMap::new();
     for f in files {
-        match by_stem.get(&shot_key(&f)).filter(|_| pair) {
+        let key = shot_key(&f);
+        match by_stem.get(&key).filter(|_| pair) {
             Some(&i) => groups[i].push(f),
             None => {
-                by_stem.insert(shot_key(&f), groups.len());
+                by_stem.insert(key, groups.len());
                 groups.push(vec![f]);
             }
         }
@@ -315,7 +317,7 @@ pub async fn read_meta(app: AppHandle, path: String) -> CmdResult<meta::Meta> {
     blocking(move || meta::read(&app.state::<AppState>().check(&path)?).map_err(err)).await
 }
 
-pub use crate::briefs::{briefs_of, briefs_of_with, kept_of};
+pub use crate::briefs::{briefs_of, briefs_of_with, kept_of_with};
 
 /// Shots that belong together, by the path they are displayed by.
 #[derive(Serialize)]
@@ -481,8 +483,8 @@ pub async fn save_live_photo(app: AppHandle, frames: Vec<String>, key: usize, tu
     .await
 }
 #[tauri::command]
-pub async fn read_briefs(app: AppHandle, paths: Vec<String>, fresh: Option<bool>, background: Option<bool>, batch: Option<crate::briefs::Batch>) -> CmdResult<Vec<Option<meta::Brief>>> {
-    blocking(move || Ok(briefs_of_with(&app.state::<AppState>(), &paths, fresh.unwrap_or(false), background.unwrap_or(false), batch))).await
+pub async fn read_briefs(app: AppHandle, paths: Vec<String>, fresh: Option<bool>, background: Option<bool>, batch: Option<crate::briefs::Batch>, pair: Option<bool>) -> CmdResult<Vec<Option<meta::Brief>>> {
+    blocking(move || Ok(briefs_of_with(&app.state::<AppState>(), &paths, fresh.unwrap_or(false), background.unwrap_or(false), batch, pair.unwrap_or(true)))).await
 }
 
 /// Starts making the grid's thumbnails of `paths` ahead, in the background;
@@ -501,21 +503,40 @@ pub fn warm_thumbs(app: AppHandle, paths: Vec<String>, edge: u32) {
 }
 
 #[tauri::command]
-pub async fn kept_briefs(app: AppHandle, paths: Vec<String>) -> CmdResult<Vec<Option<meta::Brief>>> {
-    blocking(move || Ok(kept_of(&app.state::<AppState>(), &paths))).await
+pub async fn kept_briefs(app: AppHandle, paths: Vec<String>, pair: Option<bool>) -> CmdResult<Vec<Option<meta::Brief>>> {
+    blocking(move || Ok(kept_of_with(&app.state::<AppState>(), &paths, pair.unwrap_or(true)))).await
 }
 
-/// Writes the rating to every file of a shot; reports where it was stored.
-pub fn rate(state: &AppState, paths: &[String], rating: u8) -> CmdResult<rating::Stored> {
-    let mut stored = rating::Stored::Embedded;
-    for p in paths {
-        let checked = state.check(p)?;
-        if rating::write(&checked, rating).map_err(err)? == rating::Stored::Sidecar {
-            stored = rating::Stored::Sidecar;
+/// Check the whole shot before the first write. A link may be useful for
+/// browsing, but metadata edits must stay in the folder the user opened.
+fn metadata_targets(state: &AppState, paths: &[String]) -> CmdResult<Vec<PathBuf>> {
+    paths.iter().map(|name| {
+        let photo = state.check(name)?;
+        if !formats::is_supported(&photo) || !photo.symlink_metadata().map_err(err)?.is_file() {
+            return Err("expected a regular photo file".into());
         }
-        state.invalidate_stat(&checked);
+        for parent in photo.ancestors().skip(1) {
+            if state.roots.read().unwrap().iter().any(|root| root == parent) {
+                return Ok(photo);
+            }
+            if !parent.symlink_metadata().map_err(err)?.is_dir() {
+                break;
+            }
+        }
+        Err("expected a photo inside an opened folder".into())
+    }).collect()
+}
+
+/// Validate and prepare a whole shot before writing any of its originals.
+fn rate(state: &AppState, paths: &[String], rating: u8, batch: &rating::RatingBatch) -> CmdResult<rating::Stored> {
+    let files = metadata_targets(state, paths)?;
+    let result = batch.write_shot(&files, rating).map_err(err);
+    // A late failure (for example, a busy Nikon sidecar) can follow a successful
+    // write. Never let the subsequent readback reuse a stale file stamp.
+    for file in &files {
+        state.invalidate_stat(file);
     }
-    Ok(stored)
+    result
 }
 
 /// Files written at once. A share answers a small write in one round trip or
@@ -547,13 +568,16 @@ pub struct Rated {
 }
 
 /// Rates many shots. Where each was stored, or nothing for one that failed.
-pub fn rate_all(state: &AppState, shots: &[Rated]) -> Vec<Option<rating::Stored>> {
-    write_shots(shots, |s| &s.paths, |s| rate(state, &s.paths, s.rating).ok())
+pub fn rate_all(state: &AppState, shots: &[Rated], raw_sidecar: bool) -> Vec<Option<rating::Stored>> {
+    let batch = rating::RatingBatch::new(raw_sidecar);
+    let stored = write_shots(shots, |s| &s.paths, |s| rate(state, &s.paths, s.rating, &batch).ok());
+    crate::briefs::invalidate_ratings(state, shots.iter().flat_map(|s| s.paths.iter().map(String::as_str)));
+    stored
 }
 
 #[tauri::command]
-pub async fn set_ratings(app: AppHandle, shots: Vec<Rated>) -> CmdResult<Vec<Option<rating::Stored>>> {
-    blocking(move || Ok(rate_all(&app.state::<AppState>(), &shots))).await
+pub async fn set_ratings(app: AppHandle, shots: Vec<Rated>, raw_sidecar: Option<bool>) -> CmdResult<Vec<Option<rating::Stored>>> {
+    blocking(move || Ok(rate_all(&app.state::<AppState>(), &shots, raw_sidecar.unwrap_or(false)))).await
 }
 
 /// What of a shot is written as standard XMP; what is left out stays as it is.
@@ -590,8 +614,7 @@ pub async fn sync_xmp(app: AppHandle, edits: Vec<XmpEdit>) -> CmdResult<usize> {
 /// they write to a `.xmp` sidecar instead.
 pub fn write_xmp_flag(state: &AppState, paths: &[String], flag: i8) -> CmdResult<rating::Stored> {
     let mut stored = rating::Stored::Embedded;
-    for p in paths {
-        let checked = state.check(p)?;
+    for checked in metadata_targets(state, paths)? {
         if rating::write_flag(&checked, flag).map_err(err)? == rating::Stored::Sidecar {
             stored = rating::Stored::Sidecar;
         }
@@ -604,8 +627,7 @@ pub fn write_xmp_flag(state: &AppState, paths: &[String], flag: i8) -> CmdResult
 /// shot. RAW files are never rewritten; they write to a `.xmp` sidecar.
 pub fn write_xmp_tags(state: &AppState, paths: &[String], tags: &[String]) -> CmdResult<rating::Stored> {
     let mut stored = rating::Stored::Embedded;
-    for p in paths {
-        let checked = state.check(p)?;
+    for checked in metadata_targets(state, paths)? {
         if rating::write_subjects(&checked, tags).map_err(err)? == rating::Stored::Sidecar {
             stored = rating::Stored::Sidecar;
         }
@@ -619,8 +641,7 @@ pub fn write_xmp_tags(state: &AppState, paths: &[String], tags: &[String]) -> Cm
 pub fn write_xmp_exposure(state: &AppState, paths: &[String], ev: f32) -> CmdResult<rating::Stored> {
     let ev = protocol::ev_steps(ev) as f32 / 10.0;
     let mut stored = rating::Stored::Embedded;
-    for p in paths {
-        let checked = state.check(p)?;
+    for checked in metadata_targets(state, paths)? {
         if !formats::is_raw(&checked) {
             continue;
         }
@@ -637,8 +658,7 @@ pub fn write_xmp_exposure(state: &AppState, paths: &[String], ev: f32) -> CmdRes
 pub fn write_xmp_curve(state: &AppState, paths: &[String], curve: Option<&str>) -> CmdResult<rating::Stored> {
     let curve = curve.and_then(sift_core::curve::Curve::parse).filter(|c| !c.is_identity());
     let mut stored = rating::Stored::Embedded;
-    for p in paths {
-        let checked = state.check(p)?;
+    for checked in metadata_targets(state, paths)? {
         if !formats::is_raw(&checked) {
             continue;
         }
@@ -2206,6 +2226,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shot_keys_fold_the_stem_but_keep_each_folder_distinct() {
+        let photo = shot_key(Path::new("Album/DSC_01.JPG"));
+        assert_eq!(photo, shot_key(Path::new("Album/dsc_01.NEF")));
+        assert_eq!(photo, shot_key(Path::new("Album/Dsc_01.MOV")));
+        assert_ne!(photo, shot_key(Path::new("album/DSC_01.NEF")));
+        assert_ne!(photo, shot_key(Path::new("album/DSC_01.MOV")));
+    }
+
+    #[test]
     fn many_shots_are_written_at_once_but_never_two_of_one_sidecar() {
         let shots: Vec<Vec<String>> = (0..200).map(|i| vec![format!("/a/{}.{}", i / 4, ["NEF", "JPG", "nef", "HEIC"][i % 4])]).collect();
         let busy = std::sync::Mutex::new(std::collections::HashSet::new());
@@ -2239,7 +2268,7 @@ mod tests {
         }
         fs::remove_file(shot(7)).unwrap();
         let shots: Vec<Rated> = (0..40).map(|i| Rated { paths: vec![shot(i).to_string_lossy().into_owned()], rating: (i % 5 + 1) as u8 }).collect();
-        let stored = rate_all(&state, &shots);
+        let stored = rate_all(&state, &shots, false);
         let edits: Vec<XmpEdit> = (0..40)
             .map(|i| XmpEdit { paths: vec![shot(i).to_string_lossy().into_owned()], flag: Some(1), tags: Some(vec!["客户".into()]), ev: Some(1.0), curve: None })
             .collect();
@@ -2249,6 +2278,130 @@ mod tests {
             if i != 7 {
                 let brief = meta::brief(&shot(i)).unwrap();
                 assert_eq!((brief.rating, brief.flag, brief.subjects.as_slice()), ((i % 5 + 1) as u8, Some(1), &["客户".to_string()][..]), "{i}");
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn check_the_whole_pair_before_writing_any_metadata() {
+        let root = std::env::temp_dir().join(format!("sift-metadata-{}", rand::random::<u64>()));
+        let dir = root.join("photos");
+        fs::create_dir_all(&dir).unwrap();
+        let state = AppState::new(root.join("cache"), root.join("data"));
+        state.allow(&dir);
+        let file = dir.join("a.JPG");
+        let jpeg = preview::encode_jpeg(&image::RgbImage::new(64, 48), 90).unwrap();
+        fs::write(&file, &jpeg).unwrap();
+        let check = |second: &Path| {
+            let paths = [file.clone(), second.to_owned()].map(|p| p.to_string_lossy().into_owned());
+            assert!(rate(&state, &paths, 5, &rating::RatingBatch::new(true)).is_err());
+            assert_eq!(fs::read(&file).unwrap(), jpeg);
+        };
+        check(&root.join("outside.NEF"));
+        let other = dir.join("notes.txt");
+        fs::write(&other, b"unrelated").unwrap();
+        check(&other);
+        #[cfg(unix)]
+        {
+            let link = dir.join("linked.NEF");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            check(&link);
+            let folder = dir.join("linked");
+            std::os::unix::fs::symlink(&dir, &folder).unwrap();
+            check(&folder.join("a.JPG"));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ratings_preflight_the_whole_pair_and_retry_a_failed_jpeg_nikon_sidecar() {
+        let root = std::env::temp_dir().join(format!("sift-rating-retry-{}", rand::random::<u64>()));
+        let nikon = root.join("NKSC_PARAM");
+        fs::create_dir_all(&nikon).unwrap();
+        let open = || {
+            let state = AppState::new(root.join("cache"), root.join("data"));
+            state.allow(&root);
+            state
+        };
+        let raw = root.join("a.NEF");
+        let jpg = root.join("a.JPG");
+        let xmp = root.join("a.xmp");
+        let side = nikon.join("a.JPG.nksc");
+        let temp = side.with_extension("nksc.sift-tmp");
+        let jpeg = preview::encode_jpeg(&image::RgbImage::new(64, 48), 90).unwrap();
+        let original = b"II\x2A\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+        fs::write(&raw, original).unwrap();
+        for raw_first in [false, true] {
+            let mut paths = vec![jpg.to_string_lossy().into_owned(), raw.to_string_lossy().into_owned()];
+            if raw_first { paths.reverse(); }
+            let state = open();
+            let write = |rating, beside| rate_all(&state, &[Rated { paths: paths.clone(), rating }], beside)[0];
+            fs::write(&jpg, &jpeg).unwrap();
+            fs::write(&xmp, b"foreign edits").unwrap();
+            for beside in [false, true] {
+                assert_eq!(write(4, beside), None);
+                assert_eq!(fs::read(&jpg).unwrap(), jpeg);
+                assert_eq!(fs::read(&xmp).unwrap(), b"foreign edits");
+                assert!(!jpg.with_extension("JPG.sift-tmp").exists());
+            }
+            fs::remove_file(&xmp).unwrap();
+            for stars in [2, 0] {
+                fs::write(&side, b"<nine:Rating>5</nine:Rating><nine:Label>3</nine:Label>").unwrap();
+                fs::create_dir(&temp).unwrap();
+                assert_eq!(write(stars, true), None);
+                fs::remove_dir(&temp).unwrap();
+                assert_eq!(write(stars, true), Some(rating::Stored::Sidecar));
+                let read = briefs::briefs_of(&open(), &paths, true);
+                assert_eq!((read[0].rating, read[1].rating), (stars, stars));
+                assert_eq!(fs::read_to_string(&side).unwrap(), format!("<nine:Rating>{stars}</nine:Rating><nine:Label>3</nine:Label>"));
+            }
+            assert_eq!(fs::read(&raw).unwrap(), original);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rating_pairs_beside_the_raw_leaves_the_raws_alone() {
+        let root = std::env::temp_dir().join(format!("sift-rate-raw-{}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let open = || {
+            let state = AppState::new(root.join("cache"), root.join("data"));
+            state.allow(&root);
+            state
+        };
+        let jpeg = preview::encode_jpeg(&image::RgbImage::new(64, 48), 90).unwrap();
+        // A bare TIFF whose only entry is an XMP packet with three stars.
+        let packet = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="3"/></x:xmpmeta>"#;
+        let mut raw = b"II\x2A\x00\x08\x00\x00\x00\x01\x00\xBC\x02\x01\x00".to_vec();
+        raw.extend((packet.len() as u32).to_le_bytes());
+        raw.extend([26, 0, 0, 0, 0, 0, 0, 0]);
+        raw.extend(packet);
+        let file = |i: usize, ext: &str| root.join(format!("{i}.{ext}"));
+        for i in 0..12 {
+            fs::write(file(i, "NEF"), &raw).unwrap();
+            fs::write(file(i, "JPG"), &jpeg).unwrap();
+        }
+        // The files of a pair come joined or, unpaired, one by one in the same batch.
+        let shots = |stars: fn(usize) -> u8| -> Vec<Rated> {
+            (0..12)
+                .flat_map(|i| {
+                    let paths = ["JPG", "NEF"].map(|ext| file(i, ext).to_string_lossy().into_owned());
+                    let runs = if i % 2 == 0 { vec![paths.to_vec()] } else { paths.map(|p| vec![p]).to_vec() };
+                    runs.into_iter().map(move |paths| Rated { paths, rating: stars(i) })
+                })
+                .collect()
+        };
+        for stars in [(|i| (i % 6) as u8) as fn(usize) -> u8, |_| 0, |i| (5 - i % 6) as u8] {
+            assert!(rate_all(&open(), &shots(stars), true).iter().all(Option::is_some));
+            // As a folder opened anew reads them.
+            let state = open();
+            for i in 0..12 {
+                assert_eq!(fs::read(file(i, "NEF")).unwrap(), raw, "{i}");
+                for ext in ["NEF", "JPG"] {
+                    let read = briefs::briefs_of(&state, &[file(i, ext).to_string_lossy().into_owned()], false);
+                    assert_eq!(read[0].rating, stars(i), "{i}.{ext}");
+                }
             }
         }
         fs::remove_dir_all(root).unwrap();

@@ -26,13 +26,15 @@ import {
   type XmpEdit,
 } from "./api";
 import { isFailure } from "./errors";
+import { languageSetting, type LanguageSetting } from "./locales/registry";
 import { encodeCurve, isLinear, parseCurve } from "./curve";
 import { changesFor, restoreEdit, withLocalRatings, type Edit, type EditMaps, type RatingEdit } from "./history";
 import { rememberSummary, retainSummaries } from "./recent";
 import { between, clockText, shifted } from "./clocks";
-import { nearestFolder } from "./folders";
+import { ancestry, hasFolder, nearestFolder } from "./folders";
+import { NO_TRAIL, leave, step, type GridSpot, type Trail } from "./trail";
 import { normalizeEditors } from "./editorRules";
-import { DEFAULT_KEYS, OLD_DEFAULT_KEYS, resolveKeys, type Action } from "./shortcuts";
+import { loadKeySettings, type KeySettings } from "./keyProfiles";
 import { quarter, turnRect } from "./turn";
 
 export type Pass = "unseen" | "later";
@@ -178,8 +180,12 @@ export function wheelModeOf(settings: Settings, platform: string | undefined): W
   return settings.wheel ?? (platform === "macos" ? "pan" : "zoom");
 }
 
-export type Settings = {
-  lang: "auto" | "zh" | "en";
+/** A folder kept open beside others. `peek`: it was only opened for a photo handed over by the system, and
+ * the next such folder takes its place. */
+export type FolderTab = { path: string; peek?: boolean };
+
+export type Settings = KeySettings & {
+  lang: LanguageSetting;
   theme: ThemeMode;
   gridAspect: GridAspect;
   keepSelectionOnFilter: boolean;
@@ -190,6 +196,9 @@ export type Settings = {
   preferRaw: boolean;
   /** How the folders inside the opened one are shown (desktop; phones open albums one at a time). */
   folderView: FolderView;
+  /** With no preference yet, long lists of folders use compact rows. */
+  folderLayout?: "covers" | "list";
+  folderCardsHidden?: boolean;
   /** Show a burst as one cell in the grid. */
   stacks: boolean;
   /** Fold brackets and pixel-shift series independently of bursts. */
@@ -240,11 +249,18 @@ export type Settings = {
   /** Order of the grid and of the viewer opened from it. */
   sortBy: SortBy;
   sortDesc: boolean;
-  keys: Record<Action, string>;
-  /** Bumped when the default bindings change, so old saved maps are replaced once. */
-  keysVersion: number;
+  copyAsFiles: boolean;
+  /** Originals and each kind of companion require an explicit opt-in. */
+  copyIncludeOriginals: boolean;
+  copyPair: boolean;
+  copyLive: boolean;
+  copyXmp: boolean;
   onboarded: boolean;
   recents: string[];
+  /** The folders open as tabs, in the order shown, the one on screen among them (desktop). */
+  tabs: FolderTab[];
+  /** Offer culling in two passes: the photos nobody looked at yet, then the ones set aside. */
+  twoPass: boolean;
   /** Keep flags, tags, looks, crops and turns in a `.sift.json` beside the photos too, so another computer
    * opening the same folder finds them (`results.rs`). */
   folderResults: boolean;
@@ -252,6 +268,8 @@ export type Settings = {
   localOnly: boolean;
   /** Sync picks/rejects to `xmp:Label` and tags to `dc:subject` (RAW always writes `.xmp` sidecar). */
   xmpSync: boolean;
+  /** Write the stars of a RAW to its `.xmp` only and leave the RAW as it is. */
+  rawSidecar: boolean;
   /** Look for a newer release at launch and every few hours, and download it in the background
    * (builds that update themselves). */
   checkUpdates: boolean;
@@ -264,7 +282,6 @@ export type Settings = {
   editors: string[];
   /** Lowercase extension without the dot → previously selected application path. */
   editorByExtension: Record<string, string>;
-  customKeys?: Record<Action, string>;
   /** Hand the editor the RAW of a pair rather than its JPEG. */
   editorRaw: boolean;
   /** Custom card order & field visibility for the right-hand Photo Inspector. */
@@ -273,7 +290,6 @@ export type Settings = {
 
 const SETTINGS_KEY = "sift.settings";
 const MAX_RECENTS = 6;
-const KEYS_VERSION = 10;
 /** The colours a tag can have; a tag keeps its place in this list. */
 export const TAG_COLORS = ["#ff453a", "#ff9f0a", "#ffd60a", "#30d158", "#64d2ff", "#0a84ff", "#bf5af2", "#ff6eb4"];
 const MAX_TAG_NAME = 40;
@@ -337,13 +353,20 @@ const defaults: Settings = {
   lookSort: "name",
   sortBy: "name",
   sortDesc: false,
-  keys: { ...DEFAULT_KEYS },
-  keysVersion: KEYS_VERSION,
+  ...loadKeySettings({}),
+  copyAsFiles: false,
+  copyIncludeOriginals: false,
+  copyPair: false,
+  copyLive: false,
+  copyXmp: false,
   onboarded: false,
   recents: [],
+  tabs: [],
+  twoPass: true,
   folderResults: true,
   localOnly: false,
   xmpSync: true,
+  rawSidecar: false,
   checkUpdates: true,
   skippedUpdate: null,
   tagNames: [],
@@ -357,23 +380,18 @@ const defaults: Settings = {
 function loadSettings(): Settings {
   try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
-    let keys = { ...DEFAULT_KEYS };
-    if (saved.keysVersion === KEYS_VERSION) keys = resolveKeys(saved.keys || {});
-    else if (saved.keysVersion >= 2 && saved.keysVersion < KEYS_VERSION) {
-      // Versions 4 to 9 only added actions. Version 10 laid the defaults out for the left hand:
-      // a binding still at its old default takes the new one, every one the user chose stays.
-      // Version 2 had "original" on the letter O, which reads like the 0 of "clear rating".
-      const old = saved.keysVersion === 2 ? { ...OLD_DEFAULT_KEYS, original: "O" } : OLD_DEFAULT_KEYS;
-      const kept = Object.entries(saved.keys || {}).filter(([a, k]) => old[a as Action] !== k);
-      keys = resolveKeys(Object.fromEntries(kept));
-    }
     // Up to 0.4.2 the wheel either zoomed or did not. Up to 0.13.1 the photos of subfolders were listed
     // with the folder's own or not at all (`subfolders`); every folder now opens as a tree.
     const { wheelZoom, subfolders: _subfolders, ...rest } = saved;
     const wheel = typeof wheelZoom === "boolean" ? (wheelZoom ? "zoom" : "pan") : null;
     const sidebarWidth = typeof rest.sidebarWidth === "number" ? Math.max(180, Math.min(360, Math.round(rest.sidebarWidth))) : defaults.sidebarWidth;
     const inspector = normalizeInspectorLayout(rest.inspector);
-    const loaded: Settings = { ...defaults, wheel, ...rest, sidebarWidth, inspector, keys, keysVersion: KEYS_VERSION };
+    const loaded: Settings = {
+      ...defaults, wheel, ...rest, lang: languageSetting(saved.lang), sidebarWidth, inspector, ...loadKeySettings(saved),
+      copyAsFiles: saved.copyAsFiles === true,
+      copyIncludeOriginals: saved.copyIncludeOriginals === true, copyPair: saved.copyPair === true,
+      copyLive: saved.copyLive === true, copyXmp: saved.copyXmp === true,
+    };
     // Through 0.19.0 the same preference controlled all three kinds of sequence.
     if (typeof saved.stackSeries !== "boolean") loaded.stackSeries = loaded.stacks;
     Object.assign(loaded, normalizeEditors(loaded));
@@ -415,6 +433,12 @@ type State = {
   tree: boolean;
   /** Only the photos of this folder inside `folder` are shown ("" is `folder` itself); `null` shows all. */
   subfolder: string | null;
+  /** The way through the folders of each folder opened, for as long as it stays open. */
+  trails: Record<string, Trail>;
+  /** Returning to a folder or tab restores the position where the grid was left. */
+  returned: boolean;
+  gridSpot: () => GridSpot | undefined;
+  rememberGridSpot: (spot: GridSpot) => void;
   items: Item[];
   /** O(1) lookup index kept in lockstep with `items`. */
   itemById: Map<string, Item>;
@@ -520,6 +544,15 @@ type State = {
   openFolder: (path: string, file?: string) => Promise<void>;
   /** Opens what the system or the user handed over: a folder, or a photo in the viewer among the rest of its folder. */
   openPath: (path: string) => Promise<void>;
+  /** The same for several at once: every folder among them gets a tab, and the first is shown. */
+  openPaths: (paths: string[]) => Promise<void>;
+  /** Closes a folder's tab; when it is the one on screen, the tab beside it is shown, or the welcome screen after the last. */
+  closeTab: (path: string) => void;
+  /** Leaves only this folder's tab. */
+  closeOtherTabs: (path: string) => void;
+  /** Goes to the tab `by` places on, around the ends. */
+  stepTab: (by: number) => void;
+  /** Back to the welcome screen; the folder's tab goes with it, the others stay. */
   closeFolder: () => void;
   /** Finish queued metadata writes, the resulting session changes and pending navigation. */
   flushEdits: () => Promise<void>;
@@ -527,7 +560,12 @@ type State = {
   /** Lists the folder again: photos that appeared are added, ones that are gone leave the grid and the
    * viewer, and everything else on screen stays as it is. `manual` says what was found even when nothing changed. */
   refresh: (manual?: boolean) => Promise<void>;
-  setSubfolder: (subfolder: string | null) => void;
+  /** Shows a folder of the tree, or in flat mode narrows the grid to one. `passing`: only for a look, which the way
+   * back does not go through. */
+  setSubfolder: (subfolder: string | null, passing?: boolean) => void;
+  /** Goes to the folder shown before (-1) or after (1) this one. Without one before, back goes up, and from the
+   * opened folder itself to the welcome screen unless the input (e.g. a mouse side button) forbids closing. */
+  stepFolder: (by: -1 | 1, allowClose?: boolean) => void;
   /** Switches between the folder tree and every photo of the subfolders together. */
   setFolderView: (view: FolderView) => void;
   setFilter: (filter: FlagFilter) => void;
@@ -1087,18 +1125,28 @@ export const useStore = create<State>((set, get) => {
     applyVisiblePatch(patch);
   };
 
+  // A path alone does not identify a visit. A slow A → B → A switch
+  // can finish the first scan after the second one has already painted.
+  let visit = 0;
+  const currentVisit = (path: string) => {
+    const started = visit;
+    return () => started === visit && get().folder === path;
+  };
+
   /** Lists `folder` the way the settings say, with the folders inside it. */
   const scanFolder = async (folder: string): Promise<{ items: Item[]; deep: boolean }> => {
+    const current = currentVisit(folder);
     const { pair, preferRaw } = get().settings;
     // On phones the folders inside the library are the albums, each opened on its own.
     const deep = !get().info?.mobile;
     const items = await api.scanFolder(folder, pair, preferRaw, deep);
+    if (!current()) return { items, deep };
     // Record the folder's baseline stamp asynchronously so opening a NAS folder never waits
     // for a second full directory listing before showing the grid.
     seen = { folder, deep, stamp: "", unsettled: unsettled(items) };
     void api.folderChanges(folder, deep, shareResults()).then(
       (c) => {
-        if (seen && seen.folder === folder && seen.deep === deep) seen.stamp = c.stamp;
+        if (current() && seen && seen.folder === folder && seen.deep === deep) seen.stamp = c.stamp;
       },
       () => {},
     );
@@ -1116,10 +1164,12 @@ export const useStore = create<State>((set, get) => {
   const watch = async () => {
     const { folder, deep, loading } = get();
     if (!folder || loading || watching || document.hidden || Date.now() < nextWatch) return;
+    const current = currentVisit(folder);
     watching = true;
     try {
       const began = Date.now();
       const { stamp, results } = await api.folderChanges(folder, deep, shareResults());
+      if (!current()) return;
       nextWatch = Date.now() + Math.max(WATCH_MS, (Date.now() - began) * 20);
       if (results) saveNow();
       const known = seen && seen.folder === folder && seen.deep === deep ? seen.stamp : null;
@@ -1141,6 +1191,9 @@ export const useStore = create<State>((set, get) => {
   type Snapshot = { session: Partial<Session>; dirs: string[] | null; settle?: boolean };
   type Saves = { done: Promise<void>; next?: Snapshot; failed?: boolean };
   const saving = new Map<string, Saves>();
+  // The active grid is replaced on navigation. Keep only failed local
+  // snapshots until they can be persisted or the user explicitly quits.
+  const unsaved = new Map<string, Snapshot>();
   let retry: ReturnType<typeof setTimeout> | undefined;
   let warned = "";
   const persist = (folder: string, first: Snapshot, onFirst?: (changes: SessionChanges) => void) => {
@@ -1156,7 +1209,8 @@ export const useStore = create<State>((set, get) => {
       try {
         let request: Snapshot | undefined = first;
         while (request) {
-          const sent: Partial<Session> = request.session;
+          const attempt: Snapshot = request;
+          const sent: Partial<Session> = attempt.session;
           const changes = await api.saveSession(folder, sent, shareResults() ? request.dirs : null, request.settle).catch(() => undefined);
           queue.failed = changes === undefined || !!changes?.sessionFailed;
           request = queue.next;
@@ -1167,6 +1221,16 @@ export const useStore = create<State>((set, get) => {
             if (request) request.session = { ...request.session, ...resultsPatch(request.session, sent, changes), ...passPatch(request.session, sent, changes) };
           }
           onFirst = undefined;
+          if (!queue.failed) {
+            unsaved.delete(folder);
+          } else if (!request) {
+            // A remote merge can succeed despite a local disk error.
+            const session = changes && shareResults()
+              ? { ...sent, ...resultsPatch(sent, sent, changes), ...passPatch(sent, sent, changes) }
+              : sent;
+            unsaved.set(folder, { ...attempt, session });
+            if (get().folder !== folder) get().notify("sessionFailed");
+          }
           if (get().folder !== folder) continue;
           const warning = queue.failed ? "sessionFailed" : changes?.resultsPending && shareResults() ? "resultsPending" : "";
           if (warning && warning !== warned) get().notify(warning);
@@ -1244,8 +1308,57 @@ export const useStore = create<State>((set, get) => {
       });
   };
 
+  const leaveCurrent = () => {
+    // An EV typed into the viewer can still be on its 300 ms timer.
+    unsettledEdits.forEach((settle) => settle());
+    lastSummary = 0;
+    saveNow(true);
+    visit++;
+    pendingViewer = undefined;
+    clearTimeout(retry);
+    retry = undefined;
+    warned = "";
+    clearHistory();
+    flagTouched.clear();
+    tagTouched.clear();
+  };
+
+  // A tab outlives the grid component when another tab closes to the welcome
+  // screen. Keep both positions with the tab, without rendering on each scroll.
+  type Position = { cursor?: string | null; spot?: GridSpot };
+  const positions = new Map<string, Map<string, Position>>();
+  const positionIn = (folder: string, dir: string) => {
+    let tab = positions.get(folder);
+    if (!tab) positions.set(folder, tab = new Map());
+    let entry = tab.get(dir);
+    if (!entry) tab.set(dir, entry = {});
+    return entry;
+  };
+  const setTabs = (tabs: FolderTab[]) => {
+    get().setSettings({ tabs });
+    // A folder closed and opened again starts afresh.
+    const open = new Set(tabs.map((tab) => tab.path));
+    for (const path of positions.keys()) if (!open.has(path)) positions.delete(path);
+    set({ trails: Object.fromEntries(Object.entries(get().trails).filter(([path]) => open.has(path))) });
+  };
+  /** Gives folders a tab at the end of the row; one that has a tab keeps its place. */
+  const addTabs = (paths: string[], peek = false) => {
+    const { info, settings: { tabs } } = get();
+    if (info?.mobile) return;
+    const added = paths.filter((path) => !tabs.some((tab) => tab.path === path)).map((path): FolderTab => (peek ? { path, peek } : { path }));
+    const kept = tabs.filter((tab) => !(peek && added.length && tab.peek));
+    // Opened as a folder, it is there to stay.
+    setTabs([...kept.map((tab) => (!peek && tab.peek && paths.includes(tab.path) ? { path: tab.path } : tab)), ...added]);
+  };
+
+  /** The filters of the two passes are not offered while those are switched off. */
+  const usableFilter = (filter: FlagFilter): FlagFilter => (!get().settings.twoPass && (filter === "unseen" || filter === "later") ? "all" : filter);
+
   const flushEdits = async () => {
     unsettledEdits.forEach((settle) => settle());
+    for (const [folder, pending] of unsaved) {
+      if (folder !== get().folder && !saving.has(folder)) void persist(folder, { ...pending, settle: true });
+    }
     // A metadata write may schedule another save when its result is known.
     // Also drain work queued while waiting for the share to respond.
     for (;;) {
@@ -1257,7 +1370,7 @@ export const useStore = create<State>((set, get) => {
       await Promise.all([nav, ...queues.map((queue) => queue.done)]);
       // A drained queue may have scheduled a retry instead of saving. A
       // pending remote merge is safe when the local retry base was stored.
-      if (queues.some((queue) => queue.failed)) throw new Error("sessionFailed");
+      if (queues.some((queue) => queue.failed) || (unsaved.size && !saving.size)) throw new Error("sessionFailed");
       if (writes === metadataWrites && nav === navigation && !saving.size && saveTimer === undefined) break;
     }
   };
@@ -1302,7 +1415,7 @@ export const useStore = create<State>((set, get) => {
     for (let i = 0; i < unread.length; i += BRIEF_BATCH) {
       const part = unread.slice(i, i + BRIEF_BATCH);
       const ids = part.map((k) => items[k].id);
-      const read = api.readBriefs(ids, again, background, { pass, last: i + part.length === unread.length });
+      const read = api.readBriefs(ids, again, background, { pass, last: i + part.length === unread.length }, get().settings.pair);
       const got = await (again ? read.catch(() => []) : read);
       if (get().folder !== path) return null;
       part.forEach((k, j) => (values[k] = got[j]));
@@ -1415,8 +1528,9 @@ export const useStore = create<State>((set, get) => {
 
   /** Reads and takes over the briefs of `items`; false when the folder was left meanwhile. */
   const readBriefs = async (path: string, items: Item[], again = false, background = false): Promise<boolean> => {
+    const current = currentVisit(path);
     const briefs = await briefsOf(path, items, { again, background });
-    if (!briefs) return false;
+    if (!current() || !briefs) return false;
     const changed = briefs();
     if (changed) applyVisiblePatch(changed);
     return true;
@@ -1425,8 +1539,9 @@ export const useStore = create<State>((set, get) => {
   /** The bursts and pixel-shift series among `items`, as state to set; `null` when the folder was left meanwhile. */
   const stacksOf = async (path: string, items: Item[]) => {
     // A Live Photo made from a burst is a photo of its own, not one more frame of it.
+    const current = currentVisit(path);
     const stacks = await api.groupShots(items.filter((it) => !it.live).map((it) => it.id)).catch(() => []);
-    if (get().folder !== path) return null;
+    if (!current()) return null;
     const stackOf: Record<string, [number, number]> = {};
     stacks.forEach((st, k) => st.ids.forEach((id, i) => (stackOf[id] = [k, i])));
     return { stacks, stackOf };
@@ -1460,23 +1575,24 @@ export const useStore = create<State>((set, get) => {
     onBatch?: (done: number, total: number) => void,
     patience = LAYOUT_PATIENCE_MS,
   ) => {
+    const current = currentVisit(path);
     let shown = false;
     const early = () => {
-      if (shown || get().folder !== path) return;
+      if (shown || !current()) return;
       shown = true;
       show();
     };
     const start = Date.now();
     const waited = setTimeout(early, patience);
     const run = (async () => {
-      const known = await api.keptBriefs(items.map((it) => it.id)).catch((): (Brief | null)[] => []);
-      if (get().folder !== path) return;
+      const known = await api.keptBriefs(items.map((it) => it.id), get().settings.pair).catch((): (Brief | null)[] => []);
+      if (!current()) return;
       const layout = await layoutOf(path, items, known, (done, total) => {
-        if (shown) return;
+        if (shown || !current()) return;
         if (done < total && ((Date.now() - start) / done) * total > patience) return early();
         onBatch?.(done, total);
       });
-      if (!layout) return;
+      if (!current() || !layout) return;
       if (!shown) {
         shown = true;
         show(layout);
@@ -1497,7 +1613,7 @@ export const useStore = create<State>((set, get) => {
       const kept = items.filter((_, k) => known[k]);
       if (kept.length) {
         setTimeout(() => {
-          if (get().folder === path) void readBriefs(path, kept, false, true).catch(() => {});
+          if (current()) void readBriefs(path, kept, false, true).catch(() => {});
         }, BG_XMP_REFRESH_DELAY_MS);
       }
     })().finally(() => {
@@ -1575,17 +1691,19 @@ export const useStore = create<State>((set, get) => {
     const folder = get().folder;
     if (!folder || get().loading) return;
     // The first reading of the folder ends with stacks made from its own list of photos.
+    const current = currentVisit(folder);
     await reading;
-    if (get().folder !== folder) return;
+    if (!current()) return;
     const { settings, deep } = get();
     let items: Item[];
     let stamp: string;
     try {
       const changes = await api.folderChanges(folder, deep, shareResults());
+      if (!current()) return;
       stamp = changes.stamp;
       if (changes.results) saveNow();
       items = await api.scanFolder(folder, settings.pair, settings.preferRaw, deep);
-      if (get().folder !== folder) return;
+      if (!current()) return;
     } catch (e) {
       // A share that dropped off for a moment says nothing about the photos.
       if (manual) get().notify(`error:${e}`);
@@ -1910,6 +2028,8 @@ export const useStore = create<State>((set, get) => {
   let revision = 0;
   async function rateTargets(entries: [string, number][], remember: boolean, replaying?: { entry: Edit; redo: boolean }) {
     const s = get();
+    // As it was when the stars were given, not when their turn to be written comes.
+    const { rawSidecar } = s.settings;
     const jobs: { item: Item; value: number; version: number }[] = [];
     const ratings = { ...s.ratings };
     const failedRatings = { ...s.failedRatings };
@@ -1946,16 +2066,18 @@ export const useStore = create<State>((set, get) => {
       const failed = new Map<string, number>();
       const changesById = new Map(deltas.map((d) => [d.id, d]));
       let sidecar = false;
-      const stored = await api.setRatings(jobs.map(({ item, value }) => ({ paths: item.paths, rating: value }))).catch(() => []);
+      const stored = await api.setRatings(jobs.map(({ item, value }) => ({ paths: item.paths, rating: value })), rawSidecar).catch(() => []);
       const missed = jobs.flatMap((job, i) => (stored[i] ? [] : [job.item.id]));
-      const actual = missed.length ? await api.readBriefs(missed, true).catch(() => []) : [];
+      const actual = missed.length ? await api.readBriefs(missed, true, false, undefined, s.settings.pair).catch(() => []) : [];
       const found = new Map(missed.map((id, i) => [id, actual[i]?.rating]));
       jobs.forEach(({ item, value }, i) => {
         const prior = committed.get(item.id);
         const delta = changesById.get(item.id);
         if (prior !== undefined && delta) delta.before = prior;
         if (stored[i]) {
-          if (stored[i] === "sidecar" && value) sidecar = true;
+          // A RAW rated beside itself by choice needs no notice each time.
+          const chosen = rawSidecar && !item.locked && item.paths.some(isRawPath);
+          if (stored[i] === "sidecar" && value && !chosen) sidecar = true;
           committed.set(item.id, value);
         } else {
           const current = found.get(item.id) ?? prior ?? 0;
@@ -1973,7 +2095,11 @@ export const useStore = create<State>((set, get) => {
         if (stuck.length) (redo ? future : past).push({ ...prior, ratings: stuck });
         else cur.notify(redo ? "redone" : "undone");
       }
-      entry.ratings = entry.ratings.filter((d) => !failed.has(d.id) && (d.before !== d.after || d.pendingKeys?.length));
+      // A failed companion or sidecar still needs retrying. Keep undo for the
+      // primary photo only if a fresh read confirms the requested change.
+      entry.ratings = entry.ratings.filter((d) => failed.has(d.id)
+        ? d.before !== d.after && found.get(d.id) === d.after
+        : d.before !== d.after || d.pendingKeys?.length);
       if (!entry.ratings.length) {
         const index = past.indexOf(entry);
         if (index >= 0) past.splice(index, 1);
@@ -2052,6 +2178,17 @@ export const useStore = create<State>((set, get) => {
     s.notify(redo ? "redone" : "undone");
   }
 
+  const showFolder = (dir: string, returned: boolean, trails = get().trails) => {
+    const { folder, subfolder, cursor } = get();
+    if (!folder) return;
+    positionIn(folder, subfolder ?? "").cursor = cursor;
+    const cells = visibleEntries({ ...get(), subfolder: dir });
+    const kept = returned ? positions.get(folder)?.get(dir)?.cursor : undefined;
+    const at = cells.find((cell) => cell.id === kept) ?? cells[0];
+    set({ subfolder: dir, returned, trails, selection: [], hiddenSelection: [], cursor: at?.id ?? null });
+    save();
+  };
+
   /** After stacks fold or open, selection and cursor move to the cells their photos are in now. */
   const settle = () => {
     const { selection, cursor, viewer } = get();
@@ -2084,6 +2221,8 @@ export const useStore = create<State>((set, get) => {
     deep: false,
     tree: false,
     subfolder: null,
+    trails: {},
+    returned: false,
     items: [],
     itemById: new Map(),
     loading: false,
@@ -2096,20 +2235,35 @@ export const useStore = create<State>((set, get) => {
     publishRatings: async () => {
       const { items, localRatings, settings, pendingRatings } = get();
       if (settings.localOnly || pendingRatings) return;
-      const jobs = items.flatMap((item) => item.paths.flatMap((path) => {
-        const key = shotKey(item.dir, path);
-        return key in localRatings ? [{ path, key, stars: localRatings[key] }] : [];
-      }));
+      const jobs = items.flatMap((item) => {
+        const keys = item.paths.map((path) => shotKey(item.dir, path));
+        const rating = localRatings[keys[0]];
+        // A shared sidecar needs the complete pair. Grades made before pairing
+        // may differ or be missing for one file, so never infer its rating.
+        if (item.paired && keys.length > 1 && keys.every((key) => Object.hasOwn(localRatings, key) && localRatings[key] === rating)) {
+          return [{ paths: item.paths, keys, rating }];
+        }
+        return keys.flatMap((key, i) => Object.hasOwn(localRatings, key)
+          ? [{ paths: [item.paths[i]], keys: [key], rating: localRatings[key] }]
+          : []);
+      });
       if (!jobs.length) return;
-      set({ pendingRatings: jobs.length });
+      const files = jobs.reduce((n, job) => n + job.paths.length, 0);
+      set({ pendingRatings: files });
       const write = metadataWrites.then(async () => {
         const left = { ...localRatings };
-        const stored = await api.setRatings(jobs.map(({ path, stars }) => ({ paths: [path], rating: stars }))).catch(() => []);
-        jobs.forEach(({ key }, i) => stored[i] && delete left[key]);
-        const failed = jobs.filter((_, i) => !stored[i]).length;
+        const stored = await api.setRatings(jobs.map(({ paths, rating }) => ({ paths, rating })), settings.rawSidecar).catch(() => []);
+        let failed = 0;
+        jobs.forEach(({ keys }, i) => {
+          if (stored[i]) {
+            for (const key of keys) delete left[key];
+          } else {
+            failed += keys.length;
+          }
+        });
         set({ localRatings: left, pendingRatings: 0 });
         saveNow();
-        if (failed) get().notify(`publishPartial:${jobs.length - failed},${failed}`);
+        if (failed) get().notify(`publishPartial:${files - failed},${failed}`);
         else get().notify("ratingsPublished");
       });
       metadataWrites = write.catch(() => {});
@@ -2186,8 +2340,8 @@ export const useStore = create<State>((set, get) => {
       setInterval(watch, 1000);
       // Photos opened from Finder or Explorer while Sift is running.
       listen("opened", async () => {
-        const [path] = await api.takeOpened().catch((): string[] => []);
-        if (path) await get().openPath(path);
+        const paths = await api.takeOpened().catch((): string[] => []);
+        if (paths.length) await get().openPaths(paths);
       }).catch(() => {});
       if (info.dev_open) {
         await get().openFolder(info.dev_open);
@@ -2196,8 +2350,8 @@ export const useStore = create<State>((set, get) => {
         return;
       }
       // The photo that Sift was opened with comes before the last folder.
-      const [opened] = await api.takeOpened().catch((): string[] => []);
-      if (opened) return get().openPath(opened);
+      const opened = await api.takeOpened().catch((): string[] => []);
+      if (opened.length) return get().openPaths(opened);
       // Pick up where the last run stopped (also after a crash or power cut).
       const last = await api.lastSession().catch(() => null);
       if (last) {
@@ -2230,6 +2384,11 @@ export const useStore = create<State>((set, get) => {
         restack({ settings, expanded }, true);
       } else set({ settings, ...(!settings.keepSelectionOnFilter && { hiddenSelection: [] }) });
       if ("recents" in patch && !get().info?.mobile) retainSummaries(settings.recents);
+      if (patch.twoPass === false) {
+        const { filter, viewer } = get();
+        if (viewer?.pass) set({ viewer: { ...viewer, pass: undefined } });
+        if (usableFilter(filter) !== filter) get().setFilter("all");
+      }
       if ("localOnly" in patch || "folderResults" in patch) save();
     },
 
@@ -2242,17 +2401,12 @@ export const useStore = create<State>((set, get) => {
         if (get().folder === path && !showFile(file)) get().notify(`notFound:${file}`);
         return;
       }
-      lastSummary = 0;
-      saveNow(true);
-      pendingViewer = undefined;
-      clearTimeout(retry);
-      retry = undefined;
-      warned = "";
-      clearHistory();
-      set({ failedRatings: {} });
-      flagTouched.clear();
-      tagTouched.clear();
+      const tabsBefore = get().settings.tabs;
+      leaveCurrent();
+      addTabs([path], !!file);
+      const current = currentVisit(path);
       set({
+        failedRatings: {},
         loading: true,
         reading: null,
         syncState: "saving",
@@ -2261,6 +2415,7 @@ export const useStore = create<State>((set, get) => {
         folder: path,
         deep: false,
         tree: false,
+        returned: false,
         subfolder: null,
         query: "",
         items: [],
@@ -2306,9 +2461,9 @@ export const useStore = create<State>((set, get) => {
         // Wait only for those saves, while the scan runs in parallel.
         const below = (a: string, b: string) => a === b || a.startsWith(b + "/") || a.startsWith(b + "\\");
         const related = [...saving].filter(([key]) => below(key, path) || below(path, key)).map(([, queue]) => queue.done);
-        const load = Promise.all(related).then(() => api.loadSession(path));
+        const load = Promise.all(related).then(() => unsaved.get(path)?.session ?? api.loadSession(path));
         const [{ items, deep }, stored] = await Promise.all([scanFolder(path), load]);
-        if (get().folder !== path) return;
+        if (!current()) return;
         let saved = stored;
         // Sync `.sift.json` from another computer without blocking slow NAS opens for seconds.
         const dirs = resultDirs(items);
@@ -2316,13 +2471,14 @@ export const useStore = create<State>((set, get) => {
         if (dirs) {
           const sent = stored ?? {};
           const syncReq = persist(path, { session: sent, dirs }, (changes) => {
+            if (!current()) return;
             // Layout may still be working after the 350 ms deadline. Update
             // the snapshot it will show, not the temporary empty grid.
             if (!shown) saved = { ...sent, ...resultsPatch(sent, sent, changes), ...passPatch(sent, sent, changes) };
             else takeResults(path, sent, changes);
           });
           await Promise.race([syncReq, new Promise<void>((resolve) => setTimeout(resolve, 350))]);
-          if (get().folder !== path) return;
+          if (!current()) return;
         }
         const at = items.find((it) => it.paths.some((p) => shotKey(it.dir, p) === saved?.cursor));
         const tree = treeFor(deep);
@@ -2342,6 +2498,7 @@ export const useStore = create<State>((set, get) => {
             deep,
             tree,
             subfolder,
+            returned: tree && !file && tabsBefore.some((tab) => tab.path === path),
             flags: baseFlags,
             looks: saved?.looks ?? {},
             exposures: saved?.exposures ?? {},
@@ -2355,7 +2512,7 @@ export const useStore = create<State>((set, get) => {
             tagFilter: (saved?.tagFilter ?? []).filter((id) => mergedTags.some((tag) => tag.id === id)),
             loading: false,
             reading: null,
-            filter: (saved?.filter as FlagFilter) ?? "all",
+            filter: usableFilter((saved?.filter as FlagFilter) ?? "all"),
             starFilter: parseStarFilter(saved),
             hdrOnly: saved?.hdrOnly ?? false,
             selection: [],
@@ -2383,7 +2540,7 @@ export const useStore = create<State>((set, get) => {
             set({ expanded: restored(workspace.expanded ?? []) });
             if (layout && (chosen.length || hidden.length)) filterGrid({}, false, [...chosen, ...hidden]);
             else set({ selection: chosen, hiddenSelection: hidden });
-            if (workspace.pass && saved?.viewer) {
+            if (workspace.pass && saved?.viewer && get().settings.twoPass) {
               const ids = restored(workspace.pass.queue);
               const index = Math.max(0, ids.indexOf(paths.get(workspace.pass.current) ?? ""));
               if (ids.length) set({ viewer: { ids, index, pass: workspace.pass.stage } });
@@ -2403,10 +2560,12 @@ export const useStore = create<State>((set, get) => {
         };
         set({ reading: { done: 0, total: items.length } });
         // A photo opened on its own is shown at once; the folder around it is sorted and stacked once it has been read.
-        const onBatch = (done: number, total: number) => get().folder === path && set({ reading: { done, total } });
+        const onBatch = (done: number, total: number) => current() && set({ reading: { done, total } });
         await present(path, items, show, onBatch, file ? 0 : LAYOUT_PATIENCE_MS);
       } catch (e) {
-        if (get().folder !== path) return;
+        if (!current()) return;
+        // A tab that was there before may be on a drive that comes back.
+        if (!tabsBefore.some((tab) => tab.path === path)) setTabs(get().settings.tabs.filter((tab) => tab.path !== path));
         if (get().loading) set({ loading: false, reading: null, folder: null });
         get().notify(`error:${e}`);
       }
@@ -2430,21 +2589,52 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
+    openPaths: async (paths) => {
+      if (paths.length > 1 && !get().info?.mobile) {
+        const targets = await Promise.all(paths.map((path) => api.openTarget(path).catch(() => null)));
+        const folders = [...new Set(targets.flatMap((target) => (target && !target.file ? target.folder : [])))];
+        if (folders.length) {
+          if (get().pendingRatings) return get().notify("ratingBusy");
+          addTabs(folders);
+          return get().openPath(folders[0]);
+        }
+      }
+      await get().openPath(paths[0]);
+    },
+
+    closeTab: (path) => {
+      const { folder, settings: { tabs } } = get();
+      if (path !== folder) return setTabs(tabs.filter((tab) => tab.path !== path));
+      const at = tabs.findIndex((tab) => tab.path === path);
+      const next = tabs[at + 1] ?? tabs[at - 1];
+      if (!next) return get().closeFolder();
+      if (get().pendingRatings) return get().notify("ratingBusy");
+      setTabs(tabs.filter((tab) => tab.path !== path));
+      void get().openFolder(next.path);
+    },
+    closeOtherTabs: (path) => {
+      if (path !== get().folder) {
+        if (get().pendingRatings) return get().notify("ratingBusy");
+        void get().openFolder(path);
+      }
+      setTabs(get().settings.tabs.filter((tab) => tab.path === path));
+    },
+    stepTab: (by) => {
+      const { folder, settings: { tabs } } = get();
+      if (!tabs.length) return;
+      const at = tabs.findIndex((tab) => tab.path === folder);
+      const next = tabs[at < 0 ? (by > 0 ? 0 : tabs.length - 1) : (at + by + tabs.length) % tabs.length];
+      if (next.path !== folder) void get().openFolder(next.path);
+    },
+
     flushEdits,
     closeFolder: () => {
       if (get().pendingRatings) return get().notify("ratingBusy");
-      lastSummary = 0;
-      saveNow(true);
-      pendingViewer = undefined;
-      clearTimeout(retry);
-      retry = undefined;
-      warned = "";
-      clearHistory();
-      set({ failedRatings: {} });
-      flagTouched.clear();
-      tagTouched.clear();
+      setTabs(get().settings.tabs.filter((tab) => tab.path !== get().folder));
+      leaveCurrent();
       rememberFolder(null);
       set({
+        failedRatings: {},
         folder: null,
         viewed: new Set(),
         later: {},
@@ -2453,6 +2643,7 @@ export const useStore = create<State>((set, get) => {
         localRatings: {},
         deep: false,
         tree: false,
+        returned: false,
         subfolder: null,
         items: [],
         itemById: new Map(),
@@ -2486,8 +2677,9 @@ export const useStore = create<State>((set, get) => {
       const { folder } = get();
       if (!folder) return;
       const at = position();
+      const current = currentVisit(folder);
       const { items, deep } = await scanFolder(folder);
-      if (get().folder !== folder) return;
+      if (!current()) return;
       const keep = items.find((it) => it.paths.some((p) => shotKey(it.dir, p) === at));
       const tree = treeFor(deep);
       const subfolder = deep ? folderFor(items, get().subfolder, tree) : null;
@@ -2527,15 +2719,40 @@ export const useStore = create<State>((set, get) => {
       return run;
     },
 
-    setSubfolder: (wanted) => {
-      const subfolder = get().tree ? wanted ?? "" : wanted;
+    gridSpot: () => {
+      const { folder, subfolder } = get();
+      return folder ? positions.get(folder)?.get(subfolder ?? "")?.spot : undefined;
+    },
+    rememberGridSpot: (spot) => {
+      const { tree, folder, subfolder, loading } = get();
+      if (tree && folder && !loading) positionIn(folder, subfolder ?? "").spot = spot;
+    },
+
+    setSubfolder: (wanted, passing) => {
+      const { tree, folder, subfolder: here, trails } = get();
       // In flat mode the sidebar narrows a single grid. Tree navigation opens a different folder.
-      if (!get().tree) filterGrid({ subfolder }, true);
-      else {
-        const first = visibleEntries({ ...get(), subfolder })[0];
-        set({ subfolder, selection: [], hiddenSelection: [], cursor: first?.id ?? null });
+      if (!tree) {
+        filterGrid({ subfolder: wanted }, true);
+        return save();
       }
-      save();
+      const dir = wanted ?? "";
+      if (dir === here) return;
+      const up = ancestry(here ?? "").includes(dir);
+      if (folder && !up && !passing) delete positionIn(folder, dir).spot;
+      showFolder(dir, up, passing || !folder ? undefined : { ...trails, [folder]: leave(trails[folder] ?? NO_TRAIL, here ?? "") });
+    },
+
+    stepFolder: (by, allowClose = true) => {
+      const { tree, folder, subfolder, items, trails } = get();
+      if (!folder) return;
+      const here = subfolder ?? "";
+      const trail = trails[folder] ?? NO_TRAIL;
+      const next = tree ? step(trail, here, by, (dir) => hasFolder(items, dir)) : null;
+      if (next) return showFolder(next.dir, true, { ...trails, [folder]: next.trail });
+      // A stale history may be nonempty even though every destination is gone.
+      const branch = by < 0 ? "past" : "future";
+      if (tree && trail[branch].length) set({ trails: { ...trails, [folder]: { ...trail, [branch]: [] } } });
+      if (by < 0 && allowClose) get().closeFolder();
     },
 
     setFolderView: (folderView) => {
@@ -2544,7 +2761,7 @@ export const useStore = create<State>((set, get) => {
       if (!folder || !deep) return;
       const tree = treeFor(deep);
       // Into the tree a folder narrowed to stays the one shown; out of it every photo is.
-      set({ tree, subfolder: tree ? nearestFolder(items, subfolder ?? "") : null, selection: [], hiddenSelection: [], cursor: null });
+      set({ tree, subfolder: tree ? nearestFolder(items, subfolder ?? "") : null, returned: false, selection: [], hiddenSelection: [], cursor: null });
       const first = visibleEntries(get())[0];
       if (first) set({ cursor: first.id });
       save();

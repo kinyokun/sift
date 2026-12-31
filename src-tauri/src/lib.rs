@@ -3,6 +3,8 @@ mod bundle;
 pub mod commands;
 pub mod delivery;
 pub mod handoff;
+#[cfg(desktop)]
+mod key_profiles;
 pub mod menu;
 pub mod opened;
 pub mod photos;
@@ -88,6 +90,8 @@ pub fn run() {
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_secs(15));
                 state::prune_cache(&prune_dir, state::DEFAULT_CACHE_CAP);
+                #[cfg(desktop)]
+                handoff::rendered::prune(&prune_dir);
             });
             app.manage(AppState::new(cache, data));
             menu::restore(app.handle());
@@ -199,9 +203,15 @@ pub fn run() {
             handoff::open_with,
             handoff::drag_out,
             handoff::copy_image,
-            #[cfg(windows)]
+            #[cfg(desktop)]
+            handoff::copy_rendered_files,
+            #[cfg(desktop)]
+            key_profiles::import_key_profile,
+            #[cfg(desktop)]
+            key_profiles::export_key_profile,
+            #[cfg(desktop)]
             handoff::copy_text,
-            #[cfg(windows)]
+            #[cfg(desktop)]
             handoff::copy_files,
             opened::take_opened,
             opened::open_target,

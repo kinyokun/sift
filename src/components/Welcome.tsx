@@ -2,11 +2,12 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
 import { PHOTO_EXTENSIONS, api, imageUrl, type Album } from "../lib/api";
 import { recentSummaries } from "../lib/recent";
-import { resolveLang, useT } from "../lib/i18n";
-import { APPLE, isTyping } from "../lib/shortcuts";
+import { useLocale, useT } from "../lib/i18n";
+import { APPLE, isComposing, isTyping } from "../lib/shortcuts";
 import { folderName, useStore, type ThemeMode } from "../lib/store";
 import { tipProps } from "../ui/controls";
 import { Icon } from "../ui/Icon";
+import { FolderTabs } from "./FolderTabs";
 
 export async function chooseFolder(): Promise<string | null> {
   const picked = await open({ directory: true, multiple: false });
@@ -93,7 +94,10 @@ function PhotosFlower() {
 /** Shortens a parent path for the recent list, keeping the informative tail. */
 function parentPath(full: string): string {
   const parent = full.replace(/[\\/][^\\/]+$/, "");
-  return parent === full ? "" : parent.replace(/^\/Users\/[^/]+/, "~");
+  if (parent === full) return "";
+  const path = parent.replace(/^\/Users\/[^/]+/, "~");
+  // Keep the last two directories visible. Hover still shows the full path.
+  return path.length <= 38 ? path : path.replace(/^.*[\\/][^\\/]+([\\/][^\\/]+[\\/][^\\/]+)$/, "…$1");
 }
 
 const THEME_CYCLE: ThemeMode[] = ["auto", "light", "dark"];
@@ -116,7 +120,7 @@ export function Welcome() {
   const applePhotos = !!info?.apple_photos;
   const hasRecents = !mobile && recents.length > 0;
   const [summaries, setSummaries] = useState(recentSummaries);
-  const locale = resolveLang(useStore((s) => s.settings.lang));
+  const locale = useLocale().format;
   useEffect(() => {
     const update = () => setSummaries(recentSummaries());
     update();
@@ -133,7 +137,7 @@ export function Welcome() {
     if (mobile || !recents.length) return;
     const onKey = (e: KeyboardEvent) => {
       const st = useStore.getState();
-      if (st.sheet || st.paletteOpen || isTyping(e)) return;
+      if (st.sheet || st.paletteOpen || isComposing(e) || isTyping(e)) return;
       const mod = APPLE ? e.metaKey : e.ctrlKey;
       if (!mod || e.shiftKey || e.altKey) return;
       const m = /^Digit([1-6])$/.exec(e.code);
@@ -174,6 +178,7 @@ export function Welcome() {
 
   return (
     <main className={`welcome ${hasRecents ? "two-col" : ""}`} data-tauri-drag-region>
+      {!mobile && <FolderTabs />}
       <div className="welcome-shell" data-tauri-drag-region>
         <section className="welcome-card" data-tauri-drag-region>
           <Mark />
@@ -225,7 +230,7 @@ export function Welcome() {
                 const detail = summaries[r];
                 return (
                 <div key={r} className="recent-item">
-                  <button className="recent-open" onClick={() => openFolder(r)}>
+                  <button className="recent-open" {...tipProps(r)} onClick={() => openFolder(r)}>
                     <span className="recent-icon">
                       {detail?.cover ? <img alt="" src={detail.cover} /> : <Icon name="folder" size={17} />}
                     </span>
@@ -233,7 +238,8 @@ export function Welcome() {
                       <strong>{folderName(r)}</strong>
                       <small>{parentPath(r) || r}</small>
                       {detail && <small className="recent-progress">
-                        {t.recentProgress(detail.viewed, detail.count)} · {new Date(detail.time).toLocaleString(locale === "zh" ? "zh-CN" : "en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                        <span>{t.recentProgress(detail.viewed, detail.count)}</span>
+                        <time>{new Date(detail.time).toLocaleString(locale, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time>
                       </small>}
                       {detail && <progress max={Math.max(1, detail.count)} value={detail.viewed} aria-label={t.recentProgress(detail.viewed, detail.count)} />}
                     </span>

@@ -56,18 +56,19 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
             protocol::warm_thumbs(state, &arg::<Vec<String>>(args, "paths")?, arg(args, "edge")?, || state.warming.load(Ordering::Relaxed) != run);
             ok(Value::Null)
         }
-        "kept_briefs" => json(&commands::kept_of(state, &arg::<Vec<String>>(args, "paths")?)),
+        "kept_briefs" => json(&commands::kept_of_with(state, &arg::<Vec<String>>(args, "paths")?, arg::<Option<bool>>(args, "pair")?.unwrap_or(true))),
         "read_briefs" => json(&commands::briefs_of_with(
             state,
             &arg::<Vec<String>>(args, "paths")?,
             arg::<Option<bool>>(args, "fresh")?.unwrap_or(false),
             arg::<Option<bool>>(args, "background")?.unwrap_or(false),
             arg(args, "batch")?,
+            arg::<Option<bool>>(args, "pair")?.unwrap_or(true),
         )),
         "group_shots" => json(&commands::stacks_of(state, &arg::<Vec<String>>(args, "paths")?)),
         "live_photo_pace" => json(&commands::live_pace(state, &arg::<Vec<String>>(args, "frames")?)),
         "save_live_photo" => json(&commands::live_photo(state, &arg::<Vec<String>>(args, "frames")?, arg(args, "key")?, arg::<Option<u8>>(args, "turn")?.unwrap_or(0), arg::<Option<bool>>(args, "heif")?.unwrap_or(false), &arg::<Option<Vec<commands::LiveFrame>>>(args, "edits")?.unwrap_or_default(), arg::<Option<bool>>(args, "raw")?.unwrap_or(false), |_| {})?),
-        "set_ratings" => json(&commands::rate_all(state, &arg::<Vec<commands::Rated>>(args, "shots")?)),
+        "set_ratings" => json(&commands::rate_all(state, &arg::<Vec<commands::Rated>>(args, "shots")?, arg::<Option<bool>>(args, "rawSidecar")?.unwrap_or(false))),
         "sync_xmp" => json(&commands::write_edits(state, &arg::<Vec<commands::XmpEdit>>(args, "edits")?)),
         "unlock_photos" => json(&commands::unlock_shots(state, &arg::<Vec<Vec<String>>>(args, "shots")?)?),
         "delete_photos" => json(&commands::delete_shots(state, &arg::<Vec<Vec<String>>>(args, "shots")?, arg(args, "forGood")?)?),
@@ -170,12 +171,18 @@ fn run(state: &AppState, cmd: &str, args: &Value) -> Result<Response, String> {
         }
         "open_target" => json(&sift_lib::opened::target_of(Path::new(&arg::<String>(args, "path")?))?),
         // Nothing is opened, dragged or copied from here; what would have been is printed.
-        "copy_text" | "copy_files" => ok(Value::Null),
+        "copy_text" | "import_key_profile" => ok(Value::Null),
+        "export_key_profile" => ok(json!(false)),
+        "copy_files" | "copy_rendered_files" => ok(json!(0)),
         "open_with" | "drag_out" | "copy_image" => {
             println!("{cmd} {}", serde_json::to_string(args).unwrap_or_default());
             ok(Value::Null)
         }
-        "clear_cache" | "cancel_task" | "transfer_stop" | "develop_raw" | "set_menu_language" | "quit_progress" => ok(Value::Null),
+        "set_menu_language" => {
+            let _ = arg::<sift_lib::menu::MenuLabels>(args, "labels")?;
+            ok(Value::Null)
+        }
+        "clear_cache" | "cancel_task" | "transfer_stop" | "develop_raw" | "quit_progress" => ok(Value::Null),
         "list_albums" => ok(json!([])),
         "export_framed" => json(&commands::frame_files(state, &arg(args, "request")?, |_| {})?),
         "transfer_start" => {
