@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const ALL = ["held-keys", "pass-sync", "folder-tabs", "folder-nav", "sharpest", "culling-edits", "filter-selection", "review-workflow", "two-pass", "compare-selection", "export-presets", "menus", "personalization", "raw-sidecar", "sheet-focus", "shortcut-actions", "shortcut-settings"];
+const ALL = ["held-keys", "pass-sync", "folder-tabs", "folder-nav", "sharpest", "culling-edits", "filter-selection", "review-workflow", "two-pass", "compare-selection", "export-presets", "menus", "info-panel", "personalization", "raw-sidecar", "sheet-focus", "shortcut-actions", "shortcut-settings"];
 /** Longer than any of them takes, on a slow machine too. */
 const LIMIT_MS = 240_000;
 

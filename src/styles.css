@@ -1021,7 +1021,8 @@ kbd {
   z-index: 80;
   left: 16px;
   right: 16px;
-  top: calc(var(--bar) + 20px + var(--safe-top));
+  /* Clear of the grid's toolbar, which grows with folder tabs and filters. */
+  top: max(calc(var(--bar) + 20px + var(--safe-top)), var(--library-head, 0px));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -3922,12 +3923,34 @@ button.sb-twist:hover {
 
 /* Detached floating right-hand Library Quick Inspector. */
 .lib-inspector {
+  display: flex;
+  flex-direction: column;
   width: var(--inspector-w);
   border-left: 1px solid var(--hairline);
-  overflow-y: auto;
+}
+
+/* As high as the toolbar's first row; its button lies where the toolbar has it while the panel is closed.
+ * Only what is below it scrolls: a scrollbar beside it would move the button. */
+.lib-insp-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 57px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.lib-insp-head h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
 }
 
 .lib-inspector-inner {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -4015,7 +4038,7 @@ button.sb-twist:hover {
 }
 
 .lib-insp-empty {
-  height: 100%;
+  flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;

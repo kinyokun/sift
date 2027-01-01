@@ -462,6 +462,13 @@ export function Library() {
     leadWatch.current = ro;
     setLead(el.offsetHeight);
   }, []);
+  // Notices stand below the toolbar, however many rows it has.
+  useLayoutEffect(() => {
+    if (s.viewing) return;
+    const root = document.documentElement.style;
+    root.setProperty("--library-head", `${box.head + 10}px`);
+    return () => void root.removeProperty("--library-head");
+  }, [box.head, s.viewing]);
   /** Where the grid's first row starts in the scroller. */
   const origin = box.head + lead;
   const [narrowWin, setNarrowWin] = useState(() => window.innerWidth <= 860);
@@ -2062,7 +2069,7 @@ export function Library() {
                   }
                 />
               )}
-              {customTools.map((key, i) => (
+              {customTools.filter((key) => key !== "inspector").map((key, i) => (
                 <Fragment key={key}>
                   {key === "export" && i > 0 && <i className="toolbar-sep" />}
                   {buttons[key]}
@@ -2070,6 +2077,8 @@ export function Library() {
               ))}
               {!customTools.includes("tags") && <div className="hidden-tag-anchor">{buttons.tags}</div>}
               <Menu label={t.more} items={menu} button={<Icon name="more" />} />
+              {/* At the end, where the open panel has it too: a second click takes it back. */}
+              {customTools.includes("inspector") && !showInspector && buttons.inspector}
             </div>
           </div>
 
@@ -2270,6 +2279,10 @@ export function Library() {
 
       {showInspector && (
         <aside className="lib-inspector" aria-label={t.info}>
+          <header className="lib-insp-head" data-tauri-drag-region>
+            <h2>{t.info}</h2>
+            {buttons.inspector}
+          </header>
           {inspectedSingle ? (
             <PhotoInspector
               item={inspectedSingle}

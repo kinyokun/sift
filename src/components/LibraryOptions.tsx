@@ -47,7 +47,9 @@ function Tools({ mobile }: { mobile: boolean }) {
   const t = useT();
   const labels = toolLabels(t);
   const { order, hidden } = useLibraryTools();
-  const tools = order.filter(availableTools(mobile));
+  const shown = order.filter(availableTools(mobile));
+  // The button of the info panel has its place at the end of the bar.
+  const tools = shown.filter((k) => k !== "inspector");
   const move = (from: number, to: number) => {
     const next = [...order];
     const i = order.indexOf(tools[from]), j = order.indexOf(tools[to]);
@@ -58,10 +60,12 @@ function Tools({ mobile }: { mobile: boolean }) {
     <>
       <p className="note">{t.libraryTools.toolbarNote}</p>
       <div className="group">
-        {tools.map((k, i) => (
+        {[...tools, ...shown.filter((k) => k === "inspector")].map((k, i) => (
           <Row key={k} label={labels[k]}>
+            {k !== "inspector" && <>
             <IconButton icon="chevronDown" className="tool-up" size={15} label={t.libraryTools.moveUp + " · " + labels[k]} onClick={() => move(i, i - 1)} disabled={i === 0} />
             <IconButton icon="chevronDown" size={15} label={t.libraryTools.moveDown + " · " + labels[k]} onClick={() => move(i, i + 1)} disabled={i === tools.length - 1} />
+            </>}
             <Toggle label={labels[k]} checked={!hidden.includes(k)} onChange={(on) => configure({ hidden: on ? hidden.filter((a) => a !== k) : [...hidden, k] })} />
           </Row>
         ))}
