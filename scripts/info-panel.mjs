@@ -9,7 +9,8 @@ import { chromium } from "playwright-core";
 const dev = process.env.DEV ?? "http://localhost:1420";
 const bridge = process.env.BRIDGE ?? "http://127.0.0.1:4777";
 const root = mkdtempSync(join(tmpdir(), "sift-info-"));
-const browser = await chromium.launch({ channel: process.env.CHANNEL ?? "chrome" });
+// With scrollbars, as in the app: one beside the head would push its button to the left.
+const browser = await chromium.launch({ channel: process.env.CHANNEL ?? "chrome", ignoreDefaultArgs: ["--hide-scrollbars"] });
 const errors = [];
 try {
   for (const name of ["a", "b", "c"]) copyFileSync(process.argv[2], join(root, name + ".jpg"));
@@ -38,21 +39,31 @@ try {
       await click();
       await p.locator(".lib-inspector").waitFor();
       await settle();
-      assert.equal(await button("Hide Inspector").count(), 1, `one button, ${where}`);
-      await p.locator(".lib-inspector").evaluate((e) => { e.scrollTop = e.scrollHeight; });
+      // The window is low enough for the panel to scroll.
+      const scrolled = await p.locator(".lib-inspector").evaluate((panel) => {
+        const area = [panel, ...panel.querySelectorAll("*")].find((e) => e.scrollHeight > e.clientHeight && getComputedStyle(e).overflowY === "auto");
+        if (area) area.scrollTop = area.scrollHeight;
+        return area?.scrollTop ?? 0;
+      });
+      assert.ok(scrolled > 0, `the panel scrolls, ${where}`);
+      assert.deepEqual(await button("Hide Inspector").boundingBox(), at, `the button stays in place, ${where}`);
       await click();
       await settle();
       assert.equal(await p.locator(".viewer").count(), 0, `a second click opens the viewer, ${where}`);
       assert.equal(await p.locator(".lib-inspector").count(), 0, `a second click leaves the panel open, ${where}`);
     }
 
-    // Its head lines up with the toolbar, and without a photo there is nothing to scroll.
+    // Without a photo there is nothing to scroll.
     await p.setViewportSize({ width: 1320, height: 800 });
     await p.evaluate(() => { st().setSettings({ sidebar: true, libInspector: true }); st().setQuery("none of them"); });
     await p.locator(".lib-insp-empty").waitFor();
     await settle();
-    assert.equal(await p.locator(".lib-inspector").evaluate((e) => e.scrollHeight - e.clientHeight), 0, `an empty panel scrolls, ${platform}`);
-    await p.evaluate(() => { st().setQuery(""); st().setSettings({ libInspector: false }); });
+    assert.equal(await p.locator(".lib-inspector").evaluate((panel) => [panel, ...panel.querySelectorAll("*")].filter((e) => getComputedStyle(e).overflowY === "auto" && e.scrollHeight > e.clientHeight).length), 0, `an empty panel scrolls, ${platform}`);
+    const bottom = (sel) => p.locator(sel).evaluate((e) => e.getBoundingClientRect().bottom);
+    await p.evaluate(() => st().setQuery(""));
+    await settle();
+    assert.equal(await bottom(".lib-insp-head"), await bottom(".toolbar"), `the head of the panel lines up with the toolbar, ${platform}`);
+    await p.evaluate(() => st().setSettings({ libInspector: false }));
 
     // Notices leave the toolbar and the filters in it readable, however many rows it has.
     await p.setViewportSize({ width: 1320, height: 800 });

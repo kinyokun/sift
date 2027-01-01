@@ -3923,22 +3923,21 @@ button.sb-twist:hover {
 
 /* Detached floating right-hand Library Quick Inspector. */
 .lib-inspector {
+  display: flex;
+  flex-direction: column;
   width: var(--inspector-w);
   border-left: 1px solid var(--hairline);
-  overflow-y: auto;
 }
 
-/* As high as the toolbar's first row; its button lies where the toolbar has it while the panel is closed. */
+/* As high as the toolbar's first row; its button lies where the toolbar has it while the panel is closed.
+ * Only what is below it scrolls: a scrollbar beside it would move the button. */
 .lib-insp-head {
-  position: sticky;
-  top: 0;
-  z-index: 3;
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   height: 57px;
   padding: 0 14px;
-  background: var(--sidebar-bg);
   border-bottom: 1px solid var(--hairline);
 }
 
@@ -3949,6 +3948,9 @@ button.sb-twist:hover {
 }
 
 .lib-inspector-inner {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -4036,7 +4038,7 @@ button.sb-twist:hover {
 }
 
 .lib-insp-empty {
-  height: calc(100% - 57px);
+  flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
