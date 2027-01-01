@@ -445,6 +445,8 @@ export function Library() {
   const mobile = !!s.info?.mobile;
   const scroller = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  const [barHeight, setBarHeight] = useState(0);
   const header = useRef<HTMLElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const [box, setBox] = useState({ width: 0, height: 0, head: 0 });
@@ -936,24 +938,39 @@ export function Library() {
   // where it is, which may be far from the cursor.
   const wasViewing = useRef(s.viewing);
   const followed = useRef<string | null>(null);
-  useEffect(() => {
+  const keyTarget = useRef<string | null>(null);
+  useLayoutEffect(() => {
     const back = wasViewing.current && !s.viewing;
     wasViewing.current = s.viewing;
+    // Keep the old scroll bounds for mouse clicks so a double-click still hits the same photo.
+    const toolbar = keyTarget.current !== null && keyTarget.current === s.cursor ? barRef.current : null;
+    if (toolbar && toolbar.offsetHeight !== barHeight) {
+      // Shift can open the bar or add another row. Give the last photo room
+      // to scroll before following the pending key on the next layout.
+      setBarHeight(toolbar.offsetHeight);
+      return;
+    }
+    keyTarget.current = null;
+    // A flag or rating can change the layout without moving the cursor.
+    // An arrow at the end of the grid can open the bar on that same cell.
+    if (!back && !toolbar && followed.current === s.cursor) return;
     const i = indexOf(s.cursor);
     const el = scroller.current;
     if (s.viewing || i < 0 || !el || dragged.current) return;
-    // Only a cursor that moved (or turns up in the grid) is followed: a flag or rating given to another
-    // photo also lays the grid out anew, and must leave it where it was scrolled to.
-    if (!back && followed.current === s.cursor) return;
     followed.current = s.cursor;
     const top = origin + Math.floor(i / cols) * pitch;
-    const view = el.clientHeight - box.head;
+    // Both are positioned in lib-main. offsetTop ignores the bar's entrance animation.
+    const bottom = toolbar ? toolbar.offsetTop - el.offsetTop : el.clientHeight;
+    const view = bottom - box.head;
     const above = el.scrollTop + box.head - top;
-    const below = top + pitch + pad * 2 - (el.scrollTop + el.clientHeight);
+    const below = top + pitch + pad * 2 - (el.scrollTop + bottom);
     if (above <= 0 && below <= 0) return;
-    if (!back && Math.max(above, below) <= pitch) el.scrollTop = above > 0 ? top - box.head : top + pitch + pad * 2 - el.clientHeight;
-    else el.scrollTop = top + pad + height / 2 - box.head - view / 2;
-  }, [s.cursor, s.viewing, indexOf]);
+    if (back || Math.max(above, below) > pitch || (toolbar && view < pitch + pad * 2)) {
+      el.scrollTop = top + pad + height / 2 - box.head - view / 2;
+    } else {
+      el.scrollTop += above > 0 ? -above : below;
+    }
+  }, [s.cursor, s.selection, s.viewing, indexOf, barHeight]);
   // A folder of the tree opens at its top, where the folders inside it are; one gone back to, where it was left.
   const land = () => {
     const el = scroller.current;
@@ -1054,6 +1071,7 @@ export function Library() {
       const move = (delta: number) => {
         e.preventDefault();
         const next = items[Math.min(items.length - 1, Math.max(0, at < 0 ? 0 : at + delta))].id;
+        keyTarget.current = next;
         if (e.shiftKey && at >= 0) return extendTo(next);
         anchor.current = { id: next, base: [] };
         // A selection moves along with the keys; without one, only the photo the keys act on does.
@@ -1331,8 +1349,6 @@ export function Library() {
   // One folded stack is already several photos.
   // The bar floats above everything, so it would cover the viewer's dock.
   const bar = !s.viewing && (mobile ? selecting : chosen.length > 0);
-  const barRef = useRef<HTMLDivElement>(null);
-  const [barHeight, setBarHeight] = useState(0);
   useLayoutEffect(() => {
     const el = barRef.current;
     if (!el) return;
