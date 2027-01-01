@@ -177,7 +177,7 @@ ManifestType: installer
 ManifestVersion: ${schemaVer}
 `;
 
-  const enYaml = `# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultlocale.${schemaVer}.schema.json
+  const enYaml = `# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.${schemaVer}.schema.json
 
 PackageIdentifier: ${id}
 PackageVersion: ${version}
