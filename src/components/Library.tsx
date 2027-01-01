@@ -66,10 +66,10 @@ const NAMED_TAGS = 2;
 const MAX_TAG_DOTS = 5;
 /** Height kept at the bottom of a cell for the file name, when names are shown. */
 const NAME_ROOM = 18;
-/** Room left under the last row for the selection bar; windows up to `NARROW` wide show it in two rows. */
-const BAR_ROOM = 76;
-const BAR_ROOM_NARROW = 108;
-const NARROW = 700;
+/** Room left under the last row around the selection bar: its distance from the edge and a gap above it. */
+const BAR_MARGIN = 32;
+/** A grid up to this wide shows the bar in rows; German needs about 720 for one. */
+const NARROW = 760;
 
 /** Width/height of thumbnails already seen, so badges sit on the picture itself. */
 const ratios = new WeakMap<Item, number>();
@@ -1331,6 +1331,17 @@ export function Library() {
   // One folded stack is already several photos.
   // The bar floats above everything, so it would cover the viewer's dock.
   const bar = !s.viewing && (mobile ? selecting : chosen.length > 0);
+  const barRef = useRef<HTMLDivElement>(null);
+  const [barHeight, setBarHeight] = useState(0);
+  useLayoutEffect(() => {
+    const el = barRef.current;
+    if (!el) return;
+    const measure = () => setBarHeight(el.offsetHeight);
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [bar]);
   const sharedRating = chosen.length && chosen.every((id) => (s.ratings[id] || 0) === (s.ratings[chosen[0]] || 0)) ? s.ratings[chosen[0]] || 0 : 0;
   const flagAll = (value: number) => chosen.length && act.flag(chosen, value);
   // Like a look from the toolbar, a tag goes on what is selected, or on the photo the keys act on.
@@ -2127,7 +2138,7 @@ export function Library() {
           <div
             className={`grid ${bar ? "selecting" : ""} ${s.gridAspect === "square" ? "mode-square" : "mode-fit"}`}
             ref={gridRef}
-            style={{ height: rows * pitch - GAP + pad * 2 + (!bar ? 0 : box.width <= NARROW ? BAR_ROOM_NARROW : BAR_ROOM), marginTop: hasLead ? 0 : box.head }}
+            style={{ height: rows * pitch - GAP + pad * 2 + (bar ? barHeight + BAR_MARGIN : 0), marginTop: hasLead ? 0 : box.head }}
           >
             {shown.map((entry, k) => {
               const i = first * cols + k;
@@ -2204,7 +2215,7 @@ export function Library() {
         {ctxMenu && !s.viewing && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} label={t.selectedCount(chosen.length)} items={ctxItems} onClose={() => setCtxMenu(null)} />}
 
         {bar && (
-          <div className="selection-bar glass" role="toolbar" aria-label={t.selectedCount(chosen.length)}>
+          <div ref={barRef} className={`selection-bar glass ${box.width <= NARROW ? "rows" : ""}`} role="toolbar" aria-label={t.selectedCount(chosen.length)}>
             <IconButton icon="x" size={18} label={mobile ? t.done : t.deselect} className="deselect" onClick={clearSelection} keys={mobile ? undefined : ["Escape"]} />
             <strong>{t.selectedCount(chosen.length)}</strong>
             <button className="text-button select-all" onClick={selectAll}>
