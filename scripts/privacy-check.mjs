@@ -12,13 +12,14 @@ if (out) mkdirSync(out, { recursive: true });
 const browser = await chromium.launch({ channel: process.env.CHANNEL ?? "chrome" });
 const allowed = new Set([new URL(dev).origin, new URL(bridge).origin]);
 
-async function check(width, height, mobile, lang) {
+async function check(width, height, platform, lang) {
+  const mobile = platform === "ios";
   // The browser locale is deliberately opposite to the configured language.
   const zh = lang === "zh";
   const expected = readFileSync(new URL(zh ? "../PRIVACY.md" : "../PRIVACY.en.md", import.meta.url), "utf8")
     .trim().split(/\r?\n\s*\r?\n/).slice(2).map(b => b.replace(/^## /, "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1"));
   const label = zh ? "隐私说明" : "Privacy Notice";
-  const name = (mobile ? "phone" : "desktop") + "-" + lang + "-" + width;
+  const name = platform + "-" + lang + "-" + width;
   const page = await browser.newPage({
     viewport: { width, height }, hasTouch: mobile, isMobile: mobile, locale: zh ? "en-US" : "zh-CN", colorScheme: zh ? "light" : "dark",
   });
@@ -35,7 +36,7 @@ async function check(width, height, mobile, lang) {
     if (out) await page.screenshot({ path: join(out, name + "-" + suffix + ".png"), animations: "disabled" });
   };
   await page.addInitScript(lang => localStorage.setItem("sift.settings", JSON.stringify({ lang, onboarded: true, checkUpdates: false })), lang);
-  await page.goto(dev + "/?bridge=" + bridge + (mobile ? "&mobile&platform=ios" : "&platform=macos"));
+  await page.goto(dev + "/?bridge=" + bridge + "&platform=" + platform + (mobile ? "&mobile" : ""));
   await page.locator(".welcome-ver").waitFor();
   await page.waitForLoadState("networkidle");
   const welcome = page.locator(".welcome-links");
@@ -91,9 +92,10 @@ async function check(width, height, mobile, lang) {
 
 try {
   for (const lang of ["zh", "en"]) {
-    await check(1320, 860, false, lang);
-    await check(390, 844, true, lang);
-    await check(320, 640, true, lang);
+    await check(1320, 860, "windows", lang);
+    await check(1320, 860, "macos", lang);
+    await check(390, 844, "ios", lang);
+    await check(320, 640, "ios", lang);
   }
 } finally {
   await browser.close();

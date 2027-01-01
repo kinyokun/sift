@@ -178,5 +178,7 @@ jobs:
         with:
           identifier: kinyokun.Sift
           version: ${{ needs.resolve.outputs.version }}
+          release-tag: ${{ needs.resolve.outputs.tag }}
+          release-notes-url: https://github.com/${{ github.repository }}/releases/tag/${{ needs.resolve.outputs.tag }}
           installers-regex: '\.exe$'
           token: ${{ secrets.WINGET_TOKEN }}
