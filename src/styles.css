@@ -1021,7 +1021,8 @@ kbd {
   z-index: 80;
   left: 16px;
   right: 16px;
-  top: calc(var(--bar) + 20px + var(--safe-top));
+  /* Clear of the grid's toolbar, which grows with folder tabs and filters. */
+  top: max(calc(var(--bar) + 20px + var(--safe-top)), var(--library-head, 0px));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -3927,6 +3928,26 @@ button.sb-twist:hover {
   overflow-y: auto;
 }
 
+/* As high as the toolbar's first row; its button lies where the toolbar has it while the panel is closed. */
+.lib-insp-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 57px;
+  padding: 0 14px;
+  background: var(--sidebar-bg);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.lib-insp-head h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+}
+
 .lib-inspector-inner {
   display: flex;
   flex-direction: column;
@@ -4015,7 +4036,7 @@ button.sb-twist:hover {
 }
 
 .lib-insp-empty {
-  height: 100%;
+  height: calc(100% - 57px);
   display: flex;
   flex-direction: column;
   align-items: center;
