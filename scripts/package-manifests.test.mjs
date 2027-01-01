@@ -27,7 +27,8 @@ for (const version of ["0.10.0", current]) {
       [".locale.zh-CN", "locale", "PRIVACY.md"],
     ]) {
       const lines = readFileSync(join(dir, `kinyokun.Sift${suffix}.yaml`), "utf8").split(/\r?\n/);
-      assert.equal(lines[0], `# yaml-language-server: $schema=https://aka.ms/winget-manifest.${type.toLowerCase()}.${schema}.schema.json`);
+      // WinGet parses the type in the schema URL case-sensitively, including the L in defaultLocale.
+      assert.equal(lines[0], `# yaml-language-server: $schema=https://aka.ms/winget-manifest.${type}.${schema}.schema.json`);
       const field = (key, value) => assert.ok(lines.includes(`${key}: ${value}`), `${type} needs ${key} = ${value}`);
       field("PackageVersion", version);
       field("ManifestType", type);
