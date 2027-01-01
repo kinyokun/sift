@@ -86,6 +86,23 @@ try {
     assert.deepEqual(wrong, [], `selection bar, ${lang} at ${width}`);
     if (lang === "de") await shot(p, `selection-${width}`);
   }
+  // At 640 px the four photos fill two rows. Move to the last row without
+  // manually scrolling it clear of the bar, including when Shift first opens it.
+  await key("ArrowLeft");
+  await esc();
+  for (const [binding, index] of [["Shift+ArrowDown", 3], ["Shift+ArrowUp", 0], ["ArrowDown", 3], ["Shift+ArrowRight", 3], ["ArrowUp", 0]]) {
+    // At the last photo Shift can bring the bar back without moving the cursor.
+    if (binding === "Shift+ArrowRight") await esc();
+    await key(binding);
+    await p.waitForFunction((i) => {
+      const cell = document.querySelectorAll(".cell")[i];
+      if (!cell || cell.dataset.id !== st().cursor || !cell.classList.contains("selected")) return false;
+      const rect = cell.getBoundingClientRect();
+      return rect.top >= document.querySelector(".toolbar").getBoundingClientRect().bottom - 1 &&
+        rect.bottom <= document.querySelector(".selection-bar").getBoundingClientRect().top + 1;
+    }, index, { timeout: 2000 });
+  }
+  await key("Shift+ArrowRight");
   await p.setViewportSize({ width: 1240, height: 760 });
   await p.evaluate(() => st().setSettings({ lang: "zh", libInspector: false }));
   await more();
