@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [clean, direct, explicit, passive]
+        scenario: [clean, direct, previous, direct-upgrade]
     steps:
       - name: Validate and install pinned manifests
         shell: pwsh
@@ -49,26 +49,35 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "WinGet validation failed with $LASTEXITCODE" }
           winget.exe settings --enable LocalManifestFiles
           if ($LASTEXITCODE -ne 0) { throw "Cannot enable local manifests on runner" }
-          if ($env:SCENARIO -eq 'upgrade') {
+          if ($env:SCENARIO -eq 'direct-upgrade') {
             Get-Verified 'https://github.com/kinyokun/sift/releases/download/v0.10.0/Sift_0.10.0_x64-setup.exe' previous.exe '23a74b4e8d464c817bc2b3dd7bcbba8031dbb9700649b1c0e03e385ec70f761c'
             $p = Start-Process .\previous.exe -ArgumentList '/S' -PassThru -Wait
             if ($p.ExitCode -ne 0) { throw "Previous setup failed" }
             Assert-SiftVersion '0.10.0'
           }
-          if ($env:SCENARIO -eq 'direct') {
+          if ($env:SCENARIO -like 'direct*') {
             Get-Verified 'https://github.com/kinyokun/sift/releases/download/v0.23.2/Sift_0.23.2_x64-setup.exe' Sift_0.23.2_x64-setup.exe '37f3526863c5f4c11c6d8a2f05e437deda73dc0b195e4ea22eb80d59f26ca8e0'
             $p = Start-Process .\Sift_0.23.2_x64-setup.exe -ArgumentList '/S' -PassThru
           } else {
             $options = 'install --manifest .\manifests --silent --disable-interactivity --accept-source-agreements --accept-package-agreements --verbose-logs'
-            if ($env:SCENARIO -eq 'explicit') { $options += ' --override /S' }
-            if ($env:SCENARIO -eq 'passive') { $options += ' --override /P' }
+            if ($env:SCENARIO -eq 'previous') {
+              $old = 'https://raw.githubusercontent.com/microsoft/winget-pkgs/85863e75a21d2dc6b89a226f1f726f290b553a59/manifests/k/kinyokun/Sift/0.10.0'
+              Get-ChildItem .\manifests\*.yaml | ForEach-Object { Invoke-WebRequest "$old/$($_.Name)" -OutFile $_.FullName }
+              winget.exe validate --manifest .\manifests
+              if ($LASTEXITCODE -ne 0) { throw 'Old manifest validation failed' }
+            }
             $p = Start-Process winget.exe -ArgumentList $options -NoNewWindow -PassThru -RedirectStandardOutput winget-out.txt -RedirectStandardError winget-error.txt
           }
-          foreach ($sec in @(8, 27, 75)) {
+          foreach ($sec in @(18, 45)) {
             if ($p.WaitForExit($sec*1000)) { break }
             Get-CimInstance Win32_Process | Where-Object Name -Match '^(?:Sift.*|winget|setup|MicrosoftEdgeUpdate|MicrosoftEdgeWebview2Setup|AppInstaller|consent|smartscreen|ns.*\.tmp)\.exe$' | Select-Object ProcessId,ParentProcessId,Name,@{n='Arguments';e={if ($_.Name -match '^Sift') {$_.CommandLine}}} | Format-List
             Get-Process | Where-Object { $_.Name -match '^(Sift|winget|setup|MicrosoftEdgeUpdate|MicrosoftEdgeWebview2Setup|AppInstaller|consent|smartscreen|ns.*\.tmp)' } | Format-Table Name,Id,CPU,Responding,MainWindowTitle
-            Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'Sift' | Format-Table DisplayName,DisplayVersion
+            if ($p.MainWindowHandle -ne 0) {
+              Add-Type -AssemblyName UIAutomationClient
+              $window = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+              $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) | Select-Object -First 20 | ForEach-Object { $_.Current.Name }
+            }
+            Get-ItemProperty -ErrorAction SilentlyContinue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'Sift' | Format-Table DisplayName,DisplayVersion
             if (Test-Path "$env:LOCALAPPDATA\Sift") { Get-ChildItem "$env:LOCALAPPDATA\Sift" | Select-Object Name,Length }
           }
           if (Test-Path .\winget-out.txt) {
@@ -79,4 +88,4 @@ jobs:
           if (!$p.HasExited) { throw 'Installer did not exit' }
           Write-Host "Exit code $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { throw "Installation failed" }
-          Assert-SiftVersion '0.23.2'
+          if ($env:SCENARIO -eq 'previous') { Assert-SiftVersion '0.10.0' } else { Assert-SiftVersion '0.23.2' }
