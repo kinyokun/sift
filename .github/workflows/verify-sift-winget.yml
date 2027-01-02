@@ -6,11 +6,11 @@ permissions: {}
 jobs:
   verify:
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 6
     strategy:
       fail-fast: false
       matrix:
-        scenario: [clean, upgrade]
+        scenario: [clean, direct, explicit, passive]
     steps:
       - name: Validate and install pinned manifests
         shell: pwsh
@@ -55,6 +55,28 @@ jobs:
             if ($p.ExitCode -ne 0) { throw "Previous setup failed" }
             Assert-SiftVersion '0.10.0'
           }
-          winget.exe install --manifest .\manifests --silent --disable-interactivity --accept-source-agreements --accept-package-agreements
-          if ($LASTEXITCODE -ne 0) { throw "WinGet installation failed with $LASTEXITCODE" }
+          if ($env:SCENARIO -eq 'direct') {
+            Get-Verified 'https://github.com/kinyokun/sift/releases/download/v0.23.2/Sift_0.23.2_x64-setup.exe' Sift_0.23.2_x64-setup.exe '37f3526863c5f4c11c6d8a2f05e437deda73dc0b195e4ea22eb80d59f26ca8e0'
+            $p = Start-Process .\Sift_0.23.2_x64-setup.exe -ArgumentList '/S' -PassThru
+          } else {
+            $options = 'install --manifest .\manifests --silent --disable-interactivity --accept-source-agreements --accept-package-agreements --verbose-logs'
+            if ($env:SCENARIO -eq 'explicit') { $options += ' --override /S' }
+            if ($env:SCENARIO -eq 'passive') { $options += ' --override /P' }
+            $p = Start-Process winget.exe -ArgumentList $options -NoNewWindow -PassThru -RedirectStandardOutput winget-out.txt -RedirectStandardError winget-error.txt
+          }
+          foreach ($sec in @(8, 27, 75)) {
+            if ($p.WaitForExit($sec*1000)) { break }
+            Get-CimInstance Win32_Process | Where-Object Name -Match '^(?:Sift.*|winget|setup|MicrosoftEdgeUpdate|MicrosoftEdgeWebview2Setup|AppInstaller|consent|smartscreen|ns.*\.tmp)\.exe$' | Select-Object ProcessId,ParentProcessId,Name,@{n='Arguments';e={if ($_.Name -match '^Sift') {$_.CommandLine}}} | Format-List
+            Get-Process | Where-Object { $_.Name -match '^(Sift|winget|setup|MicrosoftEdgeUpdate|MicrosoftEdgeWebview2Setup|AppInstaller|consent|smartscreen|ns.*\.tmp)' } | Format-Table Name,Id,CPU,Responding,MainWindowTitle
+            Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'Sift' | Format-Table DisplayName,DisplayVersion
+            if (Test-Path "$env:LOCALAPPDATA\Sift") { Get-ChildItem "$env:LOCALAPPDATA\Sift" | Select-Object Name,Length }
+          }
+          if (Test-Path .\winget-out.txt) {
+            Get-Content .\winget-out.txt | Where-Object { $_ -match '[a-z]{4,}' } | Select-Object -Last 10
+            Get-Content .\winget-error.txt -Tail 10
+            Get-ChildItem "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir\WinGet*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 | Get-Content -Tail 23
+          }
+          if (!$p.HasExited) { throw 'Installer did not exit' }
+          Write-Host "Exit code $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "Installation failed" }
           Assert-SiftVersion '0.23.2'
