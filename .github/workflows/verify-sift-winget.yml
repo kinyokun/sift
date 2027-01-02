@@ -1,0 +1,60 @@
+name: Verify Sift 0.23.2 WinGet submission
+on:
+  push:
+    branches: [check/winget-0.23.2]
+permissions: {}
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [clean, upgrade]
+    steps:
+      - name: Validate and install pinned manifests
+        shell: pwsh
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          function Get-Verified($url, $file, $sha) {
+            Invoke-WebRequest -Uri $url -OutFile $file -MaximumRetryCount 2
+            if ((Get-FileHash -Algorithm SHA256 -Path $file).Hash -ne $sha) { throw "Hash mismatch for $file" }
+          }
+          function Assert-SiftVersion($version) {
+            $apps = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'Sift')
+            $apps | Format-Table DisplayName, DisplayVersion, Publisher
+            if ($apps.Count -ne 1 -or $apps[0].DisplayVersion -ne $version) { throw "Expected one Sift $version per-user entry" }
+          }
+          $source = 'https://raw.githubusercontent.com/kinyokun/winget-pkgs/3e9498e42e0ee8504b43d23e899d6ebc937bc913/manifests/k/kinyokun/Sift/0.23.2'
+          New-Item -Type Directory manifests | Out-Null
+          Get-Verified "$source/kinyokun.Sift.installer.yaml" "manifests/kinyokun.Sift.installer.yaml" '12cbd78677d3135e424f6d0533b09e1314cdcd0dc776f450eae52138048ec33c'
+          Get-Verified "$source/kinyokun.Sift.locale.en-US.yaml" "manifests/kinyokun.Sift.locale.en-US.yaml" 'bd2e8105b1ac634e8b516bfa3475afcbb34ef6a29f51bda3d9af9f1066f5eed0'
+          Get-Verified "$source/kinyokun.Sift.locale.zh-CN.yaml" "manifests/kinyokun.Sift.locale.zh-CN.yaml" '758b79aa122af5caf30ea2bdd5ec8085b168f1322f886c0a776deb31aa855c37'
+          Get-Verified "$source/kinyokun.Sift.yaml" "manifests/kinyokun.Sift.yaml" '6ea9af6fd7051cdde3c4565a6250dfb88836a15b70eece5d7fc4cb69272ff9be'
+          $version = if (Get-Command winget.exe -ErrorAction SilentlyContinue) { (winget.exe --version) -replace '^v','' } else { '0.0' }
+          if ([version]$version -lt [version]'1.28.0') {
+            $ms = 'https://github.com/microsoft/winget-cli/releases/download/v1.30.320'
+            Get-Verified "$ms/DesktopAppInstaller_Dependencies.zip" deps.zip '30201a7a84d2204ec2f22729794f86f726cde5c6f33437d1e54a2bc113b500a0'
+            Get-Verified "$ms/Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle" AppInstaller.msixbundle 'b2e5161a4e767b18965712a709ddb1b9c01e277a315deb0e125637fa2e627a3c'
+            Expand-Archive deps.zip deps
+            $deps = @(Get-ChildItem deps/x64 -Recurse -File | Where-Object Extension -in '.msix','.appx' | ForEach-Object FullName)
+            Add-AppxPackage -Path .\AppInstaller.msixbundle -DependencyPath $deps
+            $env:Path += ";$env:LOCALAPPDATA\Microsoft\WindowsApps"
+          }
+          winget.exe --version
+          winget.exe validate --manifest .\manifests
+          if ($LASTEXITCODE -ne 0) { throw "WinGet validation failed with $LASTEXITCODE" }
+          winget.exe settings --enable LocalManifestFiles
+          if ($LASTEXITCODE -ne 0) { throw "Cannot enable local manifests on runner" }
+          if ($env:SCENARIO -eq 'upgrade') {
+            Get-Verified 'https://github.com/kinyokun/sift/releases/download/v0.10.0/Sift_0.10.0_x64-setup.exe' previous.exe '23a74b4e8d464c817bc2b3dd7bcbba8031dbb9700649b1c0e03e385ec70f761c'
+            $p = Start-Process .\previous.exe -ArgumentList '/S' -PassThru -Wait
+            if ($p.ExitCode -ne 0) { throw "Previous setup failed" }
+            Assert-SiftVersion '0.10.0'
+          }
+          winget.exe install --manifest .\manifests --silent --disable-interactivity --accept-source-agreements --accept-package-agreements
+          if ($LASTEXITCODE -ne 0) { throw "WinGet installation failed with $LASTEXITCODE" }
+          Assert-SiftVersion '0.23.2'
