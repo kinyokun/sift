@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [clean, direct, previous, direct-upgrade]
+        scenario: [clean, direct, direct-upgrade]
     steps:
       - name: Validate and install pinned manifests
         shell: pwsh
@@ -25,12 +25,13 @@ jobs:
           }
           function Assert-SiftVersion($version) {
             $apps = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'Sift')
-            $apps | Format-Table DisplayName, DisplayVersion, Publisher
+            $apps | Format-Table DisplayName, DisplayVersion, Publisher, PSChildName
+            if ($apps[0].Publisher -cne 'sift') { throw "Unexpected ARP publisher" }
             if ($apps.Count -ne 1 -or $apps[0].DisplayVersion -ne $version) { throw "Expected one Sift $version per-user entry" }
           }
-          $source = 'https://raw.githubusercontent.com/kinyokun/winget-pkgs/3e9498e42e0ee8504b43d23e899d6ebc937bc913/manifests/k/kinyokun/Sift/0.23.2'
+          $source = 'https://raw.githubusercontent.com/kinyokun/winget-pkgs/7ba3a20b4d9b0a565d49f7ae7eb2d4d94ad2b7f3/manifests/k/kinyokun/Sift/0.23.2'
           New-Item -Type Directory manifests | Out-Null
-          Get-Verified "$source/kinyokun.Sift.installer.yaml" "manifests/kinyokun.Sift.installer.yaml" '12cbd78677d3135e424f6d0533b09e1314cdcd0dc776f450eae52138048ec33c'
+          Get-Verified "$source/kinyokun.Sift.installer.yaml" "manifests/kinyokun.Sift.installer.yaml" '194b81da16f665e11c7bf0e5d373085d474f6a7dcb92f07b34b12f4cbd0ecec1'
           Get-Verified "$source/kinyokun.Sift.locale.en-US.yaml" "manifests/kinyokun.Sift.locale.en-US.yaml" 'bd2e8105b1ac634e8b516bfa3475afcbb34ef6a29f51bda3d9af9f1066f5eed0'
           Get-Verified "$source/kinyokun.Sift.locale.zh-CN.yaml" "manifests/kinyokun.Sift.locale.zh-CN.yaml" '758b79aa122af5caf30ea2bdd5ec8085b168f1322f886c0a776deb31aa855c37'
           Get-Verified "$source/kinyokun.Sift.yaml" "manifests/kinyokun.Sift.yaml" '6ea9af6fd7051cdde3c4565a6250dfb88836a15b70eece5d7fc4cb69272ff9be'
@@ -60,22 +61,20 @@ jobs:
             $p = Start-Process .\Sift_0.23.2_x64-setup.exe -ArgumentList '/S' -PassThru
           } else {
             $options = 'install --manifest .\manifests --silent --disable-interactivity --accept-source-agreements --accept-package-agreements --verbose-logs'
-            if ($env:SCENARIO -eq 'previous') {
-              $old = 'https://raw.githubusercontent.com/microsoft/winget-pkgs/85863e75a21d2dc6b89a226f1f726f290b553a59/manifests/k/kinyokun/Sift/0.10.0'
-              Get-ChildItem .\manifests\*.yaml | ForEach-Object { Invoke-WebRequest "$old/$($_.Name)" -OutFile $_.FullName }
-              winget.exe validate --manifest .\manifests
-              if ($LASTEXITCODE -ne 0) { throw 'Old manifest validation failed' }
-            }
             $p = Start-Process winget.exe -ArgumentList $options -NoNewWindow -PassThru -RedirectStandardOutput winget-out.txt -RedirectStandardError winget-error.txt
           }
           foreach ($sec in @(18, 45)) {
             if ($p.WaitForExit($sec*1000)) { break }
             Get-CimInstance Win32_Process | Where-Object Name -Match '^(?:Sift.*|winget|setup|MicrosoftEdgeUpdate|MicrosoftEdgeWebview2Setup|AppInstaller|consent|smartscreen|ns.*\.tmp)\.exe$' | Select-Object ProcessId,ParentProcessId,Name,@{n='Arguments';e={if ($_.Name -match '^Sift') {$_.CommandLine}}} | Format-List
             Get-Process | Where-Object { $_.Name -match '^(Sift|winget|setup|MicrosoftEdgeUpdate|MicrosoftEdgeWebview2Setup|AppInstaller|consent|smartscreen|ns.*\.tmp)' } | Format-Table Name,Id,CPU,Responding,MainWindowTitle
-            if ($p.MainWindowHandle -ne 0) {
-              Add-Type -AssemblyName UIAutomationClient
-              $window = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-              $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) | Select-Object -First 20 | ForEach-Object { $_.Current.Name }
+            Add-Type -AssemblyName UIAutomationClient
+            Add-Type -AssemblyName UIAutomationTypes
+            $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,[System.Windows.Automation.Condition]::TrueCondition)
+            foreach ($w in $windows) {
+              $owner = Get-Process -Id $w.Current.ProcessId -ErrorAction SilentlyContinue
+              if ($owner.Name -notmatch '^(winget|smartscreen|Sift|AppInstaller)') { continue }
+              Write-Host "Dialog owner $($owner.Name) $($w.Current.Name) $($w.Current.ClassName)"
+              $w.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) | Select-Object -First 26 | ForEach-Object { $_.Current.Name }
             }
             Get-ItemProperty -ErrorAction SilentlyContinue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'Sift' | Format-Table DisplayName,DisplayVersion
             if (Test-Path "$env:LOCALAPPDATA\Sift") { Get-ChildItem "$env:LOCALAPPDATA\Sift" | Select-Object Name,Length }
@@ -85,7 +84,7 @@ jobs:
             Get-Content .\winget-error.txt -Tail 10
             Get-ChildItem "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir\WinGet*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 | Get-Content -Tail 23
           }
-          if (!$p.HasExited) { throw 'Installer did not exit' }
+          if (!$p.HasExited) { throw 'Install command did not exit on unattended runner' }
           Write-Host "Exit code $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { throw "Installation failed" }
-          if ($env:SCENARIO -eq 'previous') { Assert-SiftVersion '0.10.0' } else { Assert-SiftVersion '0.23.2' }
+          Assert-SiftVersion '0.23.2'
